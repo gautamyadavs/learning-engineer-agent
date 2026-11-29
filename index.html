@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Learning Engineer Agent — Rubric v0.3.2 Annotation Studio (Pilot)</title>
+    <title>Learning Engineer Agent — Rubric v0.4.0 Annotation Studio (Pilot)</title>
     <meta
       name="description"
-      content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives or Assessments/Quizzes for inline annotations, deterministic 100-point scoring, KLI Knowledge Component checks, and Prior Knowledge Audits."
+      content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, or Lesson/Activity Pages for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
     />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -180,11 +180,11 @@
         </div>
         <div class="brand-titles">
           <h1>Learning Engineer Agent</h1>
-          <span class="brand-subtitle">Rubric v0.3.2 · Protected Pilot Studio</span>
+          <span class="brand-subtitle">Rubric v0.4.0 · Protected Pilot Studio</span>
         </div>
       </div>
 
-      <!-- 4-Track Segmented Bar (Tracks 1 & 2 Active, Tracks 3 & 4 Next) -->
+      <!-- 4-Track Segmented Bar (Tracks 1, 2 & 3 Active, Track 4 Next) -->
       <nav class="track-segmented" aria-label="Evaluation Track">
         <button
           type="button"
@@ -208,11 +208,11 @@
           type="button"
           id="track-btn-lesson"
           class="track-btn"
-          disabled
-          aria-disabled="true"
-          title="Track 3 (Lesson / Activity Page) rubric calibration coming next"
+          data-track="lesson_activity"
+          aria-pressed="false"
+          title="Track 3 · Lesson / Activity Page (20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y / 6 PK-1)"
         >
-          <span class="track-num">3</span> Lesson Page <span class="track-soon-tag">Soon</span>
+          <span class="track-num">3</span> Lesson Page
         </button>
         <button
           type="button"
@@ -308,7 +308,7 @@
             </button>
           </div>
           <p class="gate-banner__body" id="missing-lo-message">
-            Assessment alignment and cognitive demand cannot be evaluated without target Learning Objectives. Choose how to supply them:
+            Alignment and cognitive demand cannot be evaluated without target Learning Objectives. Choose how to supply them:
           </p>
           <div class="gate-banner__actions">
             <button type="button" id="btn-gate-open-lo-box" class="btn btn-primary btn-xs">
@@ -319,7 +319,7 @@
               Upload Companion LO File
             </button>
             <button type="button" id="btn-gate-draft-los" class="btn btn-xs">
-              Draft Candidate LOs from Quiz (Facilitator)
+              Draft Candidate LOs from Document (Facilitator)
             </button>
           </div>
         </div>
@@ -347,7 +347,7 @@
           </button>
         </div>
 
-        <!-- Reference Learning Objectives Panel (Track 2) -->
+        <!-- Reference Learning Objectives Panel (Tracks 2 & 3) -->
         <div id="lo-anchor-panel" class="lo-anchor-panel" hidden>
           <div class="lo-anchor-panel__header">
             <label for="linked-lo-textarea" class="lo-anchor-panel__label">
@@ -433,7 +433,8 @@
             <select id="sample-picker" class="sample-select" aria-label="Load Calibrated Sample Document">
               <option value="sample-lo-regression-ai">Sample 1 · Track 1 Learning Objectives</option>
               <option value="sample-quiz-mixed-formats">Sample 2 · Track 2 Mixed Quiz (6 Items)</option>
-              <option value="sample-quiz-missing-los">Sample 3 · Missing-LO Pre-Gate Demo</option>
+              <option value="sample-lesson-active-page">Sample 3 · Track 3 Lesson &amp; Active Learning Page</option>
+              <option value="sample-quiz-missing-los">Sample 4 · Missing-LO Pre-Gate Demo</option>
             </select>
           </div>
 

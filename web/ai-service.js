@@ -126,6 +126,15 @@ export async function executeAuditAction({
 
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (
+        res.status === 400 &&
+        /Unsupported action or track/i.test(body.error || '') &&
+        track === 'lesson_activity'
+      ) {
+        throw new Error(
+          'Your deployed Cloudflare Worker is still on v0.3.2 (Tracks 1–2). Run "git pull && cd proxy && npx wrangler deploy" in Terminal to activate live Gemini on Track 3 (or click "Pilot LLM Proxy Connected" -> Clear Tab Key to test Track 3 instantly with the Offline Deterministic Rubric).',
+        );
+      }
       throw new Error(body.error || `Edge proxy returned HTTP ${res.status}.`);
     }
 
@@ -195,7 +204,7 @@ export async function executeAuditAction({
 
   if (action === 'draft_los') {
     return {
-      candidateLosMarkdown: `## Learning Objectives\n\n- **LO1:** Distinguish cluster-randomized experimental designs from observational cohort and case-control studies given a research scenario.\n- **LO2:** Sequence and justify the parameter inputs required to compute statistical power and minimum sample size.`,
+      candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n- **LO1:** Distinguish cluster-randomized experimental designs from observational cohort and case-control studies given a research scenario.\n- **LO2:** Sequence and justify the parameter inputs required to compute statistical power and minimum sample size.`,
     };
   }
 
@@ -283,7 +292,7 @@ async function callDirectLlmWithRamKey({
 
 function buildDirectSystemPrompt(action, track) {
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.3.2).
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.4.0).
 Identify 5 to 8 concrete unstated prerequisites (fact | skill | principle) required by the uploaded document.
 Exclude any items in suppressedOutOfScope.
 Return strict JSON:
@@ -293,16 +302,23 @@ Return strict JSON:
     return `Draft a concise Markdown 'Prerequisite Refresher' with intuitive explanation, 1 worked example, and 1 self-check for the educator's flagged prerequisite gaps. Return strict JSON: { "remediationMarkdown": "..." }`;
   }
   if (action === 'draft_los') {
-    return `Infer 3 to 5 observable, student-centered Bloom's-verb Learning Objectives aligned to the uploaded assessment. Include '## Target Learning Objectives\\n\\nBy the end of this module, learners will be able to:' once and start each bullet directly with a bold LO ID + capital action verb ('- **LO1:** Classify...'). Return strict JSON: { "candidateLosMarkdown": "..." }`;
+    return `Infer 3 to 5 observable, student-centered Bloom's-verb Learning Objectives aligned to the uploaded document. Include '## Target Learning Objectives\\n\\nBy the end of this module, learners will be able to:' once and start each bullet directly with a bold LO ID + capital action verb ('- **LO1:** Classify...'). Return strict JSON: { "candidateLosMarkdown": "..." }`;
   }
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.3.2 — Track 1: Objectives Only).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 1: Objectives Only).
 Evaluate each leaf Learning Objective on O1, O2, O3, O4 (do not double-deduct O4 when O1/O2 already fails), O5, O6; evaluate unit 'set-1' on O7; evaluate unit 'sec-1' on C1 (flag non-LO orientation notes mixed into Objectives), C2, C3, C4, C5 (mark C5 not_applicable on pure LO lists).
 Every finding 'quote' MUST be an EXACT verbatim substring from the document, and 'replacement' a clean drop-in rewrite preserving bullet formatting.
 Also propose 3-6 KLI Knowledge Components in kc_candidates.
 Return strict JSON: { "summary": "...", "results": [...], "kc_candidates": [...] }`;
   }
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.3.2 — Track 2: Assessment / Quiz).
+  if (track === 'lesson_activity') {
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 3: Lesson / Activity Page).
+1. Independently solve every worked example, math/code step, domain claim, and inline activity key BEFORE trusting marked answers. Flag any error under I1 ('revise' — Ready Blocker) quoting the exact erroneous line!
+2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria; leave activities empty if passive lecture, or set referenceOnlyResource: true ONLY for explicit pure glossaries/appendices); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1; flag filename/blank alt text, uncaptioned media, bare 'click here' links, headerless tables, or drag-only barriers on M2).
+3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a drop-in 'replacement'.
+Return strict JSON: { "summary": "...", "referenceOnlyResource": false, "results": [...] }`;
+  }
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 2: Assessment / Quiz).
 1. Independently solve every question BEFORE checking any marked key ('*', '[x]', 'Answer:'). Flag wrong keys as S3 'revise' quoting the wrong option line; flag missing rubrics ('Graded by TA') as S3, OE-01, OE-03 'unverified'.
 2. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4 (conditional), A5; 'set-1' on S1, S2, S5 (conditional), FB-S1, FB-S2; 'sec-1' on C1..C5.
 3. Evaluate each question on S3, S4, format checks (mcq: IWF-01..19 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2).
@@ -311,11 +327,11 @@ Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, 
 }
 
 /**
- * Sanitizes model output against rubric-v0.3.json and enforces deterministic rubric invariants:
- * 1. `minor_risk` (0-pt advisory) is strictly limited to `IWF-*` MCQ item-writing checks (ADR-0009).
+ * Sanitizes model output against rubric-v0.3.json (v0.4.0) and enforces deterministic rubric invariants:
+ * 1. `minor_risk` (0-pt advisory) is strictly limited to `IWF-*` MCQ item-writing checks and `P5` inline option polish.
  * 2. Track 1 `O4` is not double-deducted on leaf LOs already failing `O1` or `O2` unless pure completion.
  * 3. Track 2 `open_ended` items with `S3 = unverified` (missing rubric) propagate `unverified` to `OE-01` & `OE-03`.
- * 4. Cleans redundant repeated 'Students will be able to' prefixes if present in `draft_los`.
+ * 4. Track 3 (`lesson_activity`) classifies alignment_pair, instructional_section, activity, and section units cleanly.
  */
 function normalizeDraftedLosPayload(raw) {
   let md = String(raw?.candidateLosMarkdown || '').trim();
@@ -341,8 +357,8 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       const cid = String(f.check || '').trim();
       if (!validCheckIds.has(cid) || seen.has(cid)) continue;
       let st = validStatuses.has(f.status) ? f.status : 'revise';
-      // Enforce ADR-0009 invariant: minor_risk is strictly for IWF-* MCQ item-writing nuances
-      if (st === 'minor_risk' && !cid.startsWith('IWF-')) {
+      // Enforce ADR-0009 / ADR-0010 invariant: minor_risk is strictly for IWF-* or P5 option-wording nuances
+      if (st === 'minor_risk' && !cid.startsWith('IWF-') && cid !== 'P5') {
         st = 'revise';
       }
       seen.add(cid);
@@ -460,6 +476,78 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results,
       questions: [],
       kc_candidates: Array.isArray(raw?.kc_candidates) ? raw.kc_candidates : [],
+    };
+  }
+
+  if (track === 'lesson_activity') {
+    const hasCheckPrefix = (r, re) =>
+      r.met.some((c) => re.test(c)) || r.findings.some((f) => re.test(f.check));
+
+    const alignUnits = [];
+    const instUnits = [];
+    const actUnits = [];
+    const secUnits = [];
+
+    for (const r of results) {
+      if (r.unit === 'sec-1' || hasCheckPrefix(r, /^(?:C[1-5]|M[12])$/)) {
+        secUnits.push(r.unit);
+      }
+      if (/^(?:pair|p-|lo-)/i.test(r.unit) || hasCheckPrefix(r, /^A[1-5]$/)) {
+        alignUnits.push(r.unit);
+      }
+      if (/^inst/i.test(r.unit) || hasCheckPrefix(r, /^I[1-4]$/)) {
+        instUnits.push(r.unit);
+      }
+      if (/^(?:act|lbd|digt|f\d|predict)/i.test(r.unit) || hasCheckPrefix(r, /^P[1-5]$/)) {
+        actUnits.push(r.unit);
+      }
+    }
+
+    if (alignUnits.length === 0) {
+      alignUnits.push('pair-1');
+      results.unshift({
+        unit: 'pair-1',
+        label: 'LO Alignment',
+        met: ['A1', 'A2', 'A3'],
+        findings: [{ check: 'A4', status: 'not_applicable', reason: 'Standard conditions.' }],
+      });
+    }
+
+    if (instUnits.length === 0) {
+      instUnits.push('inst-1');
+      results.push({
+        unit: 'inst-1',
+        label: 'Instructional Explanation',
+        met: ['I1', 'I2', 'I3', 'I4'],
+        findings: [],
+      });
+    }
+
+    if (secUnits.length === 0) {
+      secUnits.push('sec-1');
+      results.push({
+        unit: 'sec-1',
+        label: 'Clarity, Media & Accessibility',
+        met: ['C1', 'C2', 'C3', 'M1', 'M2'],
+        findings: [{ check: 'C5', status: 'not_applicable', reason: 'Self-contained lesson.' }],
+      });
+    }
+
+    return {
+      mode: modeLabel,
+      summary: String(
+        raw?.summary || 'Completed Lesson & Active Learning Page audit (Rubric v0.4.0).',
+      ),
+      referenceOnlyResource: Boolean(raw?.referenceOnlyResource),
+      expectedUnitsByType: {
+        alignment_pair: Array.from(new Set(alignUnits)),
+        instructional_section: Array.from(new Set(instUnits)),
+        activity: Array.from(new Set(actUnits)),
+        section: Array.from(new Set(secUnits)),
+      },
+      results,
+      questions: [],
+      kc_candidates: [],
     };
   }
 

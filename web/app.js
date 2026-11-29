@@ -432,6 +432,9 @@ async function triggerAudit(actionType = 'review') {
 }
 
 function classifyFindingCategory(checkId) {
+  if (/^I[1-4]$/i.test(checkId)) return 'instruction';
+  if (/^P[1-5]$/i.test(checkId)) return 'practice';
+  if (/^(?:M[12]|C[1-5])$/i.test(checkId) && state.track === 'lesson_activity') return 'media_a11y';
   if (/^FB-/i.test(checkId)) return 'feedback';
   if (/^(?:IWF|OE|CATA|NUM|TXT|ORD|MI)-/i.test(checkId)) return 'item';
   return 'alignment';
@@ -467,7 +470,8 @@ function buildFlattenedFindings(docMarkdown, payload) {
   const built = rawList.map((item, idx) => {
     const spec = checkLookup.get(item.check);
     const range = item.quote ? locateBestQuoteRange(docMarkdown, item.quote) : null;
-    const isBlocker = item.check === 'S3' && item.status !== 'minor_risk';
+    const isBlocker =
+      (item.check === 'S3' || item.check === 'I1') && item.status !== 'minor_risk';
 
     const rawPrinciple = String(item.principle || '').trim();
     const expandedTitle =
@@ -493,7 +497,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
     };
   });
 
-  // Pin Ready-Blockers (S3 answer-key / scoring-guide defects) to the top so authors never miss them
+  // Pin Ready-Blockers (S3 answer-key & I1 domain/worked-step/inline-key defects) to the top
   built.sort((a, b) => Number(b.isBlocker) - Number(a.isBlocker));
   state.findings = built;
 }
@@ -556,6 +560,7 @@ function recomputeDeterministicScore() {
     unitResults: state.auditPayload.results || [],
     questions: state.auditPayload.questions || [],
     feedbackWithheldForSecureExam: Boolean(state.auditPayload.feedbackWithheldForSecureExam),
+    referenceOnlyResource: Boolean(state.auditPayload.referenceOnlyResource),
     priorKnowledgeAudit: state.pkAudit,
   });
 }
@@ -570,10 +575,21 @@ function renderAll() {
     btn.setAttribute('aria-pressed', String(btn.dataset.track === state.track));
   });
 
-  // Track 2 Reference LO box visibility + KLI KC tab visibility
-  els.loAnchorPanel.hidden = state.track !== 'assessment_quiz';
+  // Track 2 & Track 3 Reference LO box visibility + KLI KC tab visibility
+  const usesReferenceLoPanel =
+    state.track === 'assessment_quiz' || state.track === 'lesson_activity';
+  els.loAnchorPanel.hidden = !usesReferenceLoPanel;
+  if (usesReferenceLoPanel && state.track === 'lesson_activity' && !v.linkedLoMarkdown.trim() && els.missingLoBanner.hidden) {
+    els.linkedLoTextarea.hidden = true;
+    els.btnToggleLoTextarea.setAttribute('aria-expanded', 'false');
+    els.btnToggleLoTextarea.textContent = 'Add / Edit Reference LOs';
+  } else if (usesReferenceLoPanel && v.linkedLoMarkdown.trim()) {
+    els.linkedLoTextarea.hidden = false;
+    els.btnToggleLoTextarea.setAttribute('aria-expanded', 'true');
+    els.btnToggleLoTextarea.textContent = 'Collapse Reference LOs';
+  }
   const showQuickRunWithLo =
-    state.track === 'assessment_quiz' && !state.scoreOutput && Boolean(v.linkedLoMarkdown.trim());
+    usesReferenceLoPanel && !state.scoreOutput && Boolean(v.linkedLoMarkdown.trim());
   els.btnRunAuditFromLo.hidden = !showQuickRunWithLo;
 
   els.railTabKc.hidden = state.track !== 'objectives_only';
@@ -848,15 +864,30 @@ function renderScoreCard(isStaleVersion = false) {
     s3Check.status !== 'earned' &&
     s3Check.status !== 'not_applicable';
 
+  const i1Check = s.checkBreakdowns.find((c) => c.checkId === 'I1');
+  const i1Blocked =
+    s.displayScore >= 80 &&
+    !s.ready &&
+    i1Check &&
+    i1Check.status !== 'earned' &&
+    i1Check.status !== 'not_applicable';
+
   let statusLabel = '';
   if (s.ready) {
     els.scoreRingFill.style.stroke = 'var(--ready-line)';
     els.readinessBadge.className = 'status-chip status-chip--ready';
-    statusLabel = '✓ Ready (≥ 80 & Defensible Keys)';
+    statusLabel =
+      state.track === 'lesson_activity'
+        ? '✓ Ready (≥ 80 & Verified Content)'
+        : '✓ Ready (≥ 80 & Defensible Keys)';
   } else if (s3Blocked) {
     els.scoreRingFill.style.stroke = 'var(--unverified-line)';
     els.readinessBadge.className = 'status-chip status-chip--blocked';
     statusLabel = '! Ready Blocked · Fix S3 Answer Key';
+  } else if (i1Blocked) {
+    els.scoreRingFill.style.stroke = 'var(--unverified-line)';
+    els.readinessBadge.className = 'status-chip status-chip--blocked';
+    statusLabel = '! Ready Blocked · Fix I1 Content/Key Error';
   } else {
     els.scoreRingFill.style.stroke = 'var(--brand-600)';
     els.readinessBadge.className = 'status-chip status-chip--revise';
@@ -869,7 +900,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.3.1.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.4.0.';
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -877,11 +908,13 @@ function renderScoreCard(isStaleVersion = false) {
 
   const dimLabels = {
     objectives: 'Objectives (O1–O7)',
-    alignment: 'LO Alignment (A1–A5)',
+    alignment: state.track === 'lesson_activity' ? 'LO Alignment (A1–A4)' : 'LO Alignment (A1–A5)',
+    instructional_content: 'Instruction & Accuracy (I1–I4)',
+    practice_feedback: 'Active Practice & FB (P1–P5)',
     assessment_shared: 'Shared Quality (S1–S5)',
     assessment_format: 'Item & Scoring (34/N)',
     assessment_feedback: 'Learner Feedback (FB)',
-    clarity: 'Clarity (C1–C5)',
+    clarity: state.track === 'lesson_activity' ? 'Clarity, Media & A11y' : 'Clarity (C1–C5)',
     prior_knowledge: 'Prior Knowledge (PK-1)',
   };
 
@@ -929,14 +962,15 @@ function getFilteredFindings() {
   if (state.findingFilter === 'autofix') {
     return active.filter((f) => typeof f.replacement === 'string' && Boolean(f.range));
   }
-  if (state.findingFilter === 'alignment') {
-    return active.filter((f) => f.category === 'alignment');
-  }
-  if (state.findingFilter === 'item') {
-    return active.filter((f) => f.category === 'item');
-  }
-  if (state.findingFilter === 'feedback') {
-    return active.filter((f) => f.category === 'feedback');
+  if (
+    state.findingFilter === 'alignment' ||
+    state.findingFilter === 'instruction' ||
+    state.findingFilter === 'practice' ||
+    state.findingFilter === 'media_a11y' ||
+    state.findingFilter === 'item' ||
+    state.findingFilter === 'feedback'
+  ) {
+    return active.filter((f) => f.category === state.findingFilter);
   }
   return active;
 }
@@ -955,6 +989,9 @@ function renderFindingsToolbar() {
     (f) => f.decision === 'pending' && typeof f.replacement === 'string' && Boolean(f.range),
   ).length;
   const alignCount = active.filter((f) => f.category === 'alignment').length;
+  const instCount = active.filter((f) => f.category === 'instruction').length;
+  const pracCount = active.filter((f) => f.category === 'practice').length;
+  const mediaCount = active.filter((f) => f.category === 'media_a11y').length;
   const itemCount = active.filter((f) => f.category === 'item').length;
   const fbCount = active.filter((f) => f.category === 'feedback').length;
 
@@ -963,9 +1000,18 @@ function renderFindingsToolbar() {
     { id: 'autofix', label: `Auto-Fix (${autoFixCount})`, show: autoFixCount > 0 },
     {
       id: 'alignment',
-      label: `${state.track === 'objectives_only' ? 'LO & Clarity' : 'Align & Keys'} (${alignCount})`,
-      show: alignCount > 0 && state.track === 'assessment_quiz',
+      label: `${
+        state.track === 'objectives_only'
+          ? 'LO & Clarity'
+          : state.track === 'lesson_activity'
+            ? 'Alignment'
+            : 'Align & Keys'
+      } (${alignCount})`,
+      show: alignCount > 0 && state.track !== 'objectives_only',
     },
+    { id: 'instruction', label: `Instruction (${instCount})`, show: instCount > 0 },
+    { id: 'practice', label: `Practice & FB (${pracCount})`, show: pracCount > 0 },
+    { id: 'media_a11y', label: `Media & A11y (${mediaCount})`, show: mediaCount > 0 },
     { id: 'item', label: `Item Quality (${itemCount})`, show: itemCount > 0 },
     { id: 'feedback', label: `Feedback (${fbCount})`, show: fbCount > 0 },
     { id: 'dismissed', label: `Dismissed (${dismissedCount})`, show: dismissedCount > 0 },
@@ -1015,7 +1061,7 @@ function renderRailContent() {
 
   if (!state.auditPayload) {
     els.railContent.innerHTML = `<div class="empty-rail-state">
-      Upload a <strong>.docx</strong>, <strong>.md</strong>, or <strong>.txt</strong> document (or choose one of the 3 calibrated samples), then click <strong>Run AI Audit</strong> to generate inline annotations and a deterministic /100 score.
+      Upload a <strong>.docx</strong>, <strong>.md</strong>, or <strong>.txt</strong> document (or choose one of the 4 calibrated samples), then click <strong>Run AI Audit</strong> to generate inline annotations and a deterministic /100 score.
     </div>`;
     return;
   }
@@ -1076,13 +1122,18 @@ function renderRailContent() {
             ? `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`
             : '';
 
+      const blockerTitle =
+        f.check === 'I1'
+          ? 'Blocks Ready (>= 80) badge until I1 domain, worked-step, or inline-key error is resolved'
+          : 'Blocks Ready (>= 80) badge until S3 answer key/rubric is defensible';
+
       return `<article class="finding-card ${f.isBlocker ? 'finding-card--blocker' : ''} ${
         state.activeFindingId === f.id ? 'is-active' : ''
       }" id="card-${f.id}" data-finding-id="${f.id}">
         <div class="finding-card__top">
           <div class="finding-card__badges">
             <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
-            ${f.isBlocker ? `<span class="blocker-tag" title="Blocks Ready (>= 80) badge until S3 answer key/rubric is defensible">Ready Blocker</span>` : ''}
+            ${f.isBlocker ? `<span class="blocker-tag" title="${escapeHtml(blockerTitle)}">Ready Blocker</span>` : ''}
           </div>
           <span class="unit-tag">${escapeHtml(f.unitLabel)}</span>
         </div>
@@ -1136,7 +1187,7 @@ function renderRailContent() {
 
 function renderRubricBreakdownPanel() {
   if (!state.scoreOutput) {
-    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit first to inspect per-check and 1/N per-question math.</div>`;
+    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit first to inspect per-check and unit-level math.</div>`;
     return;
   }
 
@@ -1178,7 +1229,7 @@ function renderRubricBreakdownPanel() {
     .join('');
 
   els.railContent.innerHTML = `<div class="panel-box">
-    <h3>Deterministic Rubric Breakdown (v0.3.1)</h3>
+    <h3>Deterministic Rubric Breakdown (v0.4.0)</h3>
     <p>100% proportional unit credit across active checks${
       qRows ? ' + equal 1/N per-question distribution' : ''
     }.</p>
@@ -1619,8 +1670,10 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
   const v = currentVersion();
 
   if (mode === 'promote') {
+    const usesExternalLoDoc =
+      state.track !== 'objectives_only' && Boolean(v.linkedLoMarkdown.trim());
     const preview = buildPromotePrerequisiteToLoPreview({
-      loDocMarkdown: state.track === 'objectives_only' ? v.markdown : v.linkedLoMarkdown || v.markdown,
+      loDocMarkdown: usesExternalLoDoc ? v.linkedLoMarkdown : v.markdown,
       newLoId: 'LO0 (Foundational)',
       proposedLoStatement: item.statement,
     });
@@ -1630,9 +1683,8 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
       id: `v${nextNum}`,
       label: `v${nextNum} · Promoted PK to LO`,
       title: v.title,
-      markdown: state.track === 'objectives_only' ? preview.afterMarkdown : v.markdown,
-      linkedLoMarkdown:
-        state.track === 'assessment_quiz' ? preview.afterMarkdown : v.linkedLoMarkdown,
+      markdown: usesExternalLoDoc ? v.markdown : preview.afterMarkdown,
+      linkedLoMarkdown: usesExternalLoDoc ? preview.afterMarkdown : v.linkedLoMarkdown,
     });
     state.currentVersionIdx = state.versions.length - 1;
 
@@ -1723,23 +1775,31 @@ function bindTablistArrowNavigation(tabs, onActivateTab) {
   });
 }
 
+function getTrackDisplayName(trackId) {
+  if (trackId === 'lesson_activity') return 'Track 3 (Lesson / Activity Page)';
+  if (trackId === 'assessment_quiz') return 'Track 2 (Assessment / Quiz)';
+  return 'Track 1 (Learning Objectives)';
+}
+
 // --- Event Wiring ---
 function bindEvents() {
   // Smart Track Selector: auto-switches built-in sample if user hasn't customized document
   els.trackBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextTrack = btn.dataset.track;
-      if (nextTrack === state.track) return;
+      if (!nextTrack || nextTrack === state.track) return;
       syncEditorToCurrentVersion();
 
       if (isUnmodifiedBuiltInSample()) {
         const defaultSampleId =
-          nextTrack === 'assessment_quiz' ? 'sample-quiz-mixed-formats' : 'sample-lo-regression-ai';
+          nextTrack === 'lesson_activity'
+            ? 'sample-lesson-active-page'
+            : nextTrack === 'assessment_quiz'
+              ? 'sample-quiz-mixed-formats'
+              : 'sample-lo-regression-ai';
         loadSampleById(defaultSampleId);
         showToast(
-          `Loaded ${
-            nextTrack === 'assessment_quiz' ? 'Track 2 Assessment / Quiz' : 'Track 1 Learning Objectives'
-          } sample — click Run AI Audit when ready.`,
+          `Loaded ${getTrackDisplayName(nextTrack)} sample — click Run AI Audit when ready.`,
           'info',
         );
         return;
@@ -1748,12 +1808,7 @@ function bindEvents() {
       state.track = nextTrack;
       resetAuditStateForNewDoc();
       renderAll();
-      showToast(
-        `Switched evaluation track to ${
-          nextTrack === 'assessment_quiz' ? 'Assessment / Quiz' : 'Learning Objectives'
-        }.`,
-        'info',
-      );
+      showToast(`Switched evaluation track to ${getTrackDisplayName(nextTrack)}.`, 'info');
     });
   });
 
@@ -1927,7 +1982,7 @@ function bindEvents() {
     const nextHidden = !els.linkedLoTextarea.hidden;
     els.linkedLoTextarea.hidden = nextHidden;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', String(!nextHidden));
-    els.btnToggleLoTextarea.textContent = nextHidden ? 'Edit Reference LOs' : 'Collapse Reference LOs';
+    els.btnToggleLoTextarea.textContent = nextHidden ? 'Add / Edit Reference LOs' : 'Collapse Reference LOs';
   });
 
   // Rail sub-tabs + Arrow navigation
@@ -2045,11 +2100,20 @@ async function ingestUploadedFile(file) {
   try {
     const md = await extractMarkdownFromFile(file);
     const cleanTitle = file.name.replace(/\.[^.]+$/, '');
+    const looksLikeLesson =
+      /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Worked\s+Example|Walkthrough|Lesson\s+Page|Predict\s*\/\s*Decide)\b/i.test(
+        md,
+      );
     const looksLikeQuiz =
-      /\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Scoring\s+Rubric)\b/i.test(md) ||
-      /^\s*[-*]\s*[A-D][.:)]/m.test(md);
+      !looksLikeLesson &&
+      (/\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Scoring\s+Rubric)\b/i.test(md) ||
+        /^\s*[-*]\s*[A-D][.:)]/m.test(md));
 
-    state.track = looksLikeQuiz ? 'assessment_quiz' : 'objectives_only';
+    state.track = looksLikeLesson
+      ? 'lesson_activity'
+      : looksLikeQuiz
+        ? 'assessment_quiz'
+        : 'objectives_only';
     state.versions = [
       {
         id: 'v1',
@@ -2063,9 +2127,7 @@ async function ingestUploadedFile(file) {
     resetAuditStateForNewDoc();
     renderAll();
     showToast(
-      `Imported "${file.name}" into ${
-        looksLikeQuiz ? 'Track 2 (Assessment / Quiz)' : 'Track 1 (Learning Objectives)'
-      }. Click Run AI Audit when ready.`,
+      `Imported "${file.name}" into ${getTrackDisplayName(state.track)}. Click Run AI Audit when ready.`,
       'success',
     );
   } catch (err) {

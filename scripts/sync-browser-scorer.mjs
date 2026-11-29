@@ -21,4 +21,4 @@ copyFileSync(
   resolve(webDir, 'rubric-v0.3.json'),
 );
 
-console.log('Synced web/scorer.js and web/rubric-v0.3.json from canonical v0.3.0 sources.');
+console.log('Synced web/scorer.js and web/rubric-v0.3.json from canonical v0.4.0 sources.');

@@ -3,12 +3,14 @@
 
 /**
  * Deterministic scoring, 4-way LO unit segmentation, Missing-LO pre-gate,
- * Track 2 7-format 1/N assessment & learner-feedback engine, KLI Knowledge
- * Component scope check, and Prior Knowledge Audit + 3-path Gap Resolution
- * engine for the Learning Engineer (LE) Agent (v0.3.0).
+ * Track 2 7-format 1/N assessment & learner-feedback engine, Track 3
+ * (lesson_activity) instructional accuracy / Doer-Effect practice / multimedia
+ * & accessibility engine, KLI Knowledge Component scope check, and Prior
+ * Knowledge Audit + 3-path Gap Resolution engine for the Learning Engineer
+ * (LE) Agent (v0.4.0).
  *
- * Implements ADR-0008, ADR-0009, and docs/rubric/rubric-v0.3.json while
- * preserving ADR-0001..0005.
+ * Implements ADR-0008, ADR-0009, ADR-0010, and docs/rubric/rubric-v0.3.json
+ * while preserving ADR-0001..0004.
  */
 
                      
@@ -86,6 +88,7 @@ export const MAX_PRIOR_KNOWLEDGE_ITEMS = 10;
                                 
                                                   
                                          
+                                          
     
                                                                   
                                      
@@ -199,7 +202,7 @@ export function normalizeQuestionFormat(rawFormat        )                   {
  
 
 const LO_HEADING_OR_LABEL_REGEX =
-  /(?:^|\n)\s*(?:#{1,4}\s*(?:learning\s+objectives?|objectives?|learning\s+goals?)|(?:\|\s*\*{0,2}Learning\s+Objective\*{0,2}\s*\|)|(?:LO[-_\s]?\d+|Objective\s+\d+)\s*[:.\-])/i;
+  /(?:^|\n)\s*(?:#{1,6}\s*\*{0,2}[^\n]*\b(?:learning\s+objectives?|objectives?|learning\s+goals?|intended\s+capabilit(?:y|ies)|target\s+skills?)\b|\*{0,2}(?:learning\s+objectives?|learning\s+goals?|module\s+objectives?|lesson\s+objectives?|target\s+objectives?)\*{0,2}\s*[:\n]|(?:\|\s*\*{0,2}(?:Learning\s+Objectives?|LO)\*{0,2}\s*\|)|(?:[-*•]|\d+[.)])?\s*\*{0,2}(?:LO[-_\s]?\d+|Objective\s+\d+)\*{0,2}\s*(?:\([^)]*\))?\s*[:.\-])/i;
 
 const ACTIONABLE_LINE_REGEX = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+\S+/;
 
@@ -854,6 +857,12 @@ export function computeTrackScore(params
                                                                 
      
                                           
+     
+                                                                            
+                                                                         
+                                                               
+     
+                                  
                                                  
  )                   {
   const trackSpec = params.rubric.tracks[params.track];
@@ -1414,11 +1423,33 @@ export function computeTrackScore(params
       continue;
     }
 
+    if (dimKey === 'practice_feedback' && params.referenceOnlyResource) {
+      const pfChecks = params.rubric.checks.filter((c) => c.dimension === 'practice_feedback');
+      for (const pc of pfChecks) {
+        checkBreakdowns.push({
+          checkId: pc.id,
+          dimension: 'practice_feedback',
+          label: pc.label,
+          status: 'not_applicable',
+          pointsAvailable: 0,
+          pointsEarned: 0,
+          unitsApplicable: 0,
+          unitsMeeting: 0,
+          unitsNeedingRevision: 0,
+          unitsUnverified: 0,
+          unitsNotApplicable: 1,
+          remainingUnits: [],
+        });
+      }
+      dimensionSubtotals['practice_feedback'] = { earned: 0, available: 0 };
+      continue;
+    }
+
     const checksForDim = params.rubric.checks.filter((c) => c.dimension === dimKey);
     dimensionSubtotals[dimKey] = scoreStandardCheckGroup(dimKey, budget, checksForDim);
   }
 
-  // Cross-dimension proportional renormalization if a conditional visible dimension (e.g., secure exam feedback) is N/A
+  // Cross-dimension proportional renormalization if a conditional visible dimension (e.g., secure exam feedback or reference-only practice) is N/A
   const configuredVisibleTarget = Object.entries(trackSpec.dimension_budgets)
     .filter(([k]) => k !== 'prior_knowledge')
     .reduce((acc, [, v]) => acc + v, 0);
@@ -1478,13 +1509,21 @@ export function computeTrackScore(params
     s3Breakdown.status === 'earned' ||
     s3Breakdown.status === 'not_applicable';
 
+  const i1Breakdown = checkBreakdowns.find((c) => c.checkId === 'I1');
+  const i1GateSatisfied =
+    !params.rubric.ready_threshold.require_accurate_i1_content ||
+    !i1Breakdown ||
+    i1Breakdown.status === 'earned' ||
+    i1Breakdown.status === 'not_applicable';
+
   const displayScore = Math.round(exactScore);
   const ready =
     displayScore >= params.rubric.ready_threshold.score_min &&
     (!params.rubric.ready_threshold.require_lo_context || params.loContextSatisfied) &&
     (!params.rubric.ready_threshold.require_zero_missing_expected_blocks ||
       missingExpectedBlocks.length === 0) &&
-    s3GateSatisfied;
+    s3GateSatisfied &&
+    i1GateSatisfied;
 
   return {
     track: params.track,

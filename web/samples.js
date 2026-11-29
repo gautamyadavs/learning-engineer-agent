@@ -106,6 +106,55 @@ Scoring Rubric:
 `,
   },
   {
+    id: 'sample-lesson-active-page',
+    track: 'lesson_activity',
+    title: "Module 3 Lesson Page — Bayes' Rule, Worked Screening Example & Inline Practice",
+    badge: 'Track 3 · Lesson / Activity Page',
+    description:
+      'Tests all Track 3 dimensions: worked-step denominator slip (I1 Ready-Blocker), unmotivated formula (I2), pre-attempt key spoiler (P2), bare KR & missing Submit-and-Compare anchor (P4), All-of-the-above foil (P5), spatial-contiguity split (M1), and filename alt text + uncaptioned video + "click here" link (M2).',
+    linkedLoMarkdown: '',
+    markdown: `# Module 3.2: Updating Clinical Screening Beliefs with Natural Frequencies
+
+## Learning Objectives
+- **LO1:** Compute posterior probabilities for clinical diagnostic tests using natural-frequency trees and Bayes' rule.
+- **LO2:** Explain why low disease prevalence produces a high false-positive share even when test sensitivity and specificity exceed 90%.
+
+## 3.2.1 Why Positive Screening Results Mislead Intuition
+
+Memorize the formula P(D|+) = P(+|D) * P(D) / P(+) and apply it whenever you see probability numbers.
+
+### Worked Example: Routine Clinic Screening (1% Prevalence)
+Suppose a condition affects **1% of screened adults** (10 out of 1,000), a rapid test has **90% sensitivity** (detects 9 of the 10 true cases), and **90.9% specificity** (produces 90 false positives among the 990 healthy adults):
+- **Step 1 (Subgoal — Split Cohort by Base Rate):** Out of 1,000 adults, 10 have the condition and 990 do not.
+- **Step 2 (Subgoal — Count Positive Detections in Each Branch):** 9 of the 10 affected adults test positive, and 90 of the 990 healthy adults also test positive (false positives).
+- **Step 3:** Divide 9 true positives by the 90 false positives: Posterior P(Disease | Positive) = 9 / 90 = 10.0%.
+
+## 3.2.2 Visual Frequency Tree & Walkthrough Media
+
+![image_final_v2.png](diagrams/frequency-tree.png) For the full hospital screening table, [click here](https://example.org/screening-rates).
+
+[Video Walkthrough: Base-Rate Neglect (4:15, audio narration only — no captions or transcript)](https://example.org/video/base-rate) Compare this narration with Figure 3.1 at the bottom of the appendix.
+
+## Learn by Doing 1 (LO1 · Inline MCQ)
+
+Instructor Key Preview (shown above prompt): Correct Answer is B (20 out of 118 = 16.9%).
+
+Out of 1,000 screened patients, 20 have Condition X (100% test positive -> 20 true positives) and 980 do not (10% false-positive rate -> 98 false positives). If a patient tests positive, what is the posterior probability they have Condition X?
+- A. 90.0%, subtracting the 10% false-positive rate from 100%
+- B. 16.9% (20 true positives divided by 118 total positive tests) *
+- C. 2.0%, using the prior base rate without updating on the positive test
+- D. All of the above
+
+Feedback: Correct / Incorrect.
+
+## Submit and Compare 2 (LO2 · Open Explanation)
+
+In 2–3 sentences, explain to a worried patient why a 95%-accurate screening test can still yield mostly false positives when screening a rare condition (0.5% prevalence).
+
+Self-Check Guidance: None provided — move on to the next page.
+`,
+  },
+  {
     id: 'sample-quiz-missing-los',
     track: 'assessment_quiz',
     title: 'Standalone Checkpoint Quiz (Missing Target LOs — Gate Demo)',
@@ -140,3 +189,4 @@ Feedback: Correct order is 1, 2, 3, 4.
 `,
   },
 ];
+

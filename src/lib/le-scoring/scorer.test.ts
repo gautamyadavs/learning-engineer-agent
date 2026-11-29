@@ -24,7 +24,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats', () => {
-    assert.equal(rubric.rubric_version, '0.3.0');
+    assert.equal(rubric.rubric_version, '0.4.0');
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
       rubric.credit_rule?.assessment_question_distribution,
@@ -711,3 +711,373 @@ describe('Track 2 Real-World 3-Course Google Drive Stress Tests', () => {
     assert.equal(oli6Score.ready, true);
   });
 });
+
+describe('Track 3 (lesson_activity): v0.4.0 20/24/32/18/6 rubric, I1 Ready gate, CP-06 renormalization & Drive calibration', () => {
+  it('passes Missing-LO gate for Google Docs bold Learning Objectives headers and numbered LO prefixes', () => {
+    const plusHeader = checkMissingLoGate({
+      track: 'lesson_activity',
+      docMarkdown:
+        '**Title:** Determining What Students Know\n\n**Learning Objectives:**\nUpon completion of this module, you will be able to:\n* Explain how to assess prior knowledge',
+    });
+    assert.equal(plusHeader.readyToReview, true);
+    assert.equal(plusHeader.loSource, 'inline');
+
+    const numberedLo = checkMissingLoGate({
+      track: 'lesson_activity',
+      docMarkdown:
+        '# Module 7\n1. **LO3 (7.3):** Design fine-grained step-level interaction logging for interactive tools.',
+    });
+    assert.equal(numberedLo.readyToReview, true);
+    assert.equal(numberedLo.loSource, 'inline');
+  });
+
+  it('computes exact 20 + 24 + 32 + 18 + 6 = 100 math and blocks Ready when I1 flags a worked-example/key error', () => {
+    const pkItems: PriorKnowledgeItem[] = [
+      {
+        pkId: 'pk-1',
+        statement: 'Read JSON key-value syntax',
+        kliType: 'fact',
+        requiredBy: [{ unit: 'inst-1' }],
+        whyNeeded: 'Used in log payload examples.',
+      },
+    ];
+
+    // Section inst-2 has an I1 domain/math error (3.5 pts lost out of 7 on I1 -> 90.5 -> 91 displayScore),
+    // which MUST block ready === true despite >= 80 score!
+    const withI1Error = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        instructional_section: ['inst-1', 'inst-2'],
+        activity: ['act-1', 'act-2'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3', 'A4'] }, // A5 auto-N/A -> 20/20
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        {
+          unit: 'inst-2',
+          met: ['I2', 'I3', 'I4'],
+          findings: [
+            {
+              check: 'I1',
+              status: 'revise',
+              reason: 'Worked example computes P(A|B) using P(A) denominator instead of P(B).',
+            },
+          ],
+        }, // I1 earns 3.5/7 -> instructional_content = 20.5/24
+        { unit: 'act-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'act-2', met: ['P1', 'P2', 'P3', 'P4', 'P5'] }, // 32/32
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C5', 'M1', 'M2'] }, // C4 auto-N/A -> 18/18 (3 pts each)
+      ],
+      priorKnowledgeAudit: {
+        auditHasRun: true,
+        items: pkItems,
+        triage: { 'pk-1': { decision: 'have' } },
+      },
+    });
+
+    assert.equal(withI1Error.dimensionSubtotals.alignment.earned, 20);
+    assert.equal(withI1Error.dimensionSubtotals.instructional_content.earned, 20.5);
+    assert.equal(withI1Error.dimensionSubtotals.practice_feedback.earned, 32);
+    assert.equal(withI1Error.dimensionSubtotals.clarity.earned, 18);
+    assert.equal(withI1Error.priorKnowledgePointsEarned, 6);
+    assert.equal(withI1Error.exactScore, 96.5);
+    assert.equal(withI1Error.displayScore, 97);
+    assert.equal(withI1Error.ready, false, 'I1 domain/worked-step error must block Ready badge');
+
+    // Fixing I1 on inst-2 unlocks full 100/100 and Ready = true
+    const repaired = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        instructional_section: ['inst-1', 'inst-2'],
+        activity: ['act-1', 'act-2'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3', 'A4'] },
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'inst-2', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'act-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'act-2', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C5', 'M1', 'M2'] },
+      ],
+      priorKnowledgeAudit: {
+        auditHasRun: true,
+        items: pkItems,
+        triage: { 'pk-1': { decision: 'have' } },
+      },
+    });
+
+    assert.equal(repaired.exactScore, 100);
+    assert.equal(repaired.ready, true);
+  });
+
+  it('distinguishes passive lecture pages (0/32 practice, not Ready) from CP-06 referenceOnlyResource pages (62 -> 94 renormalization)', () => {
+    const passiveLecture = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        instructional_section: ['inst-1'],
+        activity: [], // Author omitted all active practice!
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'No tool conditions.' }] },
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'M1', 'M2'], findings: [{ check: 'C5', status: 'not_applicable', reason: 'Self-contained.' }] },
+      ],
+    });
+
+    assert.equal(passiveLecture.dimensionSubtotals.practice_feedback.earned, 0);
+    assert.equal(passiveLecture.dimensionSubtotals.practice_feedback.available, 32);
+    assert.deepEqual(passiveLecture.missingExpectedBlocks, ['practice_feedback']);
+    assert.equal(passiveLecture.displayScore, 62);
+    assert.equal(passiveLecture.ready, false);
+
+    // Explicitly declared reference glossary/appendix per CP-06 renormalizes 62 -> 94 visible pts
+    const referenceGlossary = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      referenceOnlyResource: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        instructional_section: ['inst-1'],
+        activity: [],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'No tool conditions.' }] },
+        { unit: 'inst-1', met: ['I1'], findings: [
+          { check: 'I2', status: 'not_applicable', reason: 'Reference glossary.' },
+          { check: 'I3', status: 'not_applicable', reason: 'Reference glossary.' },
+          { check: 'I4', status: 'not_applicable', reason: 'Reference glossary.' },
+        ] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'M1', 'M2'], findings: [{ check: 'C5', status: 'not_applicable', reason: 'Self-contained.' }] },
+      ],
+    });
+
+    assert.equal(referenceGlossary.dimensionSubtotals.practice_feedback.available, 0);
+    assert.ok(Math.abs(referenceGlossary.visiblePointsAvailable - 94) < 1e-9);
+    assert.ok(Math.abs(referenceGlossary.visiblePointsEarned - 94) < 1e-9);
+    assert.equal(referenceGlossary.displayScore, 94);
+    assert.equal(referenceGlossary.ready, true);
+  });
+
+  it('Course 1 (Drive 05-840 Module 7 Page 7.3): rewards subgoal-labeled worked JSON examples + F1-F8 interleaved formative practice', () => {
+    const actIds = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8'];
+    const mod7Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['lo3-pair'],
+        instructional_section: ['sec-7.3.1', 'sec-7.3.2', 'sec-7.3.3'],
+        activity: actIds,
+        section: ['page-7.3'],
+      },
+      unitResults: [
+        {
+          unit: 'lo3-pair',
+          met: ['A1', 'A2', 'A3'],
+          findings: [{ check: 'A4', status: 'not_applicable', reason: 'No special aid constraint.' }],
+        },
+        ...['sec-7.3.1', 'sec-7.3.2', 'sec-7.3.3'].map((id) => ({
+          unit: id,
+          met: ['I1', 'I2', 'I3', 'I4'],
+        })),
+        ...actIds.map((id) => ({
+          unit: id,
+          met: ['P1', 'P2', 'P3', 'P4', 'P5'],
+        })),
+        {
+          unit: 'page-7.3',
+          met: ['C1', 'C2', 'C3', 'C5', 'M1', 'M2'],
+        },
+      ],
+    });
+
+    assert.equal(mod7Score.displayScore, 94); // 94/94 visible before PK-1 (+6)
+    assert.equal(mod7Score.ready, true);
+  });
+
+  it('Course 2 (Drive PLUS Determining What Students Know): rewards Predict-Explain-Observe practice-first design while catching missing diagram asset (C5 & M2)', () => {
+    const plusScore = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['lo-1', 'lo-2', 'lo-3'],
+        instructional_section: ['scenario-1-consolidation', 'scenario-2-consolidation'],
+        activity: ['predict-1', 'explain-1', 'apply-2'],
+        section: ['plus-module'],
+      },
+      unitResults: [
+        { unit: 'lo-1', met: ['A1', 'A2', 'A3'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'No tool rule.' }] },
+        { unit: 'lo-2', met: ['A1', 'A2', 'A3'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'No tool rule.' }] },
+        { unit: 'lo-3', met: ['A1', 'A2', 'A3'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'No tool rule.' }] },
+        // Practice-first + post-attempt research consolidation earns full I1-I4 credit (never penalized for no upfront lecture!)
+        { unit: 'scenario-1-consolidation', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'scenario-2-consolidation', met: ['I1', 'I2', 'I3', 'I4'] },
+        // Open Predict/Explain prompts lack explicit self-check criteria anchors on 1 of 3 activities
+        {
+          unit: 'predict-1',
+          met: ['P1', 'P2', 'P5'],
+          findings: [
+            { check: 'P3', status: 'not_applicable', reason: 'Intentional unhinted initial prediction.' },
+            { check: 'P4', status: 'revise', reason: 'Open response prompt lacks a brief self-check anchor before advancing.' },
+          ],
+        },
+        {
+          unit: 'explain-1',
+          met: ['P1', 'P2', 'P4', 'P5'],
+          findings: [{ check: 'P3', status: 'not_applicable', reason: 'Intentional explanation step.' }],
+        },
+        {
+          unit: 'apply-2',
+          met: ['P1', 'P2', 'P3', 'P4', 'P5'],
+        },
+        {
+          unit: 'plus-module',
+          met: ['C1', 'C2', 'C3', 'M1'],
+          findings: [
+            { check: 'C5', status: 'revise', quote: 'Image source link:', reason: 'Scenario 1 references a triangle diagram for angle x, but the image source link is blank.' },
+            { check: 'M2', status: 'revise', quote: 'Image source link:', reason: 'Missing triangle stimulus and geometric alt text describing sides/angles for screen-reader users.' },
+          ],
+        },
+      ],
+    });
+
+    // Loses 2.5 pts on P4 (1/3 of ~7.5 pts when P3 is N/A on 2 units -> 1/3 of 6 = 2 pts) and 6 pts on C5+M2 (3+3 out of 18) -> 86/94 visible
+    assert.equal(plusScore.dimensionSubtotals.instructional_content.earned, 24);
+    assert.equal(plusScore.dimensionSubtotals.clarity.earned, 12);
+    assert.equal(plusScore.displayScore, 86);
+    assert.equal(plusScore.ready, true);
+  });
+
+  it('Active-Learning Conversion Calibration: catches pre-attempt diagnosis spoilers (P2) and passive card-sorting substitutes (A2/P1)', () => {
+    const flawedDraft = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-model'],
+        instructional_section: ['inst-1'],
+        activity: ['act-diagnosis', 'act-model-gen'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        {
+          unit: 'pair-model',
+          met: ['A1', 'A3'],
+          findings: [
+            { check: 'A2', status: 'revise', reason: 'LO claims learners construct task states, but act-model-gen only asks learners to reorder pre-written cards.' },
+            { check: 'A4', status: 'not_applicable', reason: 'None.' },
+          ],
+        },
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        {
+          unit: 'act-diagnosis',
+          met: ['P1', 'P3', 'P4', 'P5'],
+          findings: [
+            { check: 'P2', status: 'revise', reason: 'Setup paragraph names the missing subgoal diagnosis before the learner attempts the diagnosis prompt.' },
+          ],
+        },
+        {
+          unit: 'act-model-gen',
+          met: ['P2', 'P3', 'P4', 'P5'],
+          findings: [
+            { check: 'P1', status: 'revise', reason: 'Reordering pre-authored state cards substitutes recognition for independent state generation.' },
+          ],
+        },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'M1', 'M2'], findings: [{ check: 'C5', status: 'not_applicable', reason: 'Self-contained.' }] },
+      ],
+    });
+
+    // Loses ~8.24 pts on A2 (7/17 * 20), 4 pts on P1 (half of 8), 3 pts on P2 (half of 6) -> 94 - 15.24 = 78.76 -> 79 (< 80, Not Ready!)
+    assert.equal(flawedDraft.displayScore, 79);
+    assert.equal(flawedDraft.ready, false);
+  });
+
+  it('Studio Sample 3 end-to-end: anchors all 8 planted Track 3 flaws, applies auto-fixes cleanly, and reaches 94 -> 100 Ready', async () => {
+    const { SAMPLE_DOCUMENTS } = await import('../../../web/samples.js');
+    const { runDeterministicAudit, generateDeterministicPriorKnowledge } = await import(
+      '../../../web/heuristic-analyzer.js'
+    );
+
+    const sample3 = SAMPLE_DOCUMENTS.find((s: { id: string }) => s.id === 'sample-lesson-active-page');
+    assert.ok(sample3, 'sample-lesson-active-page must exist in web/samples.js');
+
+    const v1Audit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: sample3.markdown,
+    });
+    const v1Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: v1Audit.expectedUnitsByType,
+      unitResults: v1Audit.results,
+      referenceOnlyResource: v1Audit.referenceOnlyResource,
+    });
+
+    const reviseFindings = v1Audit.results.flatMap(
+      (u: { findings?: Array<{ check: string; status: string; quote: string; replacement: string }> }) =>
+        (u.findings || []).filter((f) => f.status === 'revise'),
+    );
+    assert.equal(reviseFindings.length, 8);
+    assert.equal(v1Score.displayScore, 65);
+    assert.equal(v1Score.ready, false);
+
+    // Apply all 8 non-overlapping replacements
+    let v2Markdown = sample3.markdown;
+    for (const f of reviseFindings) {
+      assert.ok(v2Markdown.includes(f.quote), `Quote must match verbatim for ${f.check}`);
+      v2Markdown = v2Markdown.replace(f.quote, f.replacement);
+    }
+
+    const v2Audit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: v2Markdown,
+    });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      referenceOnlyResource: v2Audit.referenceOnlyResource,
+    });
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'lesson_activity',
+      docMarkdown: v2Markdown,
+    });
+    const triage = Object.fromEntries(
+      pkItems.map((i: { pkId: string }) => [i.pkId, { decision: 'have' as const }]),
+    );
+    const v2WithPk = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      referenceOnlyResource: v2Audit.referenceOnlyResource,
+      priorKnowledgeAudit: { auditHasRun: true, items: pkItems, triage },
+    });
+    assert.equal(v2WithPk.displayScore, 100);
+    assert.equal(v2WithPk.ready, true);
+  });
+});
+
+

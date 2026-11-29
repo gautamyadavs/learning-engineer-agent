@@ -96,8 +96,8 @@ function checkRateLimits(ip, env) {
 
 function buildSystemInstruction(action, track) {
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.3.2).
-Identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework) assumed by the uploaded Learning Objectives or Assessment items.
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.4.0).
+Identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework) assumed by the uploaded Learning Objectives, Assessment items, or Lesson/Activity page.
 Do NOT include prerequisites listed in suppressedOutOfScope.
 Return strict JSON:
 {
@@ -106,7 +106,7 @@ Return strict JSON:
       "pkId": "pk-1",
       "statement": "Concise prerequisite capability statement",
       "kliType": "fact" | "skill" | "principle",
-      "requiredBy": [{ "unit": "LO1 or Q2", "quote": "Exact verbatim substring from the document" }],
+      "requiredBy": [{ "unit": "LO1, Section 1, or Activity 1", "quote": "Exact verbatim substring from the document" }],
       "whyNeeded": "1-sentence explanation of why learners without this will struggle here."
     }
   ]
@@ -122,14 +122,14 @@ Return strict JSON: { "remediationMarkdown": "..." }`;
 
   if (action === 'draft_los') {
     return `You are the Learning Engineer (LE) Agent Facilitator.
-Infer 3 to 5 student-centered, observable Bloom's-verb Learning Objectives that capture the capabilities tested by the uploaded assessment.
+Infer 3 to 5 student-centered, observable Bloom's-verb Learning Objectives that capture the capabilities taught or assessed by the uploaded document.
 Include one shared header ('## Target Learning Objectives\\n\\nBy the end of this module, learners will be able to:') and start every bullet directly with a bold LO ID + capital action verb ('- **LO1:** Classify...'), NOT repeating 'Students will be able to' on each bullet.
 Avoid unobservable verbs ('understand', 'know', 'appreciate', 'learn about') and avoid bundling separable 'A and B' tasks.
 Return strict JSON: { "candidateLosMarkdown": "## Target Learning Objectives\\n\\nBy the end of this module, learners will be able to:\\n- **LO1:** ...\\n- **LO2:** ..." }`;
   }
 
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.3.2 — Track 1: Objectives Only).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 1: Objectives Only).
 Evaluate the uploaded Learning Objectives document strictly against:
 - O1: Learner-centered framing (shared 'Students/learners will be able to' stem passes; flag instructor/course coverage phrasing)
 - O2: Observable Bloom's action verb (flag understand/know/learn about/appreciate/consider/enhance ability; intentional dispositional clinical/ethical norms WITH observable behavioral indicators pass O2 and O4)
@@ -184,8 +184,57 @@ Return strict JSON:
 }`;
   }
 
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.3.2 — Track 2: Assessment / Quiz).
-Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.3.2:
+  if (track === 'lesson_activity') {
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
+Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.4.0:
+
+1. SOLVER-FIRST INSTRUCTIONAL & INLINE-KEY ACCURACY RULE (I1 — READY GATE BLOCKER):
+   - Independently solve every worked example, math/code derivation, domain claim, and inline activity answer key BEFORE trusting the author's numbers or '*'/'Correct' markers!
+   - If ANY worked step, conceptual claim, or inline activity key contains a domain, arithmetic, denominator, or logic error (e.g., dividing true positives by false positives instead of total positives, or swapping KLI Skill/Principle), flag 'I1' as 'revise' on that 'inst-*' unit quoting the exact erroneous line!
+   - Distinguish settled consensus from simplifying teaching models or open empirical questions.
+
+2. Four Unit Types Required in results[] (unless referenceOnlyResource is true):
+   - Alignment units ('pair-1', 'pair-2', ... per target LO): evaluate [A1, A2, A3, A4]. (A5 is automatically N/A on lesson_activity — omit A5).
+     * A1: Content & scope match target LOs ('unverified' if target LO is unobservable).
+     * A2: Tasks elicit intended cognitive operation & KLI demand (Fact/Skill/Principle; flag passive card-sorting or recall when LO claims generation/application).
+     * A3: Explanations, examples, and inline practice prepare learners for the LO's assessed demands.
+     * A4: Tool/AI/aid conditions match the LO claim ('not_applicable' if no special condition).
+   - Instructional Section units ('inst-1', 'inst-2', ... per major teaching/consolidation section): evaluate [I1, I2, I3, I4].
+     * I1: Domain, worked-step & inline-key accuracy + epistemic clarity (Ready Blocker!).
+     * I2: Explanatory reasoning, IF-THEN conditions of applicability (when/how/why) & KLI fit (flag unmotivated 'memorize this formula' rules).
+     * I3: Worked examples, subgoal labels & contrasting cases for multi-step skills/principles ('not_applicable' on pure Fact lookup).
+     * I4: Expert-blindspot decomposition & scaffolding/consolidation progression. NON-DOGMATIC FAIRNESS: Honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Telling / Productive Failure designs when post-attempt consolidation makes principles visible — NEVER penalize absence of upfront lecture!
+   - Activity units ('act-1', 'act-2', ... per inline Learn by Doing / Did I Get This? / Submit and Compare / Predict-Explain check): evaluate [P1, P2, P3, P4, P5].
+     * If the page is a regular lesson that omits ALL active learner practice, omit 'act-*' units (leave activities empty) so practice_feedback scores 0/32! Set "referenceOnlyResource": true ONLY if the doc explicitly declares itself a pure reference glossary, appendix, syllabus policy, or dataset spec (CP-06).
+     * P1: Active Learn-by-Doing / ICAP generation across target KCs (Doer Effect).
+     * P2: Interleaved on default path & commit-before-reveal (FAIL P2 if an answer key, worked diagnosis, or downstream prompt reveals the answer BEFORE the learner commits to an attempt!).
+     * P3: Non-spoiler scaffolds/hints preserving productive struggle ('not_applicable' when unaided retrieval/prediction is intended — never mandate compulsory hints).
+     * P4: Option-specific distractor misconception repair on auto-graded items (beyond bare 'Correct/Incorrect') AND concise self-check criteria or exemplar response on open 'Submit and Compare' prompts.
+     * P5: Embedded formative prompt & option craft (clear stem, plausible foils, zero 'All/None of the above', prefer focused MCQ or Yes/No MTF over harsh novice CATA; 'not_applicable' on clean open-ended prompts without choices).
+   - Page Clarity, Multimedia & Accessibility unit ('sec-1'): evaluate [C1, C2, C3, C5, M1, M2]. (C4 is automatically N/A on lesson_activity — omit C4).
+     * C1: Clear headings, activity labels & LO traceability. C2: Consistent terms & unambiguous references. C3: Accessible phrasing. C5: Referenced diagrams, datasets, or constraints supplied near point of use ('not_applicable' if self-contained).
+     * M1: Multimedia coherence, scannable chunking & spatial contiguity (flag orphan 'see Figure in appendix' split attention or decorative clutter). CAPTION-SAFE BOUNDARY (CP-05): NEVER penalize synchronized captions or transcripts under Mayer's Redundancy Principle, and NEVER require decorative images/videos on clean text-and-practice lessons!
+     * M2: Inspectable accessibility & UDL 3.0 representation (CP-07): flag blank/filename alt text ('image1.png', 'image_final_v2.png'), uncaptioned audio/video ('no captions or transcript'), broken heading hierarchy, headerless tables, bare 'click here' links, color-only cues, or drag-only barriers. Do not claim formal rendered-DOM WCAG conformance.
+
+3. STRICT OUTPUT RULES:
+   - Status 'minor_risk' is ONLY allowed on minor 'P5' option-wording polish (never on I1..I4, P1..P4, M1..M2, C1..C5, or A1..A4).
+   - Every finding 'quote' MUST be an EXACT verbatim single-line or contiguous substring copied character-for-character from the document, and 'replacement' a clean drop-in fix!
+
+Return strict JSON:
+{
+  "summary": "2-sentence synthesis of lesson accuracy, active-learning practice/feedback, and multimedia/accessibility readiness.",
+  "referenceOnlyResource": false,
+  "results": [
+    { "unit": "pair-1", "label": "LO1 Alignment", "met": ["A1", "A2", "A3"], "findings": [{ "check": "A4", "status": "not_applicable", "reason": "No special tool restrictions." }] },
+    { "unit": "inst-1", "label": "Section 3.2.1 Worked Example", "met": ["I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "Exact verbatim line", "principle": "I1 · Domain, worked-step & inline-key accuracy", "reason": "...", "replacement": "..." }, { "check": "I2", "status": "revise", "quote": "...", "principle": "I2 · Explanatory reasoning & IF-THEN applicability", "reason": "...", "replacement": "..." }] },
+    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "principle": "P2 · Default-path interleaving & commit-before-reveal", "reason": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable", "reason": "Unhinted check." }, { "check": "P4", "status": "revise", "quote": "...", "principle": "P4 · Explanatory misconception feedback", "reason": "...", "replacement": "..." }, { "check": "P5", "status": "revise", "quote": "...", "principle": "P5 · Embedded formative prompt & option craft", "reason": "...", "replacement": "..." }] },
+    { "unit": "sec-1", "label": "Clarity, Media & Accessibility", "met": ["C1", "C2", "C3"], "findings": [{ "check": "C5", "status": "not_applicable", "reason": "Self-contained." }, { "check": "M1", "status": "revise", "quote": "...", "principle": "M1 · Multimedia coherence & spatial contiguity", "reason": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "principle": "M2 · Inspectable accessibility & UDL", "reason": "...", "replacement": "..." }] }
+  ]
+}`;
+  }
+
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 2: Assessment / Quiz).
+Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.4.0:
 
 1. SOLVER-FIRST ANSWER KEY & RUBRIC RULE (S3 — READY GATE BLOCKER):
    - Before trusting any marked key ('*', '[x]', 'Answer:', 'Correct:', or bolded option), INDEPENDENTLY SOLVE every question yourself!
@@ -322,7 +371,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.3.2',
+          rubricVersion: '0.4.0',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -380,7 +429,7 @@ export default {
     }
 
     const validActions = new Set(['review', 'recheck', 'prior_knowledge_audit', 'remediation_draft', 'draft_los']);
-    const validTracks = new Set(['objectives_only', 'assessment_quiz']);
+    const validTracks = new Set(['objectives_only', 'assessment_quiz', 'lesson_activity', 'full_module']);
     const action = String(payload.action || '');
     const track = String(payload.track || 'objectives_only');
 
@@ -437,7 +486,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.3.2',
+        rubricVersion: '0.4.0',
         data: parsed,
       },
       200,

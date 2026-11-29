@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.3.0",
-  "updated_at": "2026-11-25",
+  "rubric_version": "0.4.0",
+  "updated_at": "2026-11-29",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",
     "formula": "points_earned = points_available * (units_meeting / units_applicable)",
     "assessment_question_distribution": "equal_1_over_N_per_question",
     "assessment_question_formula": "Each of the N independently scored questions receives (format_budget / N) item-quality points and (format_feedback_budget / N) feedback points, earned proportionally across the applicable checks for that question's format. 'minor_risk' observations record unscored optional notes without deducting points.",
-    "conditional_dimension_renormalization": "When an entire conditional visible dimension (such as assessment_feedback on a secure credentialing/placement exam that intentionally withholds learner feedback per AS-07) is marked not_applicable, its budget renormalizes proportionally across the remaining active visible dimensions so visible points available always equal 94 (+ 6 PK-1 = 100).",
+    "conditional_dimension_renormalization": "When an entire conditional visible dimension (such as assessment_feedback on a secure credentialing/placement exam per AS-07, or practice_feedback on an explicitly declared reference-only glossary/appendix per CP-06) is marked not_applicable, its budget renormalizes proportionally across the remaining active visible dimensions so visible points available always equal 94 (+ 6 PK-1 = 100).",
     "prior_knowledge_check": "earned_when_all_triaged_gaps_resolved",
     "max_prior_knowledge_items": 10
   },
@@ -24,13 +24,22 @@
     "missing_item_lo_tags_vs_alignment": "When module LOs exist and item content aligns (A1 passes) but individual item LO/Skill tag cells are left blank, deduct under C1 (instrumentation traceability) rather than A1; ignore Google Docs '1. 1. 1.' table-cell numbering export artifacts.",
     "external_unattached_rubrics": "When an open-ended prompt links to an external folder/URL for its rubric rather than including or attaching it in Workspace, mark S3 and OE-06..10 'unverified' (0 pts earned, prompting attachment) rather than inventing critiques of unseen criteria."
   },
-  "status_note": "Track 1 (objectives_only, calibrated 2026-11-21) and Track 2 (assessment_quiz, calibrated 2026-11-25 across 7 item formats + dedicated 14-pt Learner Feedback dimension + 3 Drive courses) reviewed and locked by Gautam. Cross-track Prior Knowledge Audit (PK-1 = 6 pts) active across all 4 tracks. Tracks 3-4 remain provisional pending item-by-item review.",
+  "lesson_segmentation_and_calibration_rules": {
+    "uniform_activity_unit_scoring": "Embedded inline formative activities (Learn by Doing, Did I Get This?, Submit and Compare, Predict-Explain-Observe prompts) evaluate uniformly as 'activity' units across P1-P5 (32 pts) plus I1 domain/key accuracy (Ready-Blocker), rather than splitting Track 3 into a separate 1/N psychometric quiz sub-table.",
+    "practice_first_and_consolidation_fairness": "I3 and I4 reward both Worked-Example -> Faded Completion -> Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Telling / Productive Failure designs when post-attempt consolidation makes governing principles and subgoals visible; never penalize absence of upfront lecture.",
+    "commit_before_reveal_protection": "P2 requires learners to commit to an attempt or prediction before solutions, worked diagnoses, or downstream sibling items expose the answer on the default page path.",
+    "caption_safe_multimedia_boundary": "M1 applies Mayer's Coherence, Signaling, Segmenting, and Spatial Contiguity principles while explicitly exempting synchronized captions and transcripts from Redundancy Principle penalties (captions aid ESL, Deaf/hard-of-hearing, neurodivergent, and sound-off learners per CP-05 & Noetel et al., 2022) and never mandates decorative visuals on clean text-and-practice pages.",
+    "inspectable_accessibility_honesty": "M2 evaluates source-inspectable accessibility features (pedagogical alt text vs. blank/filename alt text, media captions/transcripts, semantic headings, table headers, descriptive link text, color-independent cues, non-drag alternatives) without claiming formal rendered-DOM WCAG 2.2 conformance from Markdown/Doc exports alone.",
+    "reference_only_exemption": "When a page is explicitly declared a pure reference glossary, appendix, syllabus policy, or dataset specification (referenceOnlyResource: true per CP-06), practice_feedback marks not_applicable and renormalizes 62 -> 94 visible pts."
+  },
+  "status_note": "Track 1 (objectives_only, calibrated 2026-11-21), Track 2 (assessment_quiz, calibrated 2026-11-25 across 7 item formats + dedicated 14-pt Learner Feedback dimension), and Track 3 (lesson_activity, calibrated 2026-11-29 across Alignment 20 / Instructional Explanation & Accuracy 24 / Active Practice & Feedback 32 / Clarity, Multimedia & Accessibility 18 + Drive course lessons) reviewed and locked by Gautam. Cross-track Prior Knowledge Audit (PK-1 = 6 pts) active across all 4 tracks. Track 4 (full_module) remains provisional pending item-by-item review.",
   "ready_threshold": {
     "score_min": 80,
     "require_lo_context": true,
     "require_zero_missing_expected_blocks": true,
     "require_defensible_s3_keys": true,
-    "note": "Visible checks total 94 pts on every track, so strong visible work can reach Ready (>=80) before running Prior Knowledge Audit (+6 pts). On tracks with scored assessments (S3), Ready also requires zero wrong or unverified answer keys/rubrics."
+    "require_accurate_i1_content": true,
+    "note": "Visible checks total 94 pts on every track, so strong visible work can reach Ready (>=80) before running Prior Knowledge Audit (+6 pts). Ready also requires zero wrong or unverified assessment keys/rubrics (S3 on Track 2/4) and zero wrong or unverified instructional claims, worked steps, or inline activity keys (I1 on Track 3/4)."
   },
   "question_formats": {
     "mcq": {
@@ -122,14 +131,15 @@
     },
     "lesson_activity": {
       "label": "Lesson / Activity page",
-      "review_status": "provisional_pending_track3_review",
+      "review_status": "owner_reviewed_gautam_2026_11_29",
       "lo_requirement": "inline_or_linked_reference",
       "enable_kli_kc_enhancement": false,
       "enable_prior_knowledge_audit": true,
       "dimension_budgets": {
-        "alignment": 28,
-        "practice_feedback": 42,
-        "clarity": 24,
+        "alignment": 20,
+        "instructional_content": 24,
+        "practice_feedback": 32,
+        "clarity": 18,
         "prior_knowledge": 6
       }
     },
@@ -144,13 +154,14 @@
         "question_level_share": 0.7142857142857143
       },
       "dimension_budgets": {
-        "objectives": 14,
-        "alignment": 18,
+        "objectives": 12,
+        "alignment": 16,
+        "instructional_content": 10,
         "assessment_shared": 10,
-        "assessment_format": 24,
+        "assessment_format": 20,
         "assessment_feedback": 8,
+        "practice_feedback": 8,
         "clarity": 10,
-        "practice_feedback": 10,
         "prior_knowledge": 6
       }
     }
@@ -286,8 +297,9 @@
       "label": "Followable sequence & dependencies",
       "sources": ["CP-04", "CP-05"],
       "earn_when": "Foundational prerequisites, steps, and question progressions appear in an order learners/readers can follow without backtracking.",
-      "boundary": "Mark not_applicable for a single standalone item or genuinely parallel items.",
-      "conditional_na": true
+      "boundary": "Mark not_applicable for a single standalone item, genuinely parallel items, or lesson_activity pages (where I4 evaluates conceptual & scaffolding progression).",
+      "conditional_na": true,
+      "default_na_tracks": ["lesson_activity"]
     },
     {
       "id": "C5",
@@ -296,9 +308,33 @@
       "unit_type": "section",
       "label": "Locatable constraints, resources & submission details",
       "sources": ["CP-04", "CP-07", "AS-08"],
-      "earn_when": "Referenced datasets, tools, time/attempt rules, constraints, and submission expectations are labeled near where they are needed.",
-      "boundary": "Mark not_applicable on pure LO lists or formative item banks without external submission constraints.",
+      "earn_when": "Referenced datasets, diagrams, tools, time/attempt rules, constraints, and submission expectations are supplied or linked near where they are needed.",
+      "boundary": "Mark not_applicable on pure LO lists or self-contained pages/item banks without external resource or submission dependencies.",
       "conditional_na": true
+    },
+    {
+      "id": "M1",
+      "dimension": "clarity",
+      "base_points": 5,
+      "unit_type": "section",
+      "label": "Multimedia coherence, chunking & spatial contiguity",
+      "sources": ["CP-05", "Mayer-2021", "Noetel-2022", "Guo-Kim-Rubin-2014", "LLSS4"],
+      "earn_when": "Prose is chunked into scannable sections rather than dense walls of text; any visuals/media serve a clear representational or explanatory role, appear adjacent to related text (spatial contiguity without orphan 'see figure below' hunting), and omit decorative seductive details.",
+      "boundary": "Never penalize synchronized captions or transcripts under Mayer's Redundancy Principle (captions support Deaf/HoH, ESL, neurodivergent, and sound-off learners per CP-05). Never mandate decorative images or videos on clean text-and-practice pages.",
+      "conditional_na": true,
+      "default_na_tracks": ["objectives_only", "assessment_quiz"]
+    },
+    {
+      "id": "M2",
+      "dimension": "clarity",
+      "base_points": 5,
+      "unit_type": "section",
+      "label": "Inspectable accessibility & UDL representation",
+      "sources": ["CP-07", "WCAG22-1.1.1", "WCAG22-1.2.2", "WCAG22-1.3.1", "WCAG22-2.4.4", "WCAG22-2.5.7", "CAST-UDL-3.0", "LLSS4"],
+      "earn_when": "Content-bearing images/diagrams include pedagogical alt text (not blank or filename 'image1.png'), audio/video embeds provide captions or transcripts, headings follow logical hierarchy, tables declare header rows, links use descriptive text (not bare 'click here'), color is not the sole cue, and interactive widgets avoid drag-only barriers.",
+      "boundary": "Evaluates source-inspectable accessibility features only; never claim formal rendered-DOM WCAG 2.2 conformance from Markdown/Doc exports alone.",
+      "conditional_na": true,
+      "default_na_tracks": ["objectives_only", "assessment_quiz"]
     },
     {
       "id": "A1",
@@ -306,8 +342,8 @@
       "base_points": 5,
       "unit_type": "alignment_pair",
       "label": "Content and scope match target LOs",
-      "sources": ["LO8", "AS-01", "LLSS-AS-1"],
-      "earn_when": "Questions and tasks target in-scope content/KCs of the stated LOs rather than unrelated trivia.",
+      "sources": ["LO8", "AS-01", "CP-01", "LLSS-AS-1"],
+      "earn_when": "Instructional sections, activities, and questions target in-scope content/KCs of the stated LOs rather than unrelated tangents or trivia.",
       "boundary": "Flag unverified (0 pts) if the referenced LO is instructor-centered or too vague to establish target content.",
       "conditional_na": false
     },
@@ -316,20 +352,20 @@
       "dimension": "alignment",
       "base_points": 7,
       "unit_type": "alignment_pair",
-      "label": "Tasks elicit the intended cognitive operation",
-      "sources": ["LO8", "AS-02", "Nov-2026-MCQ-Guide", "Koedinger-2023"],
-      "earn_when": "Assessment demands elicit the cognitive operation claimed by the LO rather than a lower-level definition/recall substitute.",
-      "boundary": "Judge actual task demands rather than literal verb matching. Selected-response items (MCQs) can test discrimination, debugging, or decision selection, not full authoring/coding implementation; flag modality-claim gaps when an LO claims implementation and only MCQs exist.",
+      "label": "Tasks elicit the intended cognitive operation & KLI demand",
+      "sources": ["LO8", "AS-02", "CP-01", "KLI-2012", "Nov-2026-MCQ-Guide", "Koedinger-2023"],
+      "earn_when": "Practice and assessment tasks elicit the cognitive operation and KLI knowledge type (Fact, Skill, or Principle) claimed by the LO rather than a lower-level definition/recall or passive-reading substitute.",
+      "boundary": "Judge actual task demands rather than literal verb matching. Selected-response items (MCQs) can test discrimination, debugging, or decision selection, not full authoring/coding implementation; flag modality-claim gaps when an LO claims implementation/generation and only MCQs or card-sorting exist.",
       "conditional_na": false
     },
     {
       "id": "A3",
       "dimension": "alignment",
-      "base_points": 4,
+      "base_points": 5,
       "unit_type": "alignment_pair",
       "label": "Instruction prepares learners for assessed demands",
-      "sources": ["CORE-04", "CP-01"],
-      "earn_when": "Instructional explanations and practice prepare learners for the content and operations later assessed.",
+      "sources": ["CORE-04", "CP-01", "OLI-Mod9-WHERETO"],
+      "earn_when": "Instructional explanations, worked/contrasting models, and embedded practice prepare learners for the content and cognitive operations claimed by the LO and later assessed.",
       "boundary": "Mark not_applicable in standalone assessment_quiz reviews where instructional pages are not part of the submission.",
       "conditional_na": true,
       "default_na_tracks": ["assessment_quiz"]
@@ -340,9 +376,9 @@
       "base_points": 3,
       "unit_type": "alignment_pair",
       "label": "Performance & assistance conditions match the claim",
-      "sources": ["LO5", "AS-08", "Bastani-2025"],
-      "earn_when": "Permitted tools, calculators, AI/notes, and independence match the conditions claimed by the LO.",
-      "boundary": "Assisted performance (e.g., permitting ChatGPT when LO5 specifies 'without using another AI tool') fails A4. Mark not_applicable when neither the LO nor the quiz implies special tool/aid conditions.",
+      "sources": ["LO5", "AS-08", "CP-01", "Bastani-2025"],
+      "earn_when": "Permitted tools, calculators, AI/notes, and scaffold independence match the conditions claimed by the LO.",
+      "boundary": "Assisted performance (e.g., permitting ChatGPT when LO5 specifies 'without using another AI tool') fails A4. Mark not_applicable when neither the LO nor the page/quiz implies special tool/aid conditions.",
       "conditional_na": true
     },
     {
@@ -353,8 +389,9 @@
       "label": "Credit & evaluation reflect intended capability",
       "sources": ["CORE-05", "AS-04"],
       "earn_when": "Keys or scoring rules award credit for demonstrating the target capability rather than incidental surface features, speed, or trick wording.",
-      "boundary": "Mark not_applicable on lesson_activity pages with no scored evaluation.",
-      "conditional_na": true
+      "boundary": "Mark not_applicable on lesson_activity pages with no graded evaluation.",
+      "conditional_na": true,
+      "default_na_tracks": ["lesson_activity"]
     },
     {
       "id": "S1",
@@ -651,47 +688,102 @@
       "conditional_na": true
     },
     {
+      "id": "I1",
+      "dimension": "instructional_content",
+      "base_points": 7,
+      "unit_type": "instructional_section",
+      "label": "Domain, worked-step & inline-key accuracy + epistemic clarity",
+      "sources": ["CP-02", "AS-04", "CORE-06", "LLSS4"],
+      "earn_when": "Concepts, worked derivations, code/math steps, representations, and inline activity keys are verified as substantively accurate by independent solving, and simplifying teaching models or open empirical questions are distinguished from settled fact.",
+      "boundary": "Ready-Gate Blocker: any demonstrated domain/math/logic error or wrong/unverified inline activity key fails I1 and blocks Ready status regardless of total numeric score.",
+      "conditional_na": false
+    },
+    {
+      "id": "I2",
+      "dimension": "instructional_content",
+      "base_points": 6,
+      "unit_type": "instructional_section",
+      "label": "Explanatory reasoning, IF-THEN applicability & KLI fit",
+      "sources": ["CP-03", "KLI-2012", "OLI-Mod11", "Chi-1994"],
+      "earn_when": "Explanations make conditions of applicability (when/IF cues), actions (how/THEN), and governing rationale (why) explicit and matched to the target KLI knowledge type (Fact, Skill, or Principle) rather than listing unmotivated rules or formulas.",
+      "boundary": "Mark not_applicable only on pure reference/lookup segments where no rule, skill, or principle applies.",
+      "conditional_na": true
+    },
+    {
+      "id": "I3",
+      "dimension": "instructional_content",
+      "base_points": 6,
+      "unit_type": "instructional_section",
+      "label": "Worked examples, subgoal visibility & varied/contrasting cases",
+      "sources": ["CP-03", "CP-04", "Renkl-2014", "Atkinson-2003", "Catrambone-1998", "Margulieux-2016", "OLI-Mod13"],
+      "earn_when": "Multi-step skills and principles model intermediate decision steps with meaningful subgoal labels and boundary-testing examples or non-examples rather than jumping straight from problem statement to final answer.",
+      "boundary": "Mark not_applicable on pure Fact retrieval or when an intentional Practice-First / Predict-Explain-Observe sequence supplies the worked model during post-attempt consolidation.",
+      "conditional_na": true
+    },
+    {
+      "id": "I4",
+      "dimension": "instructional_content",
+      "base_points": 5,
+      "unit_type": "instructional_section",
+      "label": "Expert-blindspot decomposition & scaffolding/consolidation progression",
+      "sources": ["CP-04", "Nathan-Petrosino-2003", "Sweller-2019", "Kalyuga-2003", "Kapur-2016", "Schwartz-Bransford-1998", "OLI-Mod9"],
+      "earn_when": "Component steps avoid hidden expert-blindspot leaps, introduce symbolic/formal notation coherently, and progress purposefully either via Worked Example -> Faded Completion -> Practice or via Practice-First attempt -> Just-in-Time consolidation.",
+      "boundary": "Never penalize Practice-First, Predict-Explain-Observe, or Productive Failure designs for placing canonical consolidation after an initial learner attempt.",
+      "conditional_na": true
+    },
+    {
       "id": "P1",
       "dimension": "practice_feedback",
-      "base_points": 3,
+      "base_points": 8,
       "unit_type": "activity",
-      "label": "Opportunity to perform target operation",
-      "sources": ["CP-06", "CR-06"],
-      "earn_when": "Learners actively attempt the target cognitive operation before solutions are revealed.",
-      "boundary": "Topic coverage or passive reading alone does not satisfy practice when active generation is targeted.",
+      "label": "Active Learn-by-Doing / ICAP generation across target KCs",
+      "sources": ["CP-06", "CR-06", "Koedinger-Doer-2015", "Van-Campenhout-2023", "Chi-Wylie-ICAP-2014", "OLI-Mod6"],
+      "earn_when": "Learners actively generate predictions, classifications, selections, steps, or explanations across target KCs rather than only reading prose, watching media, or clicking passive reveal toggles.",
+      "boundary": "Entire practice_feedback dimension marks not_applicable only when referenceOnlyResource is explicitly true per CP-06.",
       "conditional_na": false
     },
     {
       "id": "P2",
       "dimension": "practice_feedback",
-      "base_points": 2,
+      "base_points": 6,
       "unit_type": "activity",
-      "label": "Examples make key reasoning or steps visible",
-      "sources": ["CP-03", "CP-04"],
-      "earn_when": "Explanations and worked examples expose the underlying reasoning or decision criteria.",
-      "boundary": "No mandatory media/video quota.",
-      "conditional_na": true
+      "label": "Default-path interleaving & commit-before-reveal",
+      "sources": ["CP-06", "CR-06", "Asher-Carvalho-2025", "Asher-Carvalho-2026", "OLI-Mod6"],
+      "earn_when": "Practice is interleaved near the relevant concept on the default learner path (not buried solely in optional appendices), and learners commit to an attempt before worked answers, inline keys, or sibling prompts reveal the solution.",
+      "boundary": "Pre-attempt exposure of the target diagnosis or answer key before the learner's attempt fails P2.",
+      "conditional_na": false
     },
     {
       "id": "P3",
       "dimension": "practice_feedback",
-      "base_points": 2,
+      "base_points": 6,
       "unit_type": "activity",
-      "label": "Scaffolds preserve intended learner work",
-      "sources": ["CP-04", "CP-06"],
-      "earn_when": "Hints and scaffolds support progress at the point of need without giving away the target decision.",
-      "boundary": "No compulsory hints when unaided retrieval is intended.",
+      "label": "Non-spoiler scaffolds & hints preserving productive struggle",
+      "sources": ["CP-04", "CP-06", "Koedinger-Aleven-2007", "Aleven-2016", "LLSS3-Slide-39"],
+      "earn_when": "When hints, completion templates, or guiding prompts are included, initial support cues the governing concept or subgoal before any bottom-out answer.",
+      "boundary": "Mark not_applicable when unaided retrieval or unhinted prediction is intentionally targeted; never mandate compulsory hints on every item.",
       "conditional_na": true
     },
     {
       "id": "P4",
       "dimension": "practice_feedback",
-      "base_points": 3,
+      "base_points": 6,
       "unit_type": "activity",
-      "label": "Actionable feedback explains next steps",
-      "sources": ["AS-07", "CP-06"],
-      "earn_when": "Feedback explains why a response falls short and what to try next rather than bare right/wrong labels.",
-      "boundary": "Applies where formative learning support is intended.",
+      "label": "Explanatory misconception feedback & open self-check anchors",
+      "sources": ["CP-06", "AS-07", "Mertens-2022", "Hattie-Timperley-2007", "Sadler-1989", "Feedback-Audit-R1-R5"],
+      "earn_when": "Selected/auto-graded practice explains why the key holds and repairs specific distractor misconceptions (beyond bare 'Correct/Incorrect'); open reflection or Submit-and-Compare prompts supply concise self-check criteria or an exemplar response without self-level praise.",
+      "boundary": "Applies to all formative learning activities.",
+      "conditional_na": true
+    },
+    {
+      "id": "P5",
+      "dimension": "practice_feedback",
+      "base_points": 6,
+      "unit_type": "activity",
+      "label": "Embedded formative prompt & option craft",
+      "sources": ["AS-02", "MCQ-Coach", "Brassil-Couch-2019", "LLSS3"],
+      "earn_when": "Inline formative prompts pose one unambiguous task, use plausible misconception-aligned distractors, avoid 'all/none of the above' or grammatical giveaways, and prefer focused single-select or Yes/No MTF rows over harsh novice CATA.",
+      "boundary": "Minor surface polish notes record as minor_risk (0-pt deduction). Mark not_applicable on pure open-ended reflection prompts without option lists when prompt clarity already passes.",
       "conditional_na": true
     },
     { "id": "IWF-01", "dimension": "assessment_mcq", "base_points": 1, "unit_type": "mcq", "label": "Clear wording", "sources": ["MCQ-Coach"], "earn_when": "Stem and options avoid ambiguous double readings.", "conditional_na": false },
