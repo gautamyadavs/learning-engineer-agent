@@ -185,8 +185,8 @@ Return strict JSON:
   }
 
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
-Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.4.0:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
+Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.5.0:
 
 1. SOLVER-FIRST INSTRUCTIONAL & INLINE-KEY ACCURACY RULE (I1 — READY GATE BLOCKER):
    - Independently solve every worked example, math/code derivation, domain claim, and inline activity answer key BEFORE trusting the author's numbers or '*'/'Correct' markers!
@@ -230,6 +230,54 @@ Return strict JSON:
     { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "principle": "P2 · Default-path interleaving & commit-before-reveal", "reason": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable", "reason": "Unhinted check." }, { "check": "P4", "status": "revise", "quote": "...", "principle": "P4 · Explanatory misconception feedback", "reason": "...", "replacement": "..." }, { "check": "P5", "status": "revise", "quote": "...", "principle": "P5 · Embedded formative prompt & option craft", "reason": "...", "replacement": "..." }] },
     { "unit": "sec-1", "label": "Clarity, Media & Accessibility", "met": ["C1", "C2", "C3"], "findings": [{ "check": "C5", "status": "not_applicable", "reason": "Self-contained." }, { "check": "M1", "status": "revise", "quote": "...", "principle": "M1 · Multimedia coherence & spatial contiguity", "reason": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "principle": "M2 · Inspectable accessibility & UDL", "reason": "...", "replacement": "..." }] }
   ]
+}`;
+  }
+
+  if (track === 'full_module') {
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
+Evaluate the uploaded Full Module package strictly using Rubric v0.5.0 & ADR-0011:
+
+1. DUAL SOLVER-FIRST ACCURACY GATES (I1 + S3 — BOTH BLOCK READY):
+   - Independently solve EVERY worked example, math/code/metric derivation, and inline activity key ('I1' on 'inst-*' units), AND independently solve EVERY separate checkpoint/summative quiz question ('S3' on 'questions[]') BEFORE trusting marked answers!
+   - Any domain/math/commit-boundary error in prose or worked examples fails 'I1' ('revise'); any wrong checkpoint quiz key fails 'S3' ('revise') and 'IWF-18'; any missing open-ended rubric marks 'S3', 'OE-01', 'OE-03' as 'unverified'.
+
+2. ZERO-OVERLAP PRACTICE vs. CHECKPOINT ROUTING & NON-MANDATORY CHECKPOINT QUIZ RULE:
+   - Route inline formative checks (Learn by Doing, Did I Get This?, Submit and Compare, Formative F, 'Practice Before the Quiz' skill-check pools) EXCLUSIVELY to 'act-*' units in results[] ([P1, P2, P3, P4, P5]) — NEVER duplicate them in questions[]!
+   - Route separate end-of-module Quiz / Checkpoint / Summative / Graded Performance Task items EXCLUSIVELY to questions[] (with unit 'quiz-set-1' in results[] for [S1, S2, S5, FB-S1, FB-S2]).
+   - NON-MANDATORY CHECKPOINT QUIZ (ADR-0011): A separate end-of-module checkpoint quiz is NOT required! If the module has LOs + Instruction + Inline Practice with NO separate checkpoint/summative quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' (and omit A5) so the scorer automatically marks assessment_* N/A and renormalizes 70 -> 94 visible pts with zero penalty! Set "omittedClaimedAssessment": true ONLY if the text explicitly promised an attached/inline module quiz that is missing.
+
+3. SINGLE-ROOT-ISSUE TRIADIC ROUTING ACROSS THE MODULE:
+   - Leaf LO units ('lo-1', 'lo-2', ...): evaluate [O1, O2, O3, O4, O5, O6] (do not double-deduct O4 when O1/O2 fails; exclude 'KC X.Y' lines into kc_candidates as origin: 'author_authored') + 'obj-set-1' on [O7].
+   - Triadic Alignment units ('pair-1', 'pair-2', ... per LO): evaluate [A1, A2, A3, A4] + [A5 when questions[] is non-empty].
+     * Deduct 'A3' when inline practice only tests rote recall while the LO/checkpoint demands multi-step diagnosis, transfer, or synthesis ('bait-and-switch'), OR when active practice is missing!
+     * When a checkpoint quiz IS present and omits a stated Module LO ('orphan LO'), deduct once under 'S2' on 'quiz-set-1' (do not repeat across A1/O4).
+   - Instructional Section units ('inst-1', ...): evaluate [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe consolidation).
+   - Module IA, Sequence, Media & Accessibility unit ('sec-1'): evaluate ALL SEVEN [C1, C2, C3, C4, C5, M1, M2]!
+     * C4 checks cross-section prerequisite sequencing & wayfinding (flag sections that require applying a schema/concept introduced only in a later section).
+     * M1 never penalizes captions/transcripts (CP-05); M2 flags filename/blank alt text, uncaptioned media, headerless tables, bare 'click here' links, and drag-only barriers (CP-07).
+
+4. STRICT OUTPUT RULES:
+   - Status 'minor_risk' is ONLY allowed on minor 'IWF-*' or 'P5' option-wording polish.
+   - Every finding 'quote' MUST be an EXACT single-line verbatim substring from the document, with a clean drop-in 'replacement'.
+   - Extract 3-6 KLI Knowledge Components in kc_candidates (including any author-written KCs).
+
+Return strict JSON:
+{
+  "summary": "2-sentence synthesis across module goals, triadic alignment, instruction/practice, optional checkpoint quiz, and module IA/accessibility.",
+  "feedbackWithheldForSecureExam": false,
+  "referenceOnlyResource": false,
+  "omittedClaimedAssessment": false,
+  "results": [
+    { "unit": "lo-1", "label": "LO 1", "met": ["O1", "O3", "O4", "O5", "O6"], "findings": [{ "check": "O2", "status": "revise", "quote": "...", "principle": "O2 · Observable Bloom's action verb", "reason": "...", "replacement": "..." }] },
+    { "unit": "obj-set-1", "label": "Module Objective Set", "met": ["O7"], "findings": [] },
+    { "unit": "pair-1", "label": "LO1 Triadic Alignment", "met": ["A1", "A2", "A3", "A5"], "findings": [{ "check": "A4", "status": "not_applicable", "reason": "Consistent conditions." }] },
+    { "unit": "inst-1", "label": "Section 4.2 Worked Example", "met": ["I2", "I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "...", "principle": "I1 · Domain & worked-step accuracy", "reason": "...", "replacement": "..." }] },
+    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1", "P5"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "principle": "P2 · Commit-before-reveal", "reason": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable", "reason": "Unhinted." }, { "check": "P4", "status": "revise", "quote": "...", "principle": "P4 · Explanatory misconception feedback", "reason": "...", "replacement": "..." }] },
+    { "unit": "quiz-set-1", "label": "Checkpoint Quiz Set", "met": ["S1", "S2", "FB-S1", "FB-S2"], "findings": [{ "check": "S5", "status": "not_applicable", "reason": "Module checkpoint." }] },
+    { "unit": "sec-1", "label": "Module IA, Sequence, Media & A11y", "met": ["C1", "C2", "C3", "C5", "M1"], "findings": [{ "check": "C4", "status": "revise", "quote": "...", "principle": "C4 · Followable cross-section sequence", "reason": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "principle": "M2 · Inspectable accessibility & UDL", "reason": "...", "replacement": "..." }] }
+  ],
+  "questions": [],
+  "kc_candidates": []
 }`;
   }
 
@@ -371,7 +419,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.4.0',
+          rubricVersion: '0.5.0',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -486,7 +534,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.4.0',
+        rubricVersion: '0.5.0',
         data: parsed,
       },
       200,

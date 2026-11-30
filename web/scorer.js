@@ -5,12 +5,13 @@
  * Deterministic scoring, 4-way LO unit segmentation, Missing-LO pre-gate,
  * Track 2 7-format 1/N assessment & learner-feedback engine, Track 3
  * (lesson_activity) instructional accuracy / Doer-Effect practice / multimedia
- * & accessibility engine, KLI Knowledge Component scope check, and Prior
- * Knowledge Audit + 3-path Gap Resolution engine for the Learning Engineer
- * (LE) Agent (v0.4.0).
+ * & accessibility engine, Track 4 (full_module) triadic Backward-Design +
+ * non-mandatory checkpoint renormalization engine, KLI Knowledge Component
+ * scope check, and Prior Knowledge Audit + 3-path Gap Resolution engine for
+ * the Learning Engineer (LE) Agent (v0.5.0).
  *
- * Implements ADR-0008, ADR-0009, ADR-0010, and docs/rubric/rubric-v0.3.json
- * while preserving ADR-0001..0004.
+ * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, and
+ * docs/rubric/rubric-v0.3.json while preserving ADR-0001..0004.
  */
 
                      
@@ -858,11 +859,19 @@ export function computeTrackScore(params
      
                                           
      
-                                                                            
-                                                                         
-                                                               
+                                                                                 
+                                                                                   
+                                                                     
      
                                   
+     
+                                                                             
+                                                                            
+                                                                                 
+                                                                              
+                                                                    
+     
+                                     
                                                  
  )                   {
   const trackSpec = params.rubric.tracks[params.track];
@@ -1004,6 +1013,11 @@ export function computeTrackScore(params
   }
 
   const missingExpectedBlocks           = [];
+  const noSeparateModuleAssessment =
+    params.track === 'full_module' &&
+    normalizedQuestions.length === 0 &&
+    (effectiveUnitsByType['assessment_set'] ?? []).length === 0 &&
+    !params.omittedClaimedAssessment;
 
   const scoreStandardCheckGroup = (
     groupDimensionKey        ,
@@ -1056,9 +1070,11 @@ export function computeTrackScore(params
       let na = 0;
       const remainingUnits           = [];
 
-      const defaultTrackStatus                = chk.default_na_tracks?.includes(params.track)
-        ? 'not_applicable'
-        : 'unverified';
+      const defaultTrackStatus                =
+        chk.default_na_tracks?.includes(params.track) ||
+        (chk.id === 'A5' && noSeparateModuleAssessment)
+          ? 'not_applicable'
+          : 'unverified';
 
       for (const u of units) {
         const st = unitJudgments.get(u)?.get(chk.id) ?? defaultTrackStatus;
@@ -1372,6 +1388,55 @@ export function computeTrackScore(params
 
   // First pass: score each configured dimension
   for (const [dimKey, budget] of Object.entries(trackSpec.dimension_budgets)) {
+    if (
+      noSeparateModuleAssessment &&
+      (dimKey === 'assessment_shared' ||
+        dimKey === 'assessment_format' ||
+        dimKey === 'assessment_feedback')
+    ) {
+      if (dimKey === 'assessment_shared') {
+        const sharedChecks = params.rubric.checks.filter((c) => c.dimension === 'assessment_shared');
+        for (const sc of sharedChecks) {
+          checkBreakdowns.push({
+            checkId: sc.id,
+            dimension: 'assessment_shared',
+            label: sc.label,
+            status: 'not_applicable',
+            pointsAvailable: 0,
+            pointsEarned: 0,
+            unitsApplicable: 0,
+            unitsMeeting: 0,
+            unitsNeedingRevision: 0,
+            unitsUnverified: 0,
+            unitsNotApplicable: 1,
+            remainingUnits: [],
+          });
+        }
+      } else if (dimKey === 'assessment_feedback') {
+        const setFbChecks = params.rubric.checks.filter(
+          (c) => c.dimension === 'assessment_feedback_set',
+        );
+        for (const sc of setFbChecks) {
+          checkBreakdowns.push({
+            checkId: sc.id,
+            dimension: 'assessment_feedback',
+            label: sc.label,
+            status: 'not_applicable',
+            pointsAvailable: 0,
+            pointsEarned: 0,
+            unitsApplicable: 0,
+            unitsMeeting: 0,
+            unitsNeedingRevision: 0,
+            unitsUnverified: 0,
+            unitsNotApplicable: 1,
+            remainingUnits: [],
+          });
+        }
+      }
+      dimensionSubtotals[dimKey] = { earned: 0, available: 0 };
+      continue;
+    }
+
     if (dimKey === 'assessment_format') {
       const res = scorePerQuestionPool('assessment_format', budget, 'item');
       dimensionSubtotals['assessment_format'] = res;
@@ -1540,6 +1605,6 @@ export function computeTrackScore(params
     questionBreakdowns: Array.from(questionBreakdownsMap.values()),
     advisoryNotes,
     priorKnowledgeEvaluation: pkEval,
-    missingExpectedBlocks,
+    missingExpectedBlocks: Array.from(new Set(missingExpectedBlocks)),
   };
 }

@@ -432,9 +432,15 @@ async function triggerAudit(actionType = 'review') {
 }
 
 function classifyFindingCategory(checkId) {
+  if (/^O[1-7]$/i.test(checkId) && state.track === 'full_module') return 'objectives';
   if (/^I[1-4]$/i.test(checkId)) return 'instruction';
   if (/^P[1-5]$/i.test(checkId)) return 'practice';
-  if (/^(?:M[12]|C[1-5])$/i.test(checkId) && state.track === 'lesson_activity') return 'media_a11y';
+  if (
+    /^(?:M[12]|C[1-5])$/i.test(checkId) &&
+    (state.track === 'lesson_activity' || state.track === 'full_module')
+  ) {
+    return 'media_a11y';
+  }
   if (/^FB-/i.test(checkId)) return 'feedback';
   if (/^(?:IWF|OE|CATA|NUM|TXT|ORD|MI)-/i.test(checkId)) return 'item';
   return 'alignment';
@@ -561,6 +567,7 @@ function recomputeDeterministicScore() {
     questions: state.auditPayload.questions || [],
     feedbackWithheldForSecureExam: Boolean(state.auditPayload.feedbackWithheldForSecureExam),
     referenceOnlyResource: Boolean(state.auditPayload.referenceOnlyResource),
+    omittedClaimedAssessment: Boolean(state.auditPayload.omittedClaimedAssessment),
     priorKnowledgeAudit: state.pkAudit,
   });
 }
@@ -575,11 +582,19 @@ function renderAll() {
     btn.setAttribute('aria-pressed', String(btn.dataset.track === state.track));
   });
 
-  // Track 2 & Track 3 Reference LO box visibility + KLI KC tab visibility
+  // Track 2/3 Reference LO box (and Track 4 external LO anchor when attached) + KLI KC tab visibility
   const usesReferenceLoPanel =
-    state.track === 'assessment_quiz' || state.track === 'lesson_activity';
+    state.track === 'assessment_quiz' ||
+    state.track === 'lesson_activity' ||
+    (state.track === 'full_module' &&
+      (Boolean(v.linkedLoMarkdown.trim()) || !els.missingLoBanner.hidden));
   els.loAnchorPanel.hidden = !usesReferenceLoPanel;
-  if (usesReferenceLoPanel && state.track === 'lesson_activity' && !v.linkedLoMarkdown.trim() && els.missingLoBanner.hidden) {
+  if (
+    usesReferenceLoPanel &&
+    (state.track === 'lesson_activity' || state.track === 'full_module') &&
+    !v.linkedLoMarkdown.trim() &&
+    els.missingLoBanner.hidden
+  ) {
     els.linkedLoTextarea.hidden = true;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', 'false');
     els.btnToggleLoTextarea.textContent = 'Add / Edit Reference LOs';
@@ -592,8 +607,10 @@ function renderAll() {
     usesReferenceLoPanel && !state.scoreOutput && Boolean(v.linkedLoMarkdown.trim());
   els.btnRunAuditFromLo.hidden = !showQuickRunWithLo;
 
-  els.railTabKc.hidden = state.track !== 'objectives_only';
-  if (state.track !== 'objectives_only' && state.railTab === 'kcs') {
+  const supportsKliKcTab =
+    state.track === 'objectives_only' || state.track === 'full_module';
+  els.railTabKc.hidden = !supportsKliKcTab;
+  if (!supportsKliKcTab && state.railTab === 'kcs') {
     state.railTab = 'issues';
   }
 
@@ -879,7 +896,13 @@ function renderScoreCard(isStaleVersion = false) {
     statusLabel =
       state.track === 'lesson_activity'
         ? '✓ Ready (≥ 80 & Verified Content)'
-        : '✓ Ready (≥ 80 & Defensible Keys)';
+        : state.track === 'full_module'
+          ? '✓ Ready (≥ 80 & Verified Module)'
+          : '✓ Ready (≥ 80 & Defensible Keys)';
+  } else if (s3Blocked && i1Blocked) {
+    els.scoreRingFill.style.stroke = 'var(--unverified-line)';
+    els.readinessBadge.className = 'status-chip status-chip--blocked';
+    statusLabel = '! Ready Blocked · Fix I1 & S3 Errors';
   } else if (s3Blocked) {
     els.scoreRingFill.style.stroke = 'var(--unverified-line)';
     els.readinessBadge.className = 'status-chip status-chip--blocked';
@@ -900,7 +923,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.4.0.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.5.0.';
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -908,17 +931,27 @@ function renderScoreCard(isStaleVersion = false) {
 
   const dimLabels = {
     objectives: 'Objectives (O1–O7)',
-    alignment: state.track === 'lesson_activity' ? 'LO Alignment (A1–A4)' : 'LO Alignment (A1–A5)',
+    alignment:
+      state.track === 'lesson_activity'
+        ? 'LO Alignment (A1–A4)'
+        : state.track === 'full_module'
+          ? 'Triadic Alignment (A1–A5)'
+          : 'LO Alignment (A1–A5)',
     instructional_content: 'Instruction & Accuracy (I1–I4)',
     practice_feedback: 'Active Practice & FB (P1–P5)',
     assessment_shared: 'Shared Quality (S1–S5)',
-    assessment_format: 'Item & Scoring (34/N)',
+    assessment_format:
+      state.track === 'full_module' ? 'Checkpoint Items (12/N)' : 'Item & Scoring (34/N)',
     assessment_feedback: 'Learner Feedback (FB)',
-    clarity: state.track === 'lesson_activity' ? 'Clarity, Media & A11y' : 'Clarity (C1–C5)',
+    clarity:
+      state.track === 'lesson_activity' || state.track === 'full_module'
+        ? 'IA, Media & A11y'
+        : 'Clarity (C1–C5)',
     prior_knowledge: 'Prior Knowledge (PK-1)',
   };
 
   els.dimensionBars.innerHTML = Object.entries(s.dimensionSubtotals)
+    .filter(([, sub]) => sub.available > 0)
     .map(([key, sub]) => {
       const ratio = sub.available > 0 ? Math.min(100, (sub.earned / sub.available) * 100) : 0;
       const label = dimLabels[key] || key;
@@ -963,6 +996,7 @@ function getFilteredFindings() {
     return active.filter((f) => typeof f.replacement === 'string' && Boolean(f.range));
   }
   if (
+    state.findingFilter === 'objectives' ||
     state.findingFilter === 'alignment' ||
     state.findingFilter === 'instruction' ||
     state.findingFilter === 'practice' ||
@@ -988,6 +1022,7 @@ function renderFindingsToolbar() {
   const unacceptedAutoFixCount = active.filter(
     (f) => f.decision === 'pending' && typeof f.replacement === 'string' && Boolean(f.range),
   ).length;
+  const objCount = active.filter((f) => f.category === 'objectives').length;
   const alignCount = active.filter((f) => f.category === 'alignment').length;
   const instCount = active.filter((f) => f.category === 'instruction').length;
   const pracCount = active.filter((f) => f.category === 'practice').length;
@@ -998,6 +1033,7 @@ function renderFindingsToolbar() {
   const chips = [
     { id: 'all', label: `All (${active.length})`, show: true },
     { id: 'autofix', label: `Auto-Fix (${autoFixCount})`, show: autoFixCount > 0 },
+    { id: 'objectives', label: `LOs (${objCount})`, show: objCount > 0 },
     {
       id: 'alignment',
       label: `${
@@ -1011,9 +1047,9 @@ function renderFindingsToolbar() {
     },
     { id: 'instruction', label: `Instruction (${instCount})`, show: instCount > 0 },
     { id: 'practice', label: `Practice & FB (${pracCount})`, show: pracCount > 0 },
-    { id: 'media_a11y', label: `Media & A11y (${mediaCount})`, show: mediaCount > 0 },
+    { id: 'media_a11y', label: `IA, Media & A11y (${mediaCount})`, show: mediaCount > 0 },
     { id: 'item', label: `Item Quality (${itemCount})`, show: itemCount > 0 },
-    { id: 'feedback', label: `Feedback (${fbCount})`, show: fbCount > 0 },
+    { id: 'feedback', label: `Quiz FB (${fbCount})`, show: fbCount > 0 },
     { id: 'dismissed', label: `Dismissed (${dismissedCount})`, show: dismissedCount > 0 },
   ].filter((c) => c.show);
 
@@ -1776,6 +1812,7 @@ function bindTablistArrowNavigation(tabs, onActivateTab) {
 }
 
 function getTrackDisplayName(trackId) {
+  if (trackId === 'full_module') return 'Track 4 (Full Module)';
   if (trackId === 'lesson_activity') return 'Track 3 (Lesson / Activity Page)';
   if (trackId === 'assessment_quiz') return 'Track 2 (Assessment / Quiz)';
   return 'Track 1 (Learning Objectives)';
@@ -1792,11 +1829,13 @@ function bindEvents() {
 
       if (isUnmodifiedBuiltInSample()) {
         const defaultSampleId =
-          nextTrack === 'lesson_activity'
-            ? 'sample-lesson-active-page'
-            : nextTrack === 'assessment_quiz'
-              ? 'sample-quiz-mixed-formats'
-              : 'sample-lo-regression-ai';
+          nextTrack === 'full_module'
+            ? 'sample-full-module-telemetry'
+            : nextTrack === 'lesson_activity'
+              ? 'sample-lesson-active-page'
+              : nextTrack === 'assessment_quiz'
+                ? 'sample-quiz-mixed-formats'
+                : 'sample-lo-regression-ai';
         loadSampleById(defaultSampleId);
         showToast(
           `Loaded ${getTrackDisplayName(nextTrack)} sample — click Run AI Audit when ready.`,
@@ -2100,20 +2139,30 @@ async function ingestUploadedFile(file) {
   try {
     const md = await extractMarkdownFromFile(file);
     const cleanTitle = file.name.replace(/\.[^.]+$/, '');
-    const looksLikeLesson =
+    const hasLessonPractice =
       /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Worked\s+Example|Walkthrough|Lesson\s+Page|Predict\s*\/\s*Decide)\b/i.test(
         md,
       );
+    const hasModuleCheckpointQuiz =
+      /(?:^|\n)#{1,3}\s*[^\n]*\b(?:Checkpoint\s+Quiz|Module\s+\d*\s*(?:Checkpoint|Quiz)|End-of-Module\s+(?:Graded\s+)?Quiz|Summative\s+(?:Quiz|Assessment)|Quiz\s+Questions)\b/i.test(
+        md,
+      );
+    const looksLikeFullModule =
+      (hasLessonPractice && hasModuleCheckpointQuiz) || /\bFull\s+Module\b/i.test(md);
+    const looksLikeLesson = !looksLikeFullModule && hasLessonPractice;
     const looksLikeQuiz =
+      !looksLikeFullModule &&
       !looksLikeLesson &&
       (/\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Scoring\s+Rubric)\b/i.test(md) ||
         /^\s*[-*]\s*[A-D][.:)]/m.test(md));
 
-    state.track = looksLikeLesson
-      ? 'lesson_activity'
-      : looksLikeQuiz
-        ? 'assessment_quiz'
-        : 'objectives_only';
+    state.track = looksLikeFullModule
+      ? 'full_module'
+      : looksLikeLesson
+        ? 'lesson_activity'
+        : looksLikeQuiz
+          ? 'assessment_quiz'
+          : 'objectives_only';
     state.versions = [
       {
         id: 'v1',

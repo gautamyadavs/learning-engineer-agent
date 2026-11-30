@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.4.0",
+  "rubric_version": "0.5.0",
   "updated_at": "2026-11-29",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",
     "formula": "points_earned = points_available * (units_meeting / units_applicable)",
     "assessment_question_distribution": "equal_1_over_N_per_question",
     "assessment_question_formula": "Each of the N independently scored questions receives (format_budget / N) item-quality points and (format_feedback_budget / N) feedback points, earned proportionally across the applicable checks for that question's format. 'minor_risk' observations record unscored optional notes without deducting points.",
-    "conditional_dimension_renormalization": "When an entire conditional visible dimension (such as assessment_feedback on a secure credentialing/placement exam per AS-07, or practice_feedback on an explicitly declared reference-only glossary/appendix per CP-06) is marked not_applicable, its budget renormalizes proportionally across the remaining active visible dimensions so visible points available always equal 94 (+ 6 PK-1 = 100).",
+    "conditional_dimension_renormalization": "When an entire conditional visible dimension (assessment_feedback on a secure credentialing/placement exam per AS-07; practice_feedback on an explicitly declared reference-only glossary/appendix per CP-06; or assessment_shared + assessment_format + assessment_feedback on a full_module with no separate checkpoint/summative quiz per ADR-0011) is marked not_applicable, its budget renormalizes proportionally across the remaining active visible dimensions so visible points available always equal 94 (+ 6 PK-1 = 100).",
     "prior_knowledge_check": "earned_when_all_triaged_gaps_resolved",
     "max_prior_knowledge_items": 10
   },
@@ -32,7 +32,13 @@
     "inspectable_accessibility_honesty": "M2 evaluates source-inspectable accessibility features (pedagogical alt text vs. blank/filename alt text, media captions/transcripts, semantic headings, table headers, descriptive link text, color-independent cues, non-drag alternatives) without claiming formal rendered-DOM WCAG 2.2 conformance from Markdown/Doc exports alone.",
     "reference_only_exemption": "When a page is explicitly declared a pure reference glossary, appendix, syllabus policy, or dataset specification (referenceOnlyResource: true per CP-06), practice_feedback marks not_applicable and renormalizes 62 -> 94 visible pts."
   },
-  "status_note": "Track 1 (objectives_only, calibrated 2026-11-21), Track 2 (assessment_quiz, calibrated 2026-11-25 across 7 item formats + dedicated 14-pt Learner Feedback dimension), and Track 3 (lesson_activity, calibrated 2026-11-29 across Alignment 20 / Instructional Explanation & Accuracy 24 / Active Practice & Feedback 32 / Clarity, Multimedia & Accessibility 18 + Drive course lessons) reviewed and locked by Gautam. Cross-track Prior Knowledge Audit (PK-1 = 6 pts) active across all 4 tracks. Track 4 (full_module) remains provisional pending item-by-item review.",
+  "module_segmentation_and_calibration_rules": {
+    "zero_overlap_practice_vs_checkpoint_routing": "Inside a full_module submission, inline formative activities (Learn by Doing, Did I Get This?, Submit and Compare, Formative F, or OLI 'Practice Before the Quiz' skill-check pools) route exclusively to 'activity' units (practice_feedback P1-P5 = 16 pts), while separate end-of-module Quiz / Checkpoint / Summative / Graded Performance Task items route exclusively to 'question' units (S3/S4 + 12/N assessment_format + 4/N assessment_feedback). No prompt is ever double-scored in both pools.",
+    "non_mandatory_checkpoint_quiz_renormalization": "A separate end-of-module checkpoint quiz is NOT mandatory in any track (per CORE-04/05, Adesope et al., 2017, Khanna, 2015, and PMC9584017, 2022). When a full_module contains LOs, instruction, and inline active practice without a separate checkpoint/summative quiz (and does not claim an omitted inline quiz), assessment_shared (6), assessment_format (12), assessment_feedback (6), and A5 mark not_applicable and proportionally renormalize the remaining 70 visible pts to 94 (+ 6 PK-1 = 100).",
+    "single_root_issue_triadic_routing": "Across the LOs <-> Instruction/Practice <-> Checkpoint triangle (CORE-04), deduct each root issue once: unassessed 'orphan' LOs on a module quiz deduct under S2; recall-only practice preceding unaided synthesis/debugging exam items ('bait-and-switch') deducts under A3; off-LO tangential content deducts under A1; out-of-order cross-section prerequisites deduct under C4.",
+    "dual_accuracy_ready_gates": "Track 4 enforces both I1 (accurate instructional claims, worked steps, and inline practice keys) and S3 (verified checkpoint quiz keys/rubrics when checkpoint questions are present) as Ready-Blocker gates."
+  },
+  "status_note": "All 4 evaluation tracks reviewed, calibrated against Google Drive courses & peer-reviewed learning science, and locked by Gautam (v0.5.0, 2026-11-29): Track 1 (objectives_only: 74/20/6), Track 2 (assessment_quiz: 20/14/34/14/12/6 across 7 item formats), Track 3 (lesson_activity: 20/24/32/18/6), and Track 4 (full_module: 14/16/14/16/6/12/6/10/6 with automatic 70->94 renormalization when no separate checkpoint quiz is included). Cross-track Prior Knowledge Audit (PK-1 = 6 pts) active across all 4 tracks.",
   "ready_threshold": {
     "score_min": 80,
     "require_lo_context": true,
@@ -145,22 +151,23 @@
     },
     "full_module": {
       "label": "Full Module",
-      "review_status": "provisional_pending_track4_review",
+      "review_status": "owner_reviewed_gautam_2026_11_29",
       "lo_requirement": "inline_or_linked_reference",
       "enable_kli_kc_enhancement": true,
       "enable_prior_knowledge_audit": true,
       "feedback_split": {
-        "set_level_share": 0.2857142857142857,
-        "question_level_share": 0.7142857142857143
+        "set_level_share": 0.3333333333333333,
+        "question_level_share": 0.6666666666666666,
+        "note": "Of the 6-pt assessment_feedback budget on full_module, 2 pts evaluate set-level timing/focus (FB-S1..S2) and 4 pts distribute equally (4/N) across all N checkpoint/summative questions. When a full_module contains no separate checkpoint/summative assessment (and none was promised inline), assessment_shared, assessment_format, assessment_feedback, and A5 mark not_applicable and renormalize 70 -> 94 visible pts."
       },
       "dimension_budgets": {
-        "objectives": 12,
+        "objectives": 14,
         "alignment": 16,
-        "instructional_content": 10,
-        "assessment_shared": 10,
-        "assessment_format": 20,
-        "assessment_feedback": 8,
-        "practice_feedback": 8,
+        "instructional_content": 14,
+        "practice_feedback": 16,
+        "assessment_shared": 6,
+        "assessment_format": 12,
+        "assessment_feedback": 6,
         "clarity": 10,
         "prior_knowledge": 6
       }

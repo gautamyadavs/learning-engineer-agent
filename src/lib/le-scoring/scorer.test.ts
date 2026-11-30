@@ -24,7 +24,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats', () => {
-    assert.equal(rubric.rubric_version, '0.4.0');
+    assert.equal(rubric.rubric_version, '0.5.0');
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
       rubric.credit_rule?.assessment_question_distribution,
@@ -1079,5 +1079,338 @@ describe('Track 3 (lesson_activity): v0.4.0 20/24/32/18/6 rubric, I1 Ready gate,
     assert.equal(v2WithPk.ready, true);
   });
 });
+
+describe('Track 4 (full_module): v0.5.0 14/16/14/16/24/10/6 rubric, non-mandatory checkpoint renormalization, dual I1+S3 gates & Drive calibration', () => {
+  const allMcqItemChecks = rubric.question_formats!.mcq.item_check_ids.filter((c) => c !== 'IWF-16');
+
+  it('Course 1 (Drive 05-840 Module 7 Full Package): scores LOs (14) + Triadic Alignment (16) + 7.3 Instruction (14) + F1-F8/S1-S8 Practice (16) + Q1-Q5 Quiz (24) + IA/Media/A11y (10) + PK-1 (6) = 100', () => {
+    const loUnits = ['lo-1', 'lo-2', 'lo-3'];
+    const pairUnits = ['pair-1', 'pair-2', 'pair-3'];
+    const instUnits = ['sec-7.3.1', 'sec-7.3.2', 'sec-7.3.3', 'sec-7.3.4'];
+    const actUnits = [
+      'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8',
+      'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8',
+    ];
+    const quizIds = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5'];
+
+    const mod7Full = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        objective: loUnits,
+        objective_set: ['obj-set-1'],
+        alignment_pair: pairUnits,
+        instructional_section: instUnits,
+        activity: actUnits,
+        assessment_set: ['quiz-set-1'],
+        section: ['module-7'],
+      },
+      unitResults: [
+        ...loUnits.map((u) => ({ unit: u, met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] })),
+        { unit: 'obj-set-1', met: ['O7'] },
+        ...pairUnits.map((u) => ({
+          unit: u,
+          met: ['A1', 'A2', 'A3', 'A5'],
+          findings: [{ check: 'A4', status: 'not_applicable' as const, reason: 'Standard aid policy.' }],
+        })),
+        ...instUnits.map((u) => ({ unit: u, met: ['I1', 'I2', 'I3', 'I4'] })),
+        ...actUnits.map((u) => ({ unit: u, met: ['P1', 'P2', 'P3', 'P4', 'P5'] })),
+        {
+          unit: 'quiz-set-1',
+          met: ['S1', 'S2', 'FB-S1', 'FB-S2'],
+          findings: [{ check: 'S5', status: 'not_applicable', reason: 'Module checkpoint.' }],
+        },
+        { unit: 'module-7', met: ['C1', 'C2', 'C3', 'C4', 'C5', 'M1', 'M2'] },
+      ],
+      questions: quizIds.map((id) => ({
+        id,
+        rawFormat: 'mcq',
+        role: 'summative' as const,
+        met: ['S3', 'S4', ...allMcqItemChecks, 'FB-M1', 'FB-M2', 'FB-M3'],
+        findings: [
+          { check: 'IWF-16', status: 'not_applicable' as const, reason: 'Non-numeric.' },
+          { check: 'FB-M4', status: 'not_applicable' as const, reason: 'Summative checkpoint.' },
+        ],
+      })),
+    });
+
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.objectives.earned - 14) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.alignment.earned - 16) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.instructional_content.earned - 14) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.practice_feedback.earned - 16) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.assessment_shared.earned - 6) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.assessment_format.earned - 12) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.assessment_feedback.earned - 6) < 1e-9);
+    assert.ok(Math.abs(mod7Full.dimensionSubtotals.clarity.earned - 10) < 1e-9);
+    assert.equal(mod7Full.displayScore, 94);
+    assert.equal(mod7Full.ready, true);
+
+    // Verify exact 12/5 = 2.40 item pts and 4/5 = 0.80 feedback pts per checkpoint question
+    for (const qb of mod7Full.questionBreakdowns) {
+      assert.ok(Math.abs(qb.itemPointsAvailable - 12 / 5) < 1e-9);
+      assert.ok(Math.abs(qb.feedbackPointsAvailable - 4 / 5) < 1e-9);
+    }
+  });
+
+  it('Course 2 (Non-Mandatory Checkpoint Quiz — ADR-0011): renormalizes 70 -> 94 visible pts cleanly when a module omits a separate summative quiz, while catching omittedClaimedAssessment', () => {
+    // Mirrors Course Authoring Modules 1-4 / formative mastery modules where summative evaluation lives in a cross-module project
+    const quizlessModule = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        objective: ['lo-1', 'lo-2'],
+        objective_set: ['obj-set-1'],
+        alignment_pair: ['pair-1', 'pair-2'],
+        instructional_section: ['inst-1', 'inst-2'],
+        activity: ['lbd-1', 'lbd-2'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'lo-1', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+        { unit: 'lo-2', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+        { unit: 'obj-set-1', met: ['O7'] },
+        // Note: A5 is omitted here and must auto-resolve to not_applicable when no separate module quiz exists!
+        {
+          unit: 'pair-1',
+          met: ['A1', 'A2', 'A3'],
+          findings: [{ check: 'A4', status: 'not_applicable', reason: 'Standard.' }],
+        },
+        {
+          unit: 'pair-2',
+          met: ['A1', 'A2', 'A3'],
+          findings: [{ check: 'A4', status: 'not_applicable', reason: 'Standard.' }],
+        },
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'inst-2', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'lbd-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'lbd-2', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C4', 'C5', 'M1', 'M2'] },
+      ],
+      questions: [],
+    });
+
+    assert.deepEqual(quizlessModule.missingExpectedBlocks, []);
+    assert.equal(quizlessModule.dimensionSubtotals.assessment_shared.available, 0);
+    assert.equal(quizlessModule.dimensionSubtotals.assessment_format.available, 0);
+    assert.equal(quizlessModule.dimensionSubtotals.assessment_feedback.available, 0);
+    assert.ok(Math.abs(quizlessModule.dimensionSubtotals.objectives.available - (14 * 94) / 70) < 1e-9);
+    assert.ok(Math.abs(quizlessModule.visiblePointsAvailable - 94) < 1e-9);
+    assert.ok(Math.abs(quizlessModule.visiblePointsEarned - 94) < 1e-9);
+    assert.equal(quizlessModule.displayScore, 94);
+    assert.equal(quizlessModule.ready, true);
+
+    // Conversely, if the module explicitly promised an attached inline quiz that is missing (CORE-04 Material Omission):
+    const promisedButMissingQuiz = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      omittedClaimedAssessment: true,
+      expectedUnitsByType: {
+        objective: ['lo-1', 'lo-2'],
+        objective_set: ['obj-set-1'],
+        alignment_pair: ['pair-1', 'pair-2'],
+        instructional_section: ['inst-1'],
+        activity: ['lbd-1'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'lo-1', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+        { unit: 'lo-2', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+        { unit: 'obj-set-1', met: ['O7'] },
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3', 'A5'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'None.' }] },
+        { unit: 'pair-2', met: ['A1', 'A2', 'A3', 'A5'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'None.' }] },
+        { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+        { unit: 'lbd-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C4', 'C5', 'M1', 'M2'] },
+      ],
+      questions: [],
+    });
+
+    assert.deepEqual(promisedButMissingQuiz.missingExpectedBlocks, [
+      'assessment_shared',
+      'assessment_format',
+      'assessment_feedback',
+    ]);
+    assert.equal(promisedButMissingQuiz.displayScore, 70);
+    assert.equal(promisedButMissingQuiz.ready, false);
+  });
+
+  it('enforces dual I1 and S3 Ready-Blocker gates independently on high-scoring Full Modules', () => {
+    const buildModuleWithGateState = (i1Pass: boolean, s3Pass: boolean) =>
+      computeTrackScore({
+        rubric,
+        track: 'full_module',
+        loContextSatisfied: true,
+        expectedUnitsByType: {
+          objective: ['lo-1', 'lo-2'],
+          objective_set: ['obj-set-1'],
+          alignment_pair: ['pair-1'],
+          instructional_section: ['inst-1', 'inst-2'],
+          activity: ['act-1'],
+          assessment_set: ['quiz-set-1'],
+          section: ['sec-1'],
+        },
+        unitResults: [
+          { unit: 'lo-1', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+          { unit: 'lo-2', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] },
+          { unit: 'obj-set-1', met: ['O7'] },
+          { unit: 'pair-1', met: ['A1', 'A2', 'A3', 'A5'], findings: [{ check: 'A4', status: 'not_applicable', reason: 'None.' }] },
+          { unit: 'inst-1', met: ['I1', 'I2', 'I3', 'I4'] },
+          {
+            unit: 'inst-2',
+            met: [...(i1Pass ? ['I1'] : []), 'I2', 'I3', 'I4'],
+            findings: i1Pass ? [] : [{ check: 'I1', status: 'revise', reason: 'Worked step error.' }],
+          },
+          { unit: 'act-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+          { unit: 'quiz-set-1', met: ['S1', 'S2', 'FB-S1', 'FB-S2'], findings: [{ check: 'S5', status: 'not_applicable', reason: 'Checkpoint.' }] },
+          { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C4', 'C5', 'M1', 'M2'] },
+        ],
+        questions: [
+          {
+            id: 'q1',
+            rawFormat: 'mcq',
+            role: 'summative',
+            met: [...(s3Pass ? ['S3'] : []), 'S4', ...allMcqItemChecks, 'FB-M1', 'FB-M2', 'FB-M3'],
+            findings: [
+              ...(!s3Pass ? [{ check: 'S3', status: 'revise' as const, reason: 'Wrong checkpoint key.' }] : []),
+              { check: 'IWF-16', status: 'not_applicable' as const, reason: 'Non-numeric.' },
+              { check: 'FB-M4', status: 'not_applicable' as const, reason: 'No hints.' },
+            ],
+          },
+        ],
+      });
+
+    const i1OnlyFail = buildModuleWithGateState(false, true);
+    assert.ok(i1OnlyFail.displayScore >= 90);
+    assert.equal(i1OnlyFail.ready, false, 'I1 worked-step error must block Ready on full_module');
+
+    const s3OnlyFail = buildModuleWithGateState(true, false);
+    assert.ok(s3OnlyFail.displayScore >= 90);
+    assert.equal(s3OnlyFail.ready, false, 'S3 checkpoint key error must block Ready on full_module');
+
+    const bothPass = buildModuleWithGateState(true, true);
+    assert.equal(bothPass.displayScore, 94);
+    assert.equal(bothPass.ready, true);
+  });
+
+  it('Studio Sample 4 end-to-end: anchors all 12 single-line Track 4 flaws across all pillars, imports author KC 2.1, applies auto-fixes cleanly, and reaches 94 -> 100 Ready', async () => {
+    const { SAMPLE_DOCUMENTS } = await import('../../../web/samples.js');
+    const { runDeterministicAudit, generateDeterministicPriorKnowledge } = await import(
+      '../../../web/heuristic-analyzer.js'
+    );
+
+    const sample4 = SAMPLE_DOCUMENTS.find((s: { id: string }) => s.id === 'sample-full-module-telemetry');
+    assert.ok(sample4, 'sample-full-module-telemetry must exist in web/samples.js');
+
+    const v1Audit = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: sample4.markdown,
+    });
+
+    // Verify author-written KC 2.1 was segmented out of leaf LOs and imported as author_authored
+    assert.equal(v1Audit.expectedUnitsByType.objective.length, 2);
+    assert.ok(
+      v1Audit.kc_candidates.some(
+        (k: { origin?: string; statement: string }) =>
+          k.origin === 'author_authored' && /KC\s*2\.1/i.test(k.statement),
+      ),
+      'Author-written KC 2.1 must be imported into kc_candidates as author_authored',
+    );
+
+    const v1Score = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: v1Audit.expectedUnitsByType,
+      unitResults: v1Audit.results,
+      questions: v1Audit.questions,
+      feedbackWithheldForSecureExam: v1Audit.feedbackWithheldForSecureExam,
+      referenceOnlyResource: v1Audit.referenceOnlyResource,
+      omittedClaimedAssessment: v1Audit.omittedClaimedAssessment,
+    });
+
+    const allReviseFindings = [
+      ...v1Audit.results.flatMap((u: { findings?: Array<{ check: string; status: string; quote: string; replacement: string }> }) =>
+        (u.findings || []).filter((f) => f.status === 'revise'),
+      ),
+      ...v1Audit.questions.flatMap((q: { findings?: Array<{ check: string; status: string; quote: string; replacement: string }> }) =>
+        (q.findings || []).filter((f) => f.status === 'revise'),
+      ),
+    ];
+
+    assert.equal(allReviseFindings.length, 12);
+    assert.equal(v1Score.ready, false);
+
+    // Every single finding quote must be single-line, verbatim in sample4.markdown, and non-overlapping!
+    let v2Markdown = sample4.markdown;
+    for (const f of allReviseFindings) {
+      assert.ok(f.quote && !f.quote.includes('\n'), `Quote for ${f.check} must be single-line`);
+      assert.ok(v2Markdown.includes(f.quote), `Quote for ${f.check} must match verbatim`);
+      assert.equal(typeof f.replacement, 'string', `Finding ${f.check} must have an auto-fix replacement`);
+      v2Markdown = v2Markdown.replace(f.quote, f.replacement);
+    }
+
+    const v2Audit = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: v2Markdown,
+    });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: v2Audit.questions,
+      feedbackWithheldForSecureExam: v2Audit.feedbackWithheldForSecureExam,
+      referenceOnlyResource: v2Audit.referenceOnlyResource,
+      omittedClaimedAssessment: v2Audit.omittedClaimedAssessment,
+    });
+
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+
+    // Also verify quiz-less Full Module in runDeterministicAudit renormalizes 70 -> 94 cleanly!
+    const quizlessMd = v2Markdown.split('## Module 4 Checkpoint Quiz')[0].trim();
+    const quizlessAudit = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: quizlessMd,
+    });
+    const quizlessScore = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: quizlessAudit.expectedUnitsByType,
+      unitResults: quizlessAudit.results,
+      questions: quizlessAudit.questions,
+      omittedClaimedAssessment: quizlessAudit.omittedClaimedAssessment,
+    });
+    assert.equal(quizlessAudit.questions.length, 0);
+    assert.equal(quizlessScore.displayScore, 94);
+    assert.equal(quizlessScore.ready, true);
+
+    // Unlock PK-1 (+6 pts) -> 100/100 Ready!
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'full_module',
+      docMarkdown: v2Markdown,
+    });
+    const triage = Object.fromEntries(
+      pkItems.map((i: { pkId: string }) => [i.pkId, { decision: 'have' as const }]),
+    );
+    const v2WithPk = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: v2Audit.questions,
+      priorKnowledgeAudit: { auditHasRun: true, items: pkItems, triage },
+    });
+    assert.equal(v2WithPk.displayScore, 100);
+    assert.equal(v2WithPk.ready, true);
+  });
+});
+
 
 

@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Learning Engineer Agent — Rubric v0.4.0 Annotation Studio (Pilot)</title>
+    <title>Learning Engineer Agent — Rubric v0.5.0 Annotation Studio (Pilot)</title>
     <meta
       name="description"
-      content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, or Lesson/Activity Pages for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
+      content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, Lesson/Activity Pages, or Full Modules for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
     />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -180,11 +180,11 @@
         </div>
         <div class="brand-titles">
           <h1>Learning Engineer Agent</h1>
-          <span class="brand-subtitle">Rubric v0.4.0 · Protected Pilot Studio</span>
+          <span class="brand-subtitle">Rubric v0.5.0 · All 4 Tracks Live</span>
         </div>
       </div>
 
-      <!-- 4-Track Segmented Bar (Tracks 1, 2 & 3 Active, Track 4 Next) -->
+      <!-- 4-Track Segmented Bar (All 4 Tracks Calibrated & Active!) -->
       <nav class="track-segmented" aria-label="Evaluation Track">
         <button
           type="button"
@@ -218,11 +218,11 @@
           type="button"
           id="track-btn-module"
           class="track-btn"
-          disabled
-          aria-disabled="true"
-          title="Track 4 (Full Module) rubric calibration coming next"
+          data-track="full_module"
+          aria-pressed="false"
+          title="Track 4 · Full Module (14 LOs / 16 Triadic Alignment / 14 Instruction / 16 Practice / 24 Optional Checkpoint / 10 IA, Media & A11y / 6 PK-1)"
         >
-          <span class="track-num">4</span> Full Module <span class="track-soon-tag">Soon</span>
+          <span class="track-num">4</span> Full Module
         </button>
       </nav>
 
@@ -434,7 +434,8 @@
               <option value="sample-lo-regression-ai">Sample 1 · Track 1 Learning Objectives</option>
               <option value="sample-quiz-mixed-formats">Sample 2 · Track 2 Mixed Quiz (6 Items)</option>
               <option value="sample-lesson-active-page">Sample 3 · Track 3 Lesson &amp; Active Learning Page</option>
-              <option value="sample-quiz-missing-los">Sample 4 · Missing-LO Pre-Gate Demo</option>
+              <option value="sample-full-module-telemetry">Sample 4 · Track 4 Full Module Package</option>
+              <option value="sample-quiz-missing-los">Sample 5 · Missing-LO Pre-Gate Demo</option>
             </select>
           </div>
 

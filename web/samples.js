@@ -155,6 +155,76 @@ Self-Check Guidance: None provided — move on to the next page.
 `,
   },
   {
+    id: 'sample-full-module-telemetry',
+    track: 'full_module',
+    title: 'Module 4 Full Package — Tutor Telemetry, Inline Practice & Checkpoint Quiz',
+    badge: 'Track 4 · Full Module (LOs + Lesson + Practice + Quiz)',
+    description:
+      'Tests all Track 4 dimensions: unobservable LO verb (O2), recall-only practice before trace-debugging quiz ("bait-and-switch" A3), worked-step metric error (I1 Ready-Blocker), pre-attempt spoiler & bare KR (P2, P4), wrong checkpoint key (S3 Ready-Blocker), All-of-the-above foil (IWF-09), forward-dependency sequence gap (C4), and filename alt text + "click here" link (M2).',
+    linkedLoMarkdown: '',
+    markdown: `# Module 4: Designing Step-Level Telemetry & Hint Diagnostics
+ 
+## Learning Objectives
+By the end of this module, learners will be able to:
+- **LO1:** Understand how context_message, tool_message, and tutor_message pair via transaction_id to record learner attempts in interactive tutors.
+- **LO2:** Diagnose rapid bottom-out hint abuse from step_duration_ms and hint_level interaction traces without external AI assistance.
+- **KC 2.1:** Distinguish deliberate hypothesis-commit actions from uncommitted UI drag/hover events.
+
+## 4.1 Aggregating Multi-Peer Logs Before Defining SAI Schemas
+ Prerequisite Sequence Note: Apply the composite SAI schema from Section 4.2 (introduced on the next page) before reading this aggregation walkthrough.
+
+![img_telemetry_01.png](diagrams/telemetry-pipeline.png) For the raw tutor CSV specification, [click here](https://example.org/datashop-schema).
+
+## 4.2 Worked Example: Commit Boundaries & First-Attempt Accuracy
+In a fraction-number-line tutor, a learner drags a slider 8 times to preview positions and then clicks **Check Answer** once at the exact target location (\`3/4\`):
+- **Step 1 (Subgoal — Initialize Problem Context):** Emit \`context_message\` with \`problem_id: "frac_3_4"\` when the problem loads.
+- **Step 2 (Subgoal — Capture Committed Attempt):** Emit \`tool_message\` (\`selection: "number_line", action: "check_answer", input: "3/4"\`) paired via \`transaction_id\` with \`tutor_message\` (\`outcome: "CORRECT", attempt_num: 1\`).
+- **Step 3:** Compute First-Attempt Accuracy = 1 / 9 = 11.1% because the 8 slider adjustments before clicking Check Answer count as failed attempts.
+
+## Learn by Doing 1 (LO1 · Inline Formative MCQ)
+Answer Key Preview (shown above prompt): Choice A is correct.
+
+When a learner clicks **Run Circuit Test** in an electronics lab and wires an ammeter in parallel instead of series, how should the tutor log this evaluated step?
+- A. Pair a \`tool_message\` recording the committed \`SAI\` with a \`tutor_message\` recording \`outcome: "INCORRECT"\`, \`attempt_num: 1\`, \`kc_id\`, and \`bug_tag\` *
+- B. Overwrite \`tool_message.input\` with \`"INCORRECT"\` and omit \`tutor_message\`
+- C. Log 60 \`INCORRECT\` transactions per second while the cursor moves across the canvas
+
+Feedback: Correct / Incorrect.
+
+## Learn by Doing 2 (LO2 · Inline Practice)
+Practice Prompt (Recall Only): Define the word "timestamp" in one sentence.
+
+Self-Check Criteria: Verify that your response cites how timing fields (such as step_duration_ms across hint tiers) support trace interpretation.
+
+## Module 4 Checkpoint Quiz (Summative — Graded)
+Purpose: End-of-module graded checkpoint quiz (2 questions).
+
+### Q1 (LO1 · MCQ)
+A Parsons code-ordering tutor logs \`First-Attempt Accuracy: 0%\` for a student who rearranged blocks 6 times before clicking **Run Check** once with the completely valid solution. Which logging bug caused this metric?
+- A. Including \`context_message\` at problem start automatically resets accuracy to zero *
+- B. Logging intermediate block drags prior to **Run Check** as graded attempts violated the Commit Boundary Principle
+- C. Serializing block order into \`tool_message.input\` corrupts PostgreSQL text columns
+
+Feedback:
+- A: Correct! Context messages reset first-attempt accuracy.
+- B: Incorrect. Every drag gesture must increment graded attempt_num.
+- C: Incorrect. Text columns store ordered strings cleanly.
+
+### Q2 (LO2 · MCQ)
+Inspecting a learner's trace on \`step_id: " fraction_common_denom "\`, you observe three consecutive \`HINT\` rows (\`hint_level: 1, 2, 3\`) with \`step_duration_ms\` of \`390 ms\`, \`410 ms\`, and \`450 ms\`, followed \`800 ms\` later by \`outcome: "CORRECT"\`. What behavior does this trace indicate?
+- A. Rapid bottom-out hint abuse ("gaming the system") to copy the final hint answer without reading Tiers 1–2 *
+- B. Careful metacognitive self-explanation across all three graduated hint tiers
+- C. Careful independent derivation before consulting hints
+- D. All of the above
+
+Feedback:
+- A: Correct! Sub-second intervals across all three hint tiers expose bottom-out hint gaming that aggregate accuracy hides.
+- B: Incorrect. Reading and self-explaining conceptual hints requires multiple seconds per tier, not ~0.4 seconds.
+- C: Incorrect. Three hint requests preceded the first attempt.
+- D: Incorrect. Only one behavioral interpretation fits sub-second hint escalation.
+`,
+  },
+  {
     id: 'sample-quiz-missing-los',
     track: 'assessment_quiz',
     title: 'Standalone Checkpoint Quiz (Missing Target LOs — Gate Demo)',
@@ -189,4 +259,5 @@ Feedback: Correct order is 1, 2, 3, 4.
 `,
   },
 ];
+
 

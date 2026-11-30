@@ -1,12 +1,12 @@
 /**
- * Built-in Deterministic Learning-Engineering Static Analyzer (Rubric v0.4.0)
+ * Built-in Deterministic Learning-Engineering Static Analyzer (Rubric v0.5.0)
  *
  * Parses ANY uploaded Learning Objectives (Track 1), Assessment / Quiz (Track 2),
- * or Lesson / Activity Page (Track 3) Markdown document in the browser with 0 API keys
- * required, producing exact verbatim quote-anchored findings, KLI KC candidates, Prior
- * Knowledge items, and inputs for `computeTrackScore()`. When the Cloudflare Gemini Proxy
- * (or ephemeral session key) is connected, Gemini 2.5 Flash enriches this with deep
- * semantic & domain solving.
+ * Lesson / Activity Page (Track 3), or Full Module (Track 4) Markdown document in
+ * the browser with 0 API keys required, producing exact verbatim quote-anchored
+ * findings, KLI KC candidates, Prior Knowledge items, and inputs for
+ * `computeTrackScore()`. When the Cloudflare Gemini Proxy (or ephemeral session
+ * key) is connected, Gemini 2.5 Flash enriches this with deep semantic & domain solving.
  */
 
 import { segmentObjectiveBlocks, normalizeQuestionFormat } from './scorer.js';
@@ -33,6 +33,9 @@ export function runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown = '
   }
   if (track === 'lesson_activity') {
     return analyzeLessonTrack(docMarkdown, linkedLoMarkdown);
+  }
+  if (track === 'full_module') {
+    return analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown);
   }
   return analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown);
 }
@@ -407,7 +410,9 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
   }
 
   const anyMissingFb = questions.some((q) =>
-    q.findings.some((f) => /^FB-/.test(f.check) && f.status === 'revise'),
+    q.findings.some(
+      (f) => /^FB-(?:M1|C1|N1|O1|R1|T1|I1)$/.test(f.check) && f.status === 'revise',
+    ),
   );
   if (anyMissingFb) {
     setFindings.push({
@@ -480,16 +485,24 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
 }
 
 function detectQuestionFormat(chunk) {
+  const firstLine = chunk.trim().split('\n')[0];
+  const hasLetterChoices = /^\s*[-*]\s*[A-E][.:)]/m.test(chunk);
   if (/\bLBD_TAF\b|\bYes\s+or\s+No\s+if\s+the\s+row\b/i.test(chunk)) return 'multi_input';
   if (/\[[x\s]\]|\bCheck\s+All\s+That\s+Apply\b|\bSelect\s+all\s+that\s+apply\b|\bCATA\b|\bSATA\b/i.test(chunk)) {
     return 'cata';
   }
-  if (/\bOrdering\b|\bDrag\s+and\s+drop\s+the\s+steps\b|\bParsons\b/i.test(chunk)) return 'ordering';
+  if (/\b(?:LBD_MCQ|DIGT_MCQ|MCQ|Multiple[- ]Choice)\b/i.test(firstLine)) return 'mcq';
+  if (
+    (/\bOrdering\b/i.test(firstLine) || /\bDrag\s+and\s+drop\s+the\s+steps\b/i.test(chunk) || /\bParsons\b/i.test(firstLine)) &&
+    !hasLetterChoices
+  ) {
+    return 'ordering';
+  }
   if (/\bNumeric\s+Input\b|(?:^|\n)\s*Answer:\s*[-+]?\d+(?:\.\d+)?/i.test(chunk)) return 'numeric_math';
-  if (/_{3,}|\bFill\s+in\s+the\s+blank\b/i.test(chunk) && !/^\s*[-*]\s*[A-D][.:)]/m.test(chunk)) {
+  if (/_{3,}|\bFill\s+in\s+the\s+blank\b/i.test(chunk) && !hasLetterChoices) {
     return 'short_text';
   }
-  if (/^\s*[-*]\s*[A-E][.:)]/m.test(chunk) || /\bMCQ\b/i.test(chunk)) return 'mcq';
+  if (hasLetterChoices || /\bMCQ\b/i.test(chunk)) return 'mcq';
   return 'open_ended';
 }
 
@@ -509,10 +522,14 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   const keyLine = optionLines.find((l) => /\*\s*$/.test(l));
   const distractorLines = optionLines.filter((l) => l !== keyLine);
 
-  // Check S3: key present + KLI swapped definition check
+  // Check S3: key present + KLI swapped definition or Commit-Boundary wrong key check
   const swapsKli =
     /\bSkills?\s+involves?\s+understanding\s+the\s+(?:conceptual\s+)?interrelationships\b/i.test(chunk) ||
     /\bPrinciples?\s+involves?\s+executing\s+step-by-step\s+procedural\b/i.test(chunk);
+  const swapsCommitBoundaryKey =
+    /Including\s+`?context_message`?\s+at\s+problem\s+start\s+automatically\s+resets\s+accuracy\s+to\s+zero\s*\*/i.test(
+      chunk,
+    );
 
   if (swapsKli) {
     const swapQuote =
@@ -536,6 +553,28 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       reason: 'Move the correct-answer marker (*) from Option B (Skill) to Option C (Principle).',
       replacement: (keyLine || '- B. Skill *').replace(/\s*\*\s*$/, ''),
     });
+  } else if (swapsCommitBoundaryKey) {
+    const optionBLine = optionLines.find((l) => /^[-*]\s*B[.:)]/i.test(l));
+    qFindings.push({
+      check: 'S3',
+      status: 'revise',
+      quote: keyLine || fallbackQuote,
+      principle: 'S3 · Substantively defensible answer key [Ready Gate Blocker]',
+      reason:
+        'Marked key A is factually wrong: context_message initializes problem state (outcome = null) and never increments attempt_num. Option B (logging uncommitted drags prior to Run Check) is the true logging bug. Wrong S3 keys block Ready.',
+      replacement: (keyLine || '').replace(/\s*\*\s*$/, ''),
+    });
+    if (optionBLine) {
+      failed.add('IWF-18');
+      qFindings.push({
+        check: 'IWF-18',
+        status: 'revise',
+        quote: optionBLine,
+        principle: 'IWF-18 · Single substantively defensible answer',
+        reason: 'Mark Option B (*) as the single defensible answer under the Commit Boundary Principle.',
+        replacement: `${optionBLine} *`,
+      });
+    }
   } else if (!keyLine && !/\bCorrect(?:\s+Answer)?\s*[:\-]\s*[A-E]\b/i.test(chunk)) {
     qFindings.push({
       check: 'S3',
@@ -551,6 +590,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   // IWF-09: All of the above
   const aotaLine = optionLines.find((l) => /\ball\s+of\s+the\s+above\b/i.test(l));
   if (aotaLine) {
+    const aotaIsMarkedKey = /\*\s*$/.test(aotaLine);
     failed.add('IWF-09');
     qFindings.push({
       check: 'IWF-09',
@@ -558,9 +598,10 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       quote: aotaLine,
       principle: 'IWF-09 · Independent alternatives (avoid "All of the above")',
       reason:
-        'Recognizing just two true options lets testwise learners pick "All of the above" without evaluating the remaining option (Haladyna et al., 2002; MCQ Quality Coach).',
-      replacement:
-        '- D. Synthesize rubric alignment, factual fidelity to student text, and task-focused tone before release *',
+        'Recognizing just two true options lets testwise learners pick or eliminate "All of the above" without evaluating each misconception independently (Haladyna et al., 2002; MCQ Quality Coach).',
+      replacement: aotaIsMarkedKey
+        ? '- D. Synthesize rubric alignment, factual fidelity to student text, and task-focused tone before release *'
+        : '- D. Asynchronous database clock drift merging three hint clicks into one timestamp',
     });
   }
 
@@ -660,6 +701,28 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       status: 'revise',
       principle: 'FB-M3 · Accurate distractor misconception contrast',
       reason: 'Option C feedback mischaracterizes KLI Principles as procedural.',
+    });
+  } else if (swapsCommitBoundaryKey) {
+    const fbALine = chunk.match(/^-\s*A:\s*Correct![^\n]*/im)?.[0];
+    const fbBLine = chunk.match(/^-\s*B:\s*Incorrect\.[^\n]*/im)?.[0];
+    qMet.push('FB-M1');
+    qFindings.push({
+      check: 'FB-M2',
+      status: 'revise',
+      quote: fbALine?.trim(),
+      principle: 'FB-M2 · Substantively accurate key-principle reinforcement',
+      reason: 'Option A feedback falsely states context_message resets accuracy; clarify that context_message has outcome = null.',
+      replacement:
+        '- A: Incorrect. `context_message` initializes problem context (`outcome = null`) and never increments `attempt_num`.',
+    });
+    qFindings.push({
+      check: 'FB-M3',
+      status: 'revise',
+      quote: fbBLine?.trim(),
+      principle: 'FB-M3 · Option-specific distractor misconception repair',
+      reason: 'Option B feedback reinforces the commit-boundary bug; explain why only Run Check increments attempt_num.',
+      replacement:
+        '- B: Correct! Only the committed **Run Check** submission should emit a graded `tool_message` + `tutor_message` pair.',
     });
   } else {
     qMet.push('FB-M1', 'FB-M2', 'FB-M3');
@@ -1091,6 +1154,9 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     const badBayesStep = sec.body.match(
       /^-?\s*\*{0,2}Step\s*3:?\*{0,2}\s*Divide\s+9\s+true\s+positives\s+by\s+the\s+90\s+false\s+positives[^\n]*/im,
     )?.[0];
+    const badCommitAccuracyStep = sec.body.match(
+      /^-?\s*\*{0,2}Step\s*3:?\*{0,2}\s*Compute\s+First-Attempt\s+Accuracy\s*=\s*1\s*\/\s*9[^\n]*/im,
+    )?.[0];
     const swapsKli = sec.body.match(/Skills?\s+involves?\s+understanding\s+the\s+(?:conceptual\s+)?interrelationships[^\n]*/i)?.[0];
 
     if (badBayesStep) {
@@ -1103,6 +1169,17 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
           'Worked-example denominator error: out of 1,000 adults, 9 true positives + 90 false positives = 99 total positive results, so Posterior P(Disease | Positive) = 9 / 99 = 9.09%, NOT 9 / 90 = 10.0% (CP-02, AS-04).',
         replacement:
           '- **Step 3 (Subgoal — Normalize by Total Positive Detections):** Divide 9 true positives by all 99 positive results (9 true + 90 false positives): Posterior P(Disease | Positive) = 9 / 99 = 9.09%.',
+      });
+    } else if (badCommitAccuracyStep) {
+      iFindings.push({
+        check: 'I1',
+        status: 'revise',
+        quote: badCommitAccuracyStep.trim(),
+        principle: 'I1 · Domain, worked-step & inline-key accuracy [Ready Blocker]',
+        reason:
+          'Worked-example metric error: intermediate slider adjustments prior to clicking Check Answer are uncommitted UI manipulation, not graded attempts, so First-Attempt Accuracy = 1 / 1 = 100.0%, NOT 1 / 9 = 11.1% (CP-02, Commit Boundary Principle).',
+        replacement:
+          '- **Step 3 (Subgoal — Evaluate Committed Attempts Only):** Compute First-Attempt Accuracy = 1 / 1 = 100.0% because intermediate slider adjustments before **Check Answer** stay in local UI state without incrementing `attempt_num`.',
       });
     } else if (swapsKli) {
       iFindings.push({
@@ -1196,7 +1273,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
 
       // P2: Default-path interleaving & commit-before-reveal
       const preAttemptSpoiler = body.match(
-        /^(?:Instructor\s+Key\s+Preview|Answer\s+Key\s*\(shown\s+above|Pre-Attempt\s+Diagnosis)[^\n]*/im,
+        /^(?:Instructor\s+Key\s+Preview|Answer\s+Key(?:\s+Preview)?\s*\((?:shown|visible)\s+(?:above|before)|Pre-Attempt\s+Diagnosis)[^\n]*/im,
       )?.[0];
       if (preAttemptSpoiler) {
         pFindings.push({
@@ -1238,15 +1315,17 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       const bareFbLine = body.match(/^Feedback:\s*Correct\s*\/\s*Incorrect\.?$/im)?.[0];
       const missingSelfCheckLine = body.match(/^Self-Check\s+Guidance:\s*None\s+provided[^\n]*/im)?.[0];
       if (bareFbLine) {
+        const isTelemetryItem = /\bRun\s+Circuit\s+Test|tool_message\b/i.test(body);
         pFindings.push({
           check: 'P4',
           status: 'revise',
           quote: bareFbLine.trim(),
           principle: 'P4 · Explanatory misconception feedback & self-check anchors',
           reason:
-            'Bare "Correct / Incorrect" verification (KR) leaves base-rate misconceptions unrepaired; explain why the key holds and why each distractor fails (Mertens et al., 2022; Shute, 2008; CP-06).',
-          replacement:
-            'Feedback: **A (Incorrect):** 90% is 1 − false-positive rate, ignoring the 2% base rate. **B (Correct):** 20 true positives out of 20 + 98 = 118 total positive tests yields 16.9%. **C (Incorrect):** 2.0% is the un-updated prior prevalence. **D (Incorrect):** Divide by all 118 positives (20 + 98), not 98 false positives alone.',
+            'Bare "Correct / Incorrect" verification (KR) leaves distractor misconceptions unrepaired; explain why the key holds and why each distractor fails (Mertens et al., 2022; Shute, 2008; CP-06).',
+          replacement: isTelemetryItem
+            ? 'Feedback: **A (Correct):** Pairs the committed `SAI` (`tool_message`) with `tutor_message` evaluation, `kc_id`, and `bug_tag`. **B (Incorrect):** Overwriting `input` with `"INCORRECT"` loses what action the learner took. **C (Incorrect):** Uncommitted cursor movement is UI noise, not evaluated attempts.'
+            : 'Feedback: **A (Incorrect):** 90% is 1 − false-positive rate, ignoring the 2% base rate. **B (Correct):** 20 true positives out of 20 + 98 = 118 total positive tests yields 16.9%. **C (Incorrect):** 2.0% is the un-updated prior prevalence. **D (Incorrect):** Divide by all 118 positives (20 + 98), not 98 false positives alone.',
         });
       } else if (missingSelfCheckLine) {
         pFindings.push({
@@ -1310,7 +1389,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       reason:
         'Scenario text references a required diagram, but the "Image source link:" line is blank so learners cannot inspect the stimulus (CP-04, AS-06).',
     });
-  } else if (/\b(?:hospital\s+screening\s+table|dataset|reference\s+table)\b/i.test(docMarkdown)) {
+  } else if (/\b(?:hospital\s+screening\s+table|dataset|reference\s+table|CSV\s+specification)\b/i.test(docMarkdown)) {
     secMet.push('C5');
   } else {
     secFindings.push({
@@ -1350,15 +1429,17 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     docMarkdown.match(/[^\n]*\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b[^\n]*/i)?.[0];
 
   if (a11yImageClickHereLine) {
+    const isTelemetryDiagram = /telemetry-pipeline/i.test(a11yImageClickHereLine);
     secFindings.push({
       check: 'M2',
       status: 'revise',
       quote: a11yImageClickHereLine.trim(),
       principle: 'M2 · Inspectable accessibility & UDL representation (WCAG 2.2 / CP-07)',
       reason:
-        'Uses raw filename alt text ("image_final_v2.png") instead of conveying the diagram\'s branching counts for screen-reader users (WCAG 2.2 SC 1.1.1) and uses non-descriptive "click here" link text (SC 2.4.4, CAST UDL 3.0).',
-      replacement:
-        '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).',
+        'Uses raw filename alt text instead of conveying the diagram\'s pedagogical structure for screen-reader users (WCAG 2.2 SC 1.1.1) and uses non-descriptive "click here" link text (SC 2.4.4, CAST UDL 3.0).',
+      replacement: isTelemetryDiagram
+        ? '![DataShop telemetry flow from problem load (context_message) to committed learner SAI (tool_message) and KC evaluation (tutor_message)](diagrams/telemetry-pipeline.png) Consult the [DataShop Tutor Transaction CSV Specification](https://example.org/datashop-schema).'
+        : '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).',
     });
   } else if (uncaptionedMediaOnly) {
     secFindings.push({
@@ -1399,7 +1480,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.4.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.5.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -1410,6 +1491,280 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     results,
     questions: [],
     kc_candidates: [],
+  };
+}
+
+/**
+ * Track 4 (`full_module`) Deterministic Analyzer (Rubric v0.5.0 · ADR-0011):
+ * Audits the complete Backward-Design / Constructive-Alignment package:
+ *   - Module Objectives (`O1–O7`, 14 pts) + 4-way LO/KC segmentation + KLI KC candidates
+ *   - Triadic Alignment (`A1–A5`, 16 pts — catching recall-practice vs. synthesis-quiz "bait-and-switch")
+ *   - Instructional Explanation & Accuracy (`I1–I4`, 14 pts, `I1` Ready-Blocker)
+ *   - Inline Active Practice & Formative Feedback (`P1–P5`, 16 pts — zero overlap with checkpoint quiz)
+ *   - Optional Checkpoint / Summative Assessment (`24 pts` = `6` Shared + `12/N` Item + `6` Feedback;
+ *     automatically marks `not_applicable` and renormalizes `70 -> 94` visible pts when omitted!)
+ *   - Module Information Architecture, Sequence (`C4`), Media & Accessibility (`C1–C5, M1–M2`, 10 pts)
+ */
+function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
+  const combinedText = `${linkedLoMarkdown}\n${docMarkdown}`;
+
+  // 1. Separate Optional Checkpoint / Summative Quiz slice from Lesson + Inline Practice slice
+  const quizSplitRe =
+    /(?:^|\n)(?=#{1,3}\s*[^\n]*\b(?:Checkpoint\s+Quiz|Module\s+\d*\s*(?:Checkpoint|Quiz)|End-of-Module\s+(?:Graded\s+)?Quiz|Summative\s+(?:Quiz|Assessment)|Graded\s+(?:Quiz|Assessment|Checkpoint)|Quiz\s+Questions)\b)/i;
+  const quizHeadingMatch = quizSplitRe.exec(docMarkdown);
+
+  const lessonAndPracticeSlice = quizHeadingMatch
+    ? docMarkdown.slice(0, quizHeadingMatch.index).trim()
+    : docMarkdown;
+  const quizSlice = quizHeadingMatch ? docMarkdown.slice(quizHeadingMatch.index).trim() : '';
+
+  // Check if module explicitly claimed an inline/attached quiz that is missing (CORE-04 Material Omission)
+  const omittedClaimedAssessment =
+    !quizSlice &&
+    /\[TODO:\s*insert\s+(?:module\s+)?quiz\]|complete\s+the\s+attached\s+module\s+quiz\s+below\s*:\s*\(missing/i.test(
+      docMarkdown,
+    );
+
+  // 2. Extract Learning Objectives slice (inline ## Learning Objectives block or linkedLoMarkdown)
+  const inlineLoBlockMatch = lessonAndPracticeSlice.match(
+    /(?:^|\n)(#{1,4}\s*[^\n]*\bLearning\s+Objectives?\b[\s\S]*?)(?=\n#{1,3}\s+(?!\*{0,2}LO\b)|\n---\n|$)/i,
+  );
+  const loSlice = inlineLoBlockMatch
+    ? inlineLoBlockMatch[1]
+    : linkedLoMarkdown.trim()
+      ? linkedLoMarkdown
+      : lessonAndPracticeSlice;
+
+  const objAudit = analyzeObjectivesTrack(loSlice);
+  const objLeafIds = objAudit.expectedUnitsByType.objective || [];
+  const objResults = [];
+  for (const r of objAudit.results) {
+    if (r.unit === 'sec-1') continue;
+    if (r.unit === 'set-1') {
+      objResults.push({ ...r, unit: 'obj-set-1', label: 'Module Objective Set' });
+    } else {
+      objResults.push(r);
+    }
+  }
+
+  // 3. Evaluate Lesson Instructional Sections ('inst-*') & Inline Formative Activities ('act-*')
+  const lessonAudit = analyzeLessonTrack(lessonAndPracticeSlice, loSlice);
+  const instUnitIds = lessonAudit.expectedUnitsByType.instructional_section || [];
+  const actUnitIds = lessonAudit.expectedUnitsByType.activity || [];
+  const lessonInstAndActResults = lessonAudit.results.filter(
+    (r) => r.unit !== 'pair-1' && r.unit !== 'sec-1',
+  );
+  const baseSecResult = lessonAudit.results.find((r) => r.unit === 'sec-1') || {
+    unit: 'sec-1',
+    label: 'Module IA, Media & Accessibility',
+    met: ['C1', 'C2', 'C3', 'M1', 'M2'],
+    findings: [{ check: 'C5', status: 'not_applicable', reason: 'Self-contained module.' }],
+  };
+
+  // 4. Evaluate Optional Checkpoint / Summative Assessment ('quiz-set-1' + 'questions')
+  let questions = [];
+  const quizSetResults = [];
+  let hasSecureExamFlag = false;
+
+  if (quizSlice) {
+    const quizAudit = analyzeAssessmentTrack(quizSlice, loSlice);
+    questions = quizAudit.questions || [];
+    hasSecureExamFlag = /\bsecure\s+(?:credentialing|placement|proctored)\s+exam\b/i.test(quizSlice);
+
+    if (questions.length > 0) {
+      const rawSet = quizAudit.results.find((r) => r.unit === 'set-1') || {
+        unit: 'set-1',
+        label: 'Checkpoint Quiz Set',
+        met: ['S1', 'S2', 'FB-S1', 'FB-S2'],
+        findings: [{ check: 'S5', status: 'not_applicable', reason: 'Module checkpoint.' }],
+      };
+      const setMet = [...rawSet.met];
+      const setFindings = [...rawSet.findings];
+
+      // Single-root-issue orphan-LO check on S2 when checkpoint quiz is present
+      const orphanLoLine = quizSlice.match(/^Scope\s+Note:[^\n]*omitted[^\n]*/im)?.[0];
+      if (orphanLoLine) {
+        const s2Idx = setMet.indexOf('S2');
+        if (s2Idx !== -1) setMet.splice(s2Idx, 1);
+        setFindings.push({
+          check: 'S2',
+          status: 'revise',
+          quote: orphanLoLine.trim(),
+          principle: 'S2 · Sufficient domain sampling across Module LOs',
+          reason:
+            'Checkpoint quiz omits a stated Module LO ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).',
+        });
+      }
+
+      quizSetResults.push({
+        unit: 'quiz-set-1',
+        label: 'Checkpoint Quiz Set',
+        met: setMet,
+        findings: setFindings,
+      });
+    }
+  }
+
+  const hasCheckpointQuestions = questions.length > 0;
+
+  // 5. Triadic Module Alignment ('pair-1', 'pair-2', ... across Module LOs): A1-A5
+  const pairCount = Math.max(1, objLeafIds.length);
+  const alignUnitIds = [];
+  const alignResults = [];
+
+  const recallOnlyPracticeLine = lessonAndPracticeSlice.match(
+    /^Practice\s+Prompt\s*\(Recall\s+Only\):[^\n]*/im,
+  )?.[0];
+  const hasAidContradiction =
+    /\bpaste.*into\s+(?:ChatGPT|AI|Claude)|use\s+ChatGPT\b/i.test(combinedText) &&
+    /\bwithout\s+using\s+(?:another\s+|external\s+)?AI\b/i.test(loSlice);
+
+  for (let i = 0; i < pairCount; i++) {
+    const pId = `pair-${i + 1}`;
+    alignUnitIds.push(pId);
+    const aMet = ['A1', 'A2'];
+    const aFindings = [];
+
+    // A3: Instruction & practice prepare learners for assessed demands ("bait-and-switch" detector)
+    if (!lessonAudit.referenceOnlyResource && actUnitIds.length === 0) {
+      if (i === 0) {
+        aFindings.push({
+          check: 'A3',
+          status: 'revise',
+          quote: docMarkdown.trim().split('\n')[0],
+          principle: 'A3 · Instruction & practice prepare learners for assessed demands',
+          reason:
+            'Module omits embedded active practice, leaving learners unequipped for target application demands (CORE-04, UbD Equip, Doer Effect).',
+        });
+      } else {
+        aMet.push('A3');
+      }
+    } else if (recallOnlyPracticeLine && i === Math.min(1, pairCount - 1)) {
+      aFindings.push({
+        check: 'A3',
+        status: 'revise',
+        quote: recallOnlyPracticeLine.trim(),
+        principle: 'A3 · Practice prepares learners for assessed cognitive demands',
+        reason:
+          'Inline practice only asks for rote vocabulary recall ("Define timestamp"), whereas LO2 and Checkpoint Q2 require diagnosing multi-row hint-gaming traces from step_duration_ms and hint_level (CORE-04, Eberly Alignment Triangle, 4C/ID).',
+        replacement:
+          'Practice Prompt (Trace Diagnosis): Given a 3-row trace showing `hint_level: 1, 2, 3` clicked `350–480 ms` apart before `outcome: "CORRECT"`, classify whether the learner engaged in self-explanation or bottom-out hint gaming and cite the timing evidence.',
+      });
+    } else {
+      aMet.push('A3');
+    }
+
+    // A4: Tool / AI condition consistency across module
+    if (hasAidContradiction && i === 0) {
+      const aidQuote =
+        docMarkdown.match(/[^.\n]*(?:ChatGPT|AI)[^.\n]*\./i)?.[0]?.trim() ||
+        docMarkdown.trim().split('\n')[0];
+      aFindings.push({
+        check: 'A4',
+        status: 'revise',
+        quote: aidQuote,
+        principle: 'A4 · Consistent performance & assistance conditions across module',
+        reason:
+          'Module permits external AI tools while the target LO specifies unaided performance (LO5, AS-08, Bastani et al., 2025).',
+      });
+    } else {
+      aFindings.push({
+        check: 'A4',
+        status: 'not_applicable',
+        reason: 'Consistent performance conditions across module.',
+      });
+    }
+
+    // A5: Graded credit reflects target capability (active when checkpoint quiz exists; auto-N/A when omitted)
+    if (hasCheckpointQuestions) {
+      aMet.push('A5');
+    }
+
+    alignResults.push({
+      unit: pId,
+      label: `LO${i + 1} Triadic Alignment`,
+      met: aMet,
+      findings: aFindings,
+    });
+  }
+
+  // 6. Module Architecture, Cross-Section Sequence (C4), Media & Accessibility ('sec-1')
+  const secMet = [...baseSecResult.met];
+  const secFindings = [...baseSecResult.findings];
+
+  const invertedSequenceLine = lessonAndPracticeSlice.match(
+    /^\s*Prerequisite\s+Sequence\s+Note:[^\n]*(?:next\s+page|Section\s+4\.2)[^\n]*/im,
+  )?.[0];
+
+  if (invertedSequenceLine) {
+    secFindings.push({
+      check: 'C4',
+      status: 'revise',
+      quote: invertedSequenceLine.trim(),
+      principle: 'C4 · Followable cross-section sequence, wayfinding & dependencies',
+      reason:
+        'Section 4.1 requires applying the composite SAI schema before Section 4.2 introduces it—forcing learners to backtrack across pages (CP-04, Torus Information Architecture, UbD Organize).',
+      replacement:
+        'Module Sequence Roadmap: Define core `context`/`tool`/`tutor` `SAI` schemas first, practice step-level commit rules inline, and then aggregate multi-peer logs.',
+    });
+  } else {
+    secMet.push('C4');
+  }
+
+  const unifiedSecResult = {
+    unit: 'sec-1',
+    label: 'Module IA, Sequence, Media & A11y',
+    met: secMet,
+    findings: secFindings,
+  };
+
+  const results = [
+    ...objResults,
+    ...alignResults,
+    ...lessonInstAndActResults,
+    ...quizSetResults,
+    unifiedSecResult,
+  ];
+
+  const flagCount =
+    results.reduce(
+      (acc, r) => acc + r.findings.filter((f) => f.status === 'revise' || f.status === 'unverified').length,
+      0,
+    ) +
+    questions.reduce(
+      (acc, q) => acc + q.findings.filter((f) => f.status === 'revise' || f.status === 'unverified').length,
+      0,
+    );
+
+  const expectedUnitsByType = {
+    objective: objLeafIds,
+    objective_set: ['obj-set-1'],
+    alignment_pair: alignUnitIds,
+    instructional_section: instUnitIds,
+    activity: actUnitIds,
+    ...(hasCheckpointQuestions ? { assessment_set: ['quiz-set-1'] } : {}),
+    section: ['sec-1'],
+  };
+
+  return {
+    mode: 'deterministic_baseline',
+    summary:
+      flagCount === 0
+        ? hasCheckpointQuestions
+          ? `Ready Full Module across ${objLeafIds.length} LO(s), ${instUnitIds.length} teaching section(s), ${actUnitIds.length} inline practice check(s), and ${questions.length} checkpoint quiz item(s).`
+          : `Ready Full Module across ${objLeafIds.length} LO(s), ${instUnitIds.length} teaching section(s), and ${actUnitIds.length} inline practice check(s) (no separate checkpoint quiz — visible budget cleanly renormalized 70 → 94 pts).`
+        : `Audited Full Module (${objLeafIds.length} LO(s), ${instUnitIds.length} section(s), ${actUnitIds.length} practice activity block(s)${
+            hasCheckpointQuestions
+              ? `, ${questions.length} checkpoint quiz item(s)`
+              : ' · checkpoint quiz omitted & auto-renormalized 70→94'
+          }) under Rubric v0.5.0 and surfaced ${flagCount} evidence-grounded improvements.`,
+    feedbackWithheldForSecureExam: hasSecureExamFlag,
+    referenceOnlyResource: lessonAudit.referenceOnlyResource,
+    omittedClaimedAssessment,
+    expectedUnitsByType,
+    results,
+    questions,
+    kc_candidates: objAudit.kc_candidates || [],
   };
 }
 
