@@ -62,8 +62,9 @@ function jsonResponse(body, status, origin) {
   });
 }
 
-function checkRateLimits(ip, env) {
-  const maxPerHour = Number(env.MAX_AUDITS_PER_IP_PER_HOUR || 20);
+function checkRateLimits(ip, env, action = 'review') {
+  const basePerHour = Number(env.MAX_AUDITS_PER_IP_PER_HOUR || 20);
+  const maxPerHour = action === 'generate_fix' ? basePerHour * 3 : basePerHour;
   const maxDailyGlobal = Number(env.MAX_DAILY_GLOBAL_AUDITS || 400);
 
   const today = getUtcDayKey();
@@ -80,21 +81,36 @@ function checkRateLimits(ip, env) {
 
   const now = Date.now();
   const windowMs = 60 * 60 * 1000;
-  const timestamps = (ipWindowMap.get(ip) || []).filter((t) => now - t < windowMs);
+  const bucketKey = action === 'generate_fix' ? `${ip}:fix` : ip;
+  const timestamps = (ipWindowMap.get(bucketKey) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= maxPerHour) {
     return {
       allowed: false,
-      reason: `Hourly limit (${maxPerHour} AI audits/hr) reached for this connection. Please wait before running another audit.`,
+      reason: `Hourly limit (${maxPerHour}/hr) reached for this connection. Link your own free Gemini API key ($0) for unlimited usage.`,
     };
   }
 
   timestamps.push(now);
-  ipWindowMap.set(ip, timestamps);
+  ipWindowMap.set(bucketKey, timestamps);
   globalDayCount += 1;
   return { allowed: true };
 }
 
 function buildSystemInstruction(action, track) {
+  if (action === 'generate_fix') {
+    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.6.1).
+Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT, and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
+RULES:
+1. 'quote' MUST be an EXACT verbatim line or contiguous substring copied character-for-character from UPLOADED DOCUMENT MARKDOWN that your fix replaces (or appends after, by quoting that exact anchor line and returning the anchor line + '\\n\\n' + new Markdown block in 'replacement').
+2. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course:
+   - For feedback checks (FB-M1, FB-M3, FB-C1, FB-N1, FB-O1, P4): write complete option-specific or step-by-step formative feedback explaining why the correct answer works AND diagnosing why each distractor fails.
+   - For missing/weak rubric checks (OE-01..08, S3 on open-ended): write a concrete 3-level analytic rubric (Full Credit / Partial Credit / Needs Revision) with observable performance indicators.
+   - For answer-key or worked-step accuracy checks (S3, I1, IWF-18): fix the marked key or math step accurately.
+   - For Learning Objective checks (O1..O6): write clean student-centered bulleted LOs starting with observable Bloom action verbs.
+   - Never output placeholders like '...', '[insert here]', or 'TBD'.
+Return strict JSON: { "quote": "Exact verbatim substring from UPLOADED DOCUMENT MARKDOWN", "replacement": "Complete drop-in Markdown replacement" }`;
+  }
+
   if (action === 'prior_knowledge_audit') {
     return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.6.0).
 Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, domain terms, datasets, and tools) to identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework).
@@ -340,7 +356,7 @@ Return strict JSON:
 }`;
 }
 
-async function invokeUpstreamLlm({ provider, apiKey, model, baseUrl, systemText, userPrompt }) {
+async function invokeUpstreamLlm({ provider, apiKey, model, baseUrl, systemText, userPrompt, action }) {
   if (provider === 'openai_compatible') {
     const endpoint = `${(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')}/chat/completions`;
     const res = await fetch(endpoint, {
@@ -377,7 +393,9 @@ async function invokeUpstreamLlm({ provider, apiKey, model, baseUrl, systemText,
     responseMimeType: 'application/json',
   };
   if (/^gemini-2\.5/i.test(resolvedModel)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+    generationConfig.thinkingConfig = {
+      thinkingBudget: action === 'generate_fix' ? 256 : 1024,
+    };
   }
 
   const res = await fetch(geminiUrl, {
@@ -425,7 +443,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.6.0',
+          rubricVersion: '0.6.1',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -469,12 +487,6 @@ export default {
       }
     }
 
-    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const rate = checkRateLimits(clientIp, env);
-    if (!rate.allowed) {
-      return jsonResponse({ error: rate.reason }, 429, origin);
-    }
-
     let payload;
     try {
       payload = await request.json();
@@ -482,13 +494,26 @@ export default {
       return jsonResponse({ error: 'Invalid JSON request body.' }, 400, origin);
     }
 
-    const validActions = new Set(['review', 'recheck', 'prior_knowledge_audit', 'remediation_draft', 'draft_los']);
+    const validActions = new Set([
+      'review',
+      'recheck',
+      'generate_fix',
+      'prior_knowledge_audit',
+      'remediation_draft',
+      'draft_los',
+    ]);
     const validTracks = new Set(['objectives_only', 'assessment_quiz', 'lesson_activity', 'full_module']);
     const action = String(payload.action || '');
     const track = String(payload.track || 'objectives_only');
 
     if (!validActions.has(action) || !validTracks.has(track)) {
       return jsonResponse({ error: 'Unsupported action or track.' }, 400, origin);
+    }
+
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const rate = checkRateLimits(clientIp, env, action);
+    if (!rate.allowed) {
+      return jsonResponse({ error: rate.reason }, 429, origin);
     }
 
     const docMarkdown = String(payload.docMarkdown || '');
@@ -523,6 +548,7 @@ export default {
         baseUrl: env.LLM_BASE_URL,
         systemText,
         userPrompt,
+        action,
       });
     } catch (err) {
       return jsonResponse({ error: err.message || 'Upstream LLM call failed.' }, 502, origin);
@@ -540,7 +566,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.6.0',
+        rubricVersion: '0.6.1',
         data: parsed,
       },
       200,

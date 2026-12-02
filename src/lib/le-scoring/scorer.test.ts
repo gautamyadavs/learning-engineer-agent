@@ -21,6 +21,9 @@ import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
+  normalizeSingleFixPayload,
+  extractSingleFixFromReviewPayload,
+  synthesizeContextAwareFallbackFix,
   getConnectionStatus,
   configureConnection,
   clearEphemeralCredentials,
@@ -1735,7 +1738,72 @@ describe('v0.6.0 UX, zero-credit Evidence/Done-when guidance, 20-fix quota & dua
     assert.equal(evalAllDeleted.totalItems, 0);
     assert.equal(evalAllDeleted.openGapIds.length, 0);
   });
+
+  it('resolves ✨ Write Fix API payloads across direct generate_fix, v0.5.0 live-Worker recheck fallback, and MCQ/OE context synthesis', () => {
+    const excerpt = [
+      '### Question 1',
+      'Which interval property holds across repeated random samples?',
+      '- A. Fixed mu has a 95% probability of moving.',
+      '- B. Approximately 95% of constructed intervals cover fixed mu. *',
+      'Feedback: Correct / Incorrect.',
+    ].join('\n');
+
+    // 1. Direct generate_fix JSON
+    const direct = normalizeSingleFixPayload(
+      {
+        quote: 'Feedback: Correct / Incorrect.',
+        replacement:
+          'Feedback: **B (Correct):** Repeated 95% intervals cover fixed mu ~95% of the time. **A (Incorrect):** Mu is fixed, not random.',
+      },
+      excerpt,
+      '',
+      { checkId: 'FB-M1', targetQuote: 'Feedback: Correct / Incorrect.' },
+    );
+    assert.equal(direct.quote, 'Feedback: Correct / Incorrect.');
+    assert.ok(direct.replacement.includes('**B (Correct):**'));
+
+    // 2. Transparent v0.5.0 live-Worker recheck fallback extraction
+    const fromRecheck = extractSingleFixFromReviewPayload(
+      {
+        questions: [
+          {
+            id: 'q1',
+            findings: [
+              {
+                check: 'FB-M1',
+                status: 'revise',
+                quote: 'Feedback: Correct / Incorrect.',
+                replacement:
+                  'Feedback: **B (Correct):** Explains long-run coverage. **A (Incorrect):** Repairs inverse-probability error.',
+              },
+            ],
+          },
+        ],
+      },
+      excerpt,
+      '',
+      { checkId: 'FB-M1', targetQuote: 'Feedback: Correct / Incorrect.' },
+    );
+    assert.equal(fromRecheck.quote, 'Feedback: Correct / Incorrect.');
+    assert.ok(fromRecheck.replacement.includes('long-run coverage'));
+
+    // 3. Context-aware MCQ & Open-Ended fallback synthesis if upstream omits replacement
+    const synthMcq = synthesizeContextAwareFallbackFix(excerpt, '', {
+      checkId: 'FB-M1',
+      targetQuote: 'Feedback: Correct / Incorrect.',
+    });
+    assert.ok(synthMcq.replacement.includes('**B (Correct):**'));
+    assert.ok(synthMcq.replacement.includes('**A (Incorrect):**'));
+
+    const synthOe = synthesizeContextAwareFallbackFix(
+      '### Question 2 (Open-Ended)\nJustify your experimental design.\nScoring: Graded by TA.',
+      '',
+      { checkId: 'OE-01', targetQuote: 'Scoring: Graded by TA.' },
+    );
+    assert.ok(synthOe.replacement.includes('**Analytic Scoring Rubric:**'));
+  });
 });
+
 
 
 

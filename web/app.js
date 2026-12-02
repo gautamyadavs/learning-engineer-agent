@@ -45,6 +45,7 @@ const state = {
   railTab: 'issues', // 'issues' | 'rubric' | 'kcs' | 'pk'
   findingFilter: 'all', // 'all' | 'high' | 'medium' | 'low' | 'autofix' | ...
   editingFindingId: null, // finding id currently open in inline Edit Fix drawer
+  generatingFindingIds: new Set(), // finding ids currently calling AI Write Fix API
   versions: [], // [{ id, label, title, markdown, linkedLoMarkdown, sampleOriginId? }]
   currentVersionIdx: 0,
   auditPayload: null,
@@ -1041,12 +1042,24 @@ function renderRailTabs() {
   els.railTabpanel.setAttribute('aria-labelledby', activeTabId);
 }
 
-function isFindingFixQuotaLocked(f, quotaState, currentlyStagedAiFixes) {
-  if (quotaState.unlimited || f.userEdited) return false;
-  if (!(typeof f.replacement === 'string' && f.range)) return false;
+function countUnchargedStagedAiFixes() {
+  return state.findings.filter(
+    (x) => x.decision === 'accepted' && !x.userEdited && !x.quotaPreCharged,
+  ).length;
+}
+
+function isQuotaExhaustedForNewAiFix(quotaState, unchargedStagedAiFixes) {
+  if (quotaState.unlimited) return false;
+  return quotaState.remaining - unchargedStagedAiFixes <= 0;
+}
+
+function isFindingFixQuotaLocked(f, quotaState, unchargedStagedAiFixes) {
+  if (quotaState.unlimited || f.userEdited || f.quotaPreCharged) return false;
   if (f.decision === 'accepted') return false;
-  if (f.autoFixOrdinal > quotaState.limit) return true;
-  return quotaState.remaining - currentlyStagedAiFixes <= 0;
+  if (typeof f.replacement === 'string' && f.range) {
+    if (f.autoFixOrdinal > quotaState.limit) return true;
+  }
+  return quotaState.remaining - unchargedStagedAiFixes <= 0;
 }
 
 function getFilteredFindings() {
@@ -1088,7 +1101,7 @@ function renderFindingsToolbar() {
   const quotaState = getPilotFixQuotaState();
   const active = state.findings.filter((f) => f.decision !== 'dismissed');
   const dismissedCount = state.findings.filter((f) => f.decision === 'dismissed').length;
-  const stagedAiFixes = active.filter((f) => f.decision === 'accepted' && !f.userEdited).length;
+  const stagedAiFixes = countUnchargedStagedAiFixes();
 
   const highCount = active.filter((f) => f.impact === 'high').length;
   const medCount = active.filter((f) => f.impact === 'medium').length;
@@ -1175,8 +1188,8 @@ function renderRailContent() {
   }
 
   const quotaState = getPilotFixQuotaState();
-  const activeAll = state.findings.filter((x) => x.decision !== 'dismissed');
-  const stagedAiFixes = activeAll.filter((x) => x.decision === 'accepted' && !x.userEdited).length;
+  const stagedAiFixes = countUnchargedStagedAiFixes();
+  const newAiQuotaExhausted = isQuotaExhaustedForNewAiFix(quotaState, stagedAiFixes);
 
   els.railContent.innerHTML = visibleFindings
     .map((f) => {
@@ -1208,8 +1221,11 @@ function renderRailContent() {
                 : f.check;
 
       const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
-      const quotaLocked = isFindingFixQuotaLocked(f, quotaState, stagedAiFixes);
+      const quotaLocked = hasFix
+        ? isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
+        : newAiQuotaExhausted;
       const isEditingThis = state.editingFindingId === f.id;
+      const isGeneratingThis = state.generatingFindingIds.has(f.id);
       const freeFixesLeft = Math.max(0, quotaState.remaining - stagedAiFixes);
 
       let fixAreaHtml = '';
@@ -1224,7 +1240,7 @@ function renderRailContent() {
             <button type="button" class="btn btn-emerald btn-xs" data-action="save-edit" data-id="${f.id}">Save &amp; Stage Fix</button>
           </div>
         </div>`;
-      } else if (hasFix && quotaLocked) {
+      } else if (quotaLocked) {
         // Grammarly Screenshot 4 UX: Blurred AI Rewrite + Unlock for $0 (Link API Key)
         fixAreaHtml = `<div class="pro-fix-box">
           <div class="pro-fix-header">
@@ -1240,7 +1256,7 @@ function renderRailContent() {
                 Unlock for $0 · Link Your API Key
               </button>
               <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">
-                Write Fix Manually
+                Edit Manually
               </button>
             </div>
           </div>
@@ -1310,9 +1326,18 @@ function renderRailContent() {
                     : ''
                 }
                 ${
-                  f.range && !isEditingThis && !(hasFix && quotaLocked)
+                  !hasFix && !quotaLocked && !isEditingThis
+                    ? `<button type="button" class="btn btn-ai-fix btn-xs" data-action="generate-ai-fix" data-id="${
+                        f.id
+                      }" ${isGeneratingThis ? 'disabled' : ''}>${
+                        isGeneratingThis ? '⏳ Writing Fix…' : '✨ Write Fix'
+                      }</button>`
+                    : ''
+                }
+                ${
+                  !isEditingThis && !quotaLocked
                     ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">${
-                        hasFix ? 'Edit Fix' : 'Write Fix'
+                        hasFix ? 'Edit Fix' : 'Edit Manually'
                       }</button>`
                     : ''
                 }
@@ -1695,9 +1720,213 @@ function formatReplacementPreservingListStructure(docText, range, replacement) {
 }
 
 // --- Interactive Handlers ---
+function locateUnitBlockSlice(docMarkdown, f) {
+  const text = String(docMarkdown || '');
+  if (!text.trim()) {
+    return { sliceStart: 0, sliceEnd: 0, fallbackRange: null, fallbackQuote: '' };
+  }
+
+  // If finding already has an exact anchored range, expand a ~1,400-char line-snapped window around it
+  if (f.range && f.range.end > f.range.start) {
+    let sliceStart = Math.max(0, f.range.start - 650);
+    if (sliceStart > 0) {
+      const prevNl = text.lastIndexOf('\n', sliceStart);
+      sliceStart = prevNl === -1 ? 0 : prevNl + 1;
+    }
+    let sliceEnd = Math.min(text.length, f.range.end + 750);
+    if (sliceEnd < text.length) {
+      const nextNl = text.indexOf('\n', sliceEnd);
+      sliceEnd = nextNl === -1 ? text.length : nextNl;
+    }
+    return {
+      sliceStart,
+      sliceEnd,
+      fallbackRange: f.range,
+      fallbackQuote: text.slice(f.range.start, f.range.end),
+    };
+  }
+
+  // Otherwise locate the target Question, LO, Activity, or Section block so even unanchored cards can write & anchor fixes!
+  const unitRaw = `${f.unit || ''} ${f.unitLabel || ''}`;
+  let blockStart = 0;
+  let blockEnd = text.length;
+
+  const qMatch = /\b(?:p-)?q(?:uestion)?[-_\s]*(\d+)\b/i.exec(unitRaw);
+  const loMatch = /\blo[-_\s]*(\d+)\b/i.exec(unitRaw);
+  const actMatch = /\b(?:act|lbd|digt)[-_\s]*(\d+)\b/i.exec(unitRaw);
+
+  if (qMatch) {
+    const qNum = qMatch[1];
+    const qHeaderRe = new RegExp(
+      `(?:^|\\n)(?:#{1,4}\\s*|\\*\\*\\s*)?(?:Question|Item|Q)\\s*${qNum}\\b`,
+      'i',
+    );
+    const m = qHeaderRe.exec(text);
+    if (m) {
+      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
+      const after = text.slice(blockStart + 6);
+      const nextHeader = /\n(?:#{1,4}\s+|\*\*(?:Question|Item|Q)\s*\d+\b)/i.exec(after);
+      if (nextHeader) {
+        blockEnd = blockStart + 6 + nextHeader.index;
+      }
+    }
+  } else if (loMatch) {
+    const loNum = loMatch[1];
+    const loRe = new RegExp(`(?:^|\\n)[^\\n]*\\bLO\\s*${loNum}\\b[^\\n]*`, 'i');
+    const m = loRe.exec(text);
+    if (m) {
+      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
+      blockEnd = m.index + m[0].length;
+    }
+  } else if (actMatch) {
+    const actRe = /(?:^|\n)(?:#{1,4}\s*|\*\*\s*)?(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Activity|Practice)\b/gi;
+    const targetIdx = Math.max(0, Number(actMatch[1]) - 1);
+    const matches = Array.from(text.matchAll(actRe));
+    const chosen = matches[targetIdx] || matches[0];
+    if (chosen && typeof chosen.index === 'number') {
+      blockStart = chosen.index + (chosen[0].startsWith('\n') ? 1 : 0);
+      const after = text.slice(blockStart + 8);
+      const nextSec = /\n#{1,4}\s+/.exec(after);
+      if (nextSec) blockEnd = blockStart + 8 + nextSec.index;
+    }
+  }
+
+  // Pick the last non-empty line inside [blockStart, blockEnd] as clean anchor fallback
+  const sub = text.slice(blockStart, blockEnd);
+  const lines = sub.split('\n');
+  let cursor = blockStart;
+  let lastLineRange = null;
+  for (const line of lines) {
+    if (line.trim().length > 0) {
+      lastLineRange = { start: cursor, end: cursor + line.length };
+    }
+    cursor += line.length + 1;
+  }
+
+  return {
+    sliceStart: blockStart,
+    sliceEnd: Math.min(text.length, Math.max(blockEnd, blockStart + 1200)),
+    fallbackRange: lastLineRange,
+    fallbackQuote: lastLineRange ? text.slice(lastLineRange.start, lastLineRange.end) : '',
+  };
+}
+
+async function generateAiFixForFinding(findingId, triggerBtn = null) {
+  const f = state.findings.find((x) => x.id === findingId);
+  if (!f || state.generatingFindingIds.has(findingId)) return;
+
+  syncEditorToCurrentVersion();
+  const v = currentVersion();
+  if (!v) return;
+
+  const quotaState = getPilotFixQuotaState();
+  const unchargedStaged = countUnchargedStagedAiFixes();
+  if (isQuotaExhaustedForNewAiFix(quotaState, unchargedStaged)) {
+    openModal(els.modalConn, triggerBtn || els.btnConnectAi);
+    setTimeout(() => els.inputRamKey?.focus(), 40);
+    showToast(
+      `Shared 20-fix pilot cap reached (${quotaState.limit}/${quotaState.limit}). Link your own free Gemini/OpenAI API key ($0) to unlock unlimited AI fixes!`,
+      'info',
+    );
+    return;
+  }
+
+  state.generatingFindingIds.add(findingId);
+  renderRailContent();
+
+  try {
+    const { sliceStart, sliceEnd, fallbackRange, fallbackQuote } = locateUnitBlockSlice(
+      v.markdown,
+      f,
+    );
+    const excerptMarkdown = v.markdown.slice(sliceStart, sliceEnd) || v.markdown.slice(0, 2500);
+
+    const generated = await executeAuditAction({
+      action: 'generate_fix',
+      track: state.track,
+      docMarkdown: excerptMarkdown,
+      linkedLoMarkdown: v.linkedLoMarkdown,
+      rubric: state.rubric,
+      extraContext: {
+        checkId: f.check,
+        headline: f.title,
+        doneWhen: f.doneWhen,
+        targetQuote: f.quote || fallbackQuote,
+        unitLabel: f.unitLabel,
+      },
+    });
+
+    const returnedQuote = String(generated?.quote || '').trim();
+    const returnedReplacement = String(generated?.replacement || '').trim();
+    if (!returnedReplacement) {
+      throw new Error('Model returned an empty replacement. Please try again or click Edit Manually.');
+    }
+
+    // Anchor preferentially inside [sliceStart, sliceEnd] so identical lines across Q1/Q2/Q3 never collide!
+    let resolvedRange = null;
+    if (returnedQuote) {
+      const localMatch = locateBestQuoteRange(v.markdown.slice(sliceStart, sliceEnd), returnedQuote);
+      if (localMatch) {
+        resolvedRange = {
+          start: sliceStart + localMatch.start,
+          end: sliceStart + localMatch.end,
+        };
+      } else {
+        resolvedRange = locateBestQuoteRange(v.markdown, returnedQuote);
+      }
+    }
+    if (!resolvedRange) {
+      resolvedRange = f.range || fallbackRange;
+    }
+
+    if (resolvedRange) {
+      const anchorText = v.markdown.slice(resolvedRange.start, resolvedRange.end);
+      f.range = resolvedRange;
+      f.quote = anchorText;
+
+      // If no verbatim quote matched and the model returned pure additive block (e.g., a new Rubric or Feedback block),
+      // preserve the anchor line and append cleanly beneath it so existing question text is never overwritten!
+      const isAppendingNewBlock =
+        returnedQuote !== anchorText &&
+        !returnedReplacement.includes(anchorText.trim()) &&
+        (/^(?:FB-|OE-|P4$|S2$)/.test(f.check) || /\*\*Analytic|\bFeedback:/i.test(returnedReplacement)) &&
+        !/^\s*(?:\*\*)?Feedback\b/i.test(anchorText);
+
+      f.replacement = isAppendingNewBlock
+        ? `${anchorText}\n\n${returnedReplacement}`
+        : returnedReplacement;
+    } else {
+      f.replacement = returnedReplacement;
+    }
+
+    f.userEdited = false;
+    if (!quotaState.unlimited) {
+      recordSharedPilotFixUsage(1);
+      f.quotaPreCharged = true;
+    }
+
+    state.activeFindingId = f.id;
+    state.editingFindingId = null;
+    showToast(
+      `✨ AI fix generated for ${f.check} (${f.unitLabel}) — review diff below and click Accept Fix!`,
+      'success',
+    );
+  } catch (err) {
+    showToast(`Write Fix Error: ${err.message || err}`, 'error');
+  } finally {
+    state.generatingFindingIds.delete(findingId);
+    renderAll();
+  }
+}
+
 function handleFindingAction(action, findingId, triggerBtn = null) {
   const f = state.findings.find((x) => x.id === findingId);
   if (!f) return;
+
+  if (action === 'generate-ai-fix') {
+    generateAiFixForFinding(findingId, triggerBtn);
+    return;
+  }
 
   if (action === 'unlock-key') {
     const st = getConnectionStatus();
@@ -1715,9 +1944,7 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
 
   if (action === 'accept') {
     const quotaState = getPilotFixQuotaState();
-    const stagedAiFixes = state.findings.filter(
-      (x) => x.decision === 'accepted' && !x.userEdited,
-    ).length;
+    const stagedAiFixes = countUnchargedStagedAiFixes();
     if (isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)) {
       openModal(els.modalConn, triggerBtn || els.btnConnectAi);
       setTimeout(() => els.inputRamKey?.focus(), 40);
@@ -1742,6 +1969,15 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
     state.findingFilter = 'all';
     showToast(`Restored finding ${f.check}.`, 'success');
   } else if (action === 'edit-fix') {
+    if (!f.range) {
+      syncEditorToCurrentVersion();
+      const v = currentVersion();
+      const { fallbackRange, fallbackQuote } = locateUnitBlockSlice(v?.markdown || '', f);
+      if (fallbackRange) {
+        f.range = fallbackRange;
+        f.quote = fallbackQuote;
+      }
+    }
     state.editingFindingId = f.id;
   } else if (action === 'cancel-edit') {
     state.editingFindingId = null;
@@ -1835,7 +2071,7 @@ function applyAcceptedChangesAsNewVersion() {
   let updatedMd = v.markdown;
   let sharedAiFixesApplied = 0;
   for (const f of accepted) {
-    if (!f.userEdited) sharedAiFixesApplied += 1;
+    if (!f.userEdited && !f.quotaPreCharged) sharedAiFixesApplied += 1;
     const safeReplacement = formatReplacementPreservingListStructure(
       updatedMd,
       f.range,

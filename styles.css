@@ -1904,6 +1904,25 @@ textarea {
   gap: 10px;
 }
 
+.btn-ai-fix {
+  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  border-color: #4338ca;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(67, 56, 202, 0.25);
+}
+
+.btn-ai-fix:hover:not(:disabled) {
+  background: linear-gradient(135deg, #3730a3 0%, #5b21b6 100%);
+  border-color: #312e81;
+  color: #ffffff;
+}
+
+.btn-ai-fix:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .studio-workspace {

@@ -171,6 +171,9 @@ export async function executeAuditAction({
         `${ephemeralProvider}_ram (${ephemeralModel})`,
       );
     }
+    if (action === 'generate_fix') {
+      return normalizeSingleFixPayload(rawData, docMarkdown, linkedLoMarkdown, extraContext);
+    }
     if (action === 'draft_los') {
       return normalizeDraftedLosPayload(rawData);
     }
@@ -198,6 +201,50 @@ export async function executeAuditAction({
 
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // Zero-Redeploy Live Fallback: If proxy is still on v0.5.0 before `npx wrangler deploy`
+      // and rejects `action: 'generate_fix'`, seamlessly run a fast excerpt-scoped `recheck`
+      // instructing Gemini to emit the exact `replacement` for this check!
+      if (
+        action === 'generate_fix' &&
+        res.status === 400 &&
+        /Unsupported action/i.test(body.error || '')
+      ) {
+        const fbRes = await fetch(status.proxyUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'recheck',
+            track,
+            docMarkdown,
+            linkedLoMarkdown,
+            extraContext: {
+              ...(extraContext || {}),
+              WRITE_FIX_OVERRIDE: `EDUCATOR CLICKED "WRITE FIX" FOR CHECK "${
+                extraContext?.checkId || ''
+              }" (${extraContext?.headline || ''}). You MUST include a finding with "check": "${
+                extraContext?.checkId || ''
+              }", "status": "revise", "quote": an exact verbatim substring from UPLOADED DOCUMENT MARKDOWN${
+                extraContext?.targetQuote
+                  ? ` (prefer ${JSON.stringify(extraContext.targetQuote)})`
+                  : ''
+              }, and a NON-EMPTY, publication-ready Markdown "replacement" string satisfying: ${
+                extraContext?.doneWhen || 'rubric criterion'
+              }. NEVER omit "replacement"!`,
+            },
+          }),
+        });
+        const fbBody = await fbRes.json().catch(() => ({}));
+        if (!fbRes.ok) {
+          throw new Error(fbBody.error || `Edge proxy returned HTTP ${fbRes.status}.`);
+        }
+        return extractSingleFixFromReviewPayload(
+          fbBody.data,
+          docMarkdown,
+          linkedLoMarkdown,
+          extraContext,
+        );
+      }
+
       if (
         res.status === 400 &&
         /Unsupported action or track/i.test(body.error || '') &&
@@ -218,6 +265,9 @@ export async function executeAuditAction({
         `${body.provider || 'llm'}_proxy (${body.model || LE_CONFIG.DEFAULT_LLM_MODEL})`,
       );
     }
+    if (action === 'generate_fix') {
+      return normalizeSingleFixPayload(body.data, docMarkdown, linkedLoMarkdown, extraContext);
+    }
     if (action === 'draft_los') {
       return normalizeDraftedLosPayload(body.data);
     }
@@ -227,6 +277,10 @@ export async function executeAuditAction({
   // Fallback / Offline Mode: Deterministic Rule-Based Engine (0 API calls)
   if (action === 'review' || action === 'recheck') {
     return runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown });
+  }
+
+  if (action === 'generate_fix') {
+    return synthesizeContextAwareFallbackFix(docMarkdown, linkedLoMarkdown, extraContext);
   }
 
   if (action === 'prior_knowledge_audit') {
@@ -319,7 +373,9 @@ async function callDirectLlmWithRamKey({
     responseMimeType: 'application/json',
   };
   if (/^gemini-2\.5/i.test(model)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 1024 };
+    generationConfig.thinkingConfig = {
+      thinkingBudget: action === 'generate_fix' ? 256 : 1024,
+    };
   }
 
   const res = await fetch(url, {
@@ -345,6 +401,19 @@ async function callDirectLlmWithRamKey({
 }
 
 function buildDirectSystemPrompt(action, track) {
+  if (action === 'generate_fix') {
+    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.6.1).
+Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT, and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
+RULES:
+1. 'quote' MUST be an EXACT verbatim line or contiguous substring copied character-for-character from UPLOADED DOCUMENT MARKDOWN that your fix replaces (or appends after, by quoting that exact anchor line and returning the anchor line + '\\n\\n' + new Markdown block in 'replacement').
+2. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course:
+   - For feedback checks (FB-M1, FB-M3, FB-C1, FB-N1, FB-O1, P4): write complete option-specific or step-by-step formative feedback explaining why the correct answer works AND diagnosing why each distractor fails.
+   - For missing/weak rubric checks (OE-01..08, S3 on open-ended): write a concrete 3-level analytic rubric (Full Credit / Partial Credit / Needs Revision) with observable performance indicators.
+   - For answer-key or worked-step accuracy checks (S3, I1, IWF-18): fix the marked key or math step accurately.
+   - For Learning Objective checks (O1..O6): write clean student-centered bulleted LOs starting with observable Bloom action verbs.
+   - Never output placeholders like '...', '[insert here]', or 'TBD'.
+Return strict JSON: { "quote": "Exact verbatim substring from UPLOADED DOCUMENT MARKDOWN", "replacement": "Complete drop-in Markdown replacement" }`;
+  }
   if (action === 'prior_knowledge_audit') {
     return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.6.0).
 Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, domain terms, datasets, and tools) to identify 5 to 8 concrete unstated prerequisites (fact | skill | principle).
@@ -791,3 +860,185 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     kc_candidates: [],
   };
 }
+
+function checkPrefixGroup(cid) {
+  const c = String(cid || '').toUpperCase();
+  const dash = c.indexOf('-');
+  if (dash !== -1) return c.slice(0, dash + 1);
+  return c.slice(0, 1);
+}
+
+export function normalizeSingleFixPayload(raw, docMarkdown, linkedLoMarkdown, extraContext) {
+  if (raw && typeof raw.replacement === 'string' && raw.replacement.trim().length > 0) {
+    return {
+      quote: String(raw.quote || extraContext?.targetQuote || '').trim(),
+      replacement: raw.replacement.trim(),
+    };
+  }
+  return extractSingleFixFromReviewPayload(raw, docMarkdown, linkedLoMarkdown, extraContext);
+}
+
+export function extractSingleFixFromReviewPayload(
+  raw,
+  docMarkdown,
+  linkedLoMarkdown,
+  extraContext,
+) {
+  const targetCheck = String(extraContext?.checkId || '').trim().toUpperCase();
+  const targetQuote = String(extraContext?.targetQuote || '').trim();
+  const candidates = [];
+
+  for (const q of Array.isArray(raw?.questions) ? raw.questions : []) {
+    for (const f of Array.isArray(q?.findings) ? q.findings : []) {
+      if (typeof f?.replacement === 'string' && f.replacement.trim().length > 0) {
+        candidates.push(f);
+      }
+    }
+  }
+  for (const r of Array.isArray(raw?.results) ? raw.results : []) {
+    for (const f of Array.isArray(r?.findings) ? r.findings : []) {
+      if (typeof f?.replacement === 'string' && f.replacement.trim().length > 0) {
+        candidates.push(f);
+      }
+    }
+  }
+
+  const exact = candidates.find((f) => String(f.check || '').toUpperCase() === targetCheck);
+  if (exact) {
+    return {
+      quote: String(exact.quote || targetQuote).trim(),
+      replacement: exact.replacement.trim(),
+    };
+  }
+
+  if (targetQuote) {
+    const byQuote = candidates.find(
+      (f) =>
+        typeof f.quote === 'string' &&
+        (f.quote.includes(targetQuote) || targetQuote.includes(f.quote.trim())),
+    );
+    if (byQuote) {
+      return {
+        quote: String(byQuote.quote || targetQuote).trim(),
+        replacement: byQuote.replacement.trim(),
+      };
+    }
+  }
+
+  if (targetCheck) {
+    const grp = checkPrefixGroup(targetCheck);
+    const sameFamily = candidates.find((f) => checkPrefixGroup(f.check) === grp);
+    if (sameFamily) {
+      return {
+        quote: String(sameFamily.quote || targetQuote).trim(),
+        replacement: sameFamily.replacement.trim(),
+      };
+    }
+  }
+
+  if (candidates.length > 0) {
+    return {
+      quote: String(candidates[0].quote || targetQuote).trim(),
+      replacement: candidates[0].replacement.trim(),
+    };
+  }
+
+  return synthesizeContextAwareFallbackFix(docMarkdown, linkedLoMarkdown, extraContext);
+}
+
+export function synthesizeContextAwareFallbackFix(
+  docMarkdown = '',
+  linkedLoMarkdown = '',
+  extraContext = {},
+) {
+  const checkId = String(extraContext?.checkId || '').toUpperCase();
+  const lines = String(docMarkdown || '')
+    .split('\n')
+    .map((l) => l.trimEnd());
+  const nonEmptyLines = lines.filter((l) => l.trim().length > 0);
+  const anchorLine =
+    String(extraContext?.targetQuote || '').trim() ||
+    nonEmptyLines[nonEmptyLines.length - 1] ||
+    docMarkdown.trim();
+
+  // Extract MCQ options if present in the excerpt
+  const optionRe = /^\s*(?:[-*]\s*)?(?:\[([xX ])\]\s*)?([A-Ea-e])[.)]\s+(.+?)\s*(\*)?$/;
+  const parsedOpts = [];
+  for (const line of nonEmptyLines) {
+    const m = optionRe.exec(line);
+    if (m) {
+      const isKey = Boolean(m[4]) || String(m[1] || '').toLowerCase() === 'x' || /\(correct\)/i.test(m[3]);
+      parsedOpts.push({
+        letter: m[2].toUpperCase(),
+        text: m[3].replace(/\s*\*$/, '').trim(),
+        isKey,
+      });
+    }
+  }
+
+  // 1. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-N1..N3, FB-O1..O4, FB-T1, FB-R1, FB-I1, P4)
+  if (/^(?:FB-|P4$)/.test(checkId)) {
+    if (parsedOpts.length >= 2) {
+      const keyOpt = parsedOpts.find((o) => o.isKey) || parsedOpts[0];
+      const parts = parsedOpts.map((o) =>
+        o === keyOpt
+          ? `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
+          : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
+      );
+      const fbBlock = `Feedback: ${parts.join(' ')}`;
+      const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+      return {
+        quote: anchorLine,
+        replacement: isExistingFbLine ? fbBlock : `${anchorLine}\n\n${fbBlock}`,
+      };
+    }
+    const openFb = `Feedback / Self-Check Criteria:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify units, boundary conditions, and alternative explanations.`;
+    const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+    return {
+      quote: anchorLine,
+      replacement: isExistingFbLine ? openFb : `${anchorLine}\n\n${openFb}`,
+    };
+  }
+
+  // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended)
+  if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && parsedOpts.length === 0)) {
+    const rubricBlock = `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
+    const isPlaceholderScoring = /\bGraded\s+by\s+TA|rubric\s+TBD|scoring\s+guide\b/i.test(anchorLine);
+    return {
+      quote: anchorLine,
+      replacement: isPlaceholderScoring ? rubricBlock : `${anchorLine}\n\n${rubricBlock}`,
+    };
+  }
+
+  // 3. Learning Objective checks (O1..O6)
+  if (/^O[1-6]$/.test(checkId) && anchorLine) {
+    const cleaned = anchorLine
+      .replace(/\b(?:understand|know\s+about|know|learn\s+about|appreciate|be\s+familiar\s+with)\b/gi, 'analyze and justify')
+      .replace(/\b(?:This\s+(?:course|module|lesson)\s+(?:covers|introduces|explores))\b/gi, '- **LO:** Analyze and apply');
+    if (cleaned !== anchorLine) {
+      return { quote: anchorLine, replacement: cleaned };
+    }
+  }
+
+  // 4. Accessibility alt-text check (M2)
+  if (checkId === 'M2' && /!\[[^\]]*\]\([^)]+\)/.test(anchorLine)) {
+    const fixedAlt = anchorLine.replace(
+      /!\[[^\]]*\]\(([^)]+)\)/,
+      '![Diagram illustrating the key variables, directional relationships, and comparison thresholds referenced in the surrounding section]($1)',
+    );
+    return { quote: anchorLine, replacement: fixedAlt };
+  }
+
+  // Generic concrete fallback preserving anchor line + explicit revision scaffold
+  const firstLo = String(linkedLoMarkdown || '')
+    .split('\n')
+    .find((l) => /\bLO\s*\d|[-*]\s+\S/.test(l));
+  const loHint = firstLo ? firstLo.replace(/^[-*\s]+/, '').trim() : 'the target Learning Objective';
+  return {
+    quote: anchorLine,
+    replacement: `${anchorLine}\n\n> **Suggested Revision (${checkId}):** Align explicitly to ${loHint} (${
+      extraContext?.doneWhen || 'satisfy observable rubric criteria'
+    }).`,
+  };
+}
+
