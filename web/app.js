@@ -15,6 +15,7 @@ import {
   markRemainingPrerequisitesHave,
   buildRemediationPlacementPreview,
   buildPromotePrerequisiteToLoPreview,
+  formatFixBriefMarkdown,
 } from './scorer.js';
 import { SAMPLE_DOCUMENTS } from './samples.js';
 import { extractMarkdownFromFile, htmlToCleanMarkdown } from './docx-loader.js';
@@ -112,6 +113,7 @@ const els = {
   tabViewEdit: document.getElementById('tab-view-edit'),
   editorPanelWrap: document.getElementById('editor-panel-wrap'),
   versionSelect: document.getElementById('version-select'),
+  btnExportBrief: document.getElementById('btn-export-brief'),
   btnExportMd: document.getElementById('btn-export-md'),
   samplePicker: document.getElementById('sample-picker'),
   markdownEditor: document.getElementById('markdown-editor'),
@@ -432,6 +434,7 @@ async function triggerAudit(actionType = 'review') {
 }
 
 function classifyFindingCategory(checkId) {
+  if (/^DG-0[1-4]$/i.test(checkId)) return 'objectives';
   if (/^O[1-7]$/i.test(checkId) && state.track === 'full_module') return 'objectives';
   if (/^I[1-4]$/i.test(checkId)) return 'instruction';
   if (/^P[1-5]$/i.test(checkId)) return 'practice';
@@ -444,6 +447,16 @@ function classifyFindingCategory(checkId) {
   if (/^FB-/i.test(checkId)) return 'feedback';
   if (/^(?:IWF|OE|CATA|NUM|TXT|ORD|MI)-/i.test(checkId)) return 'item';
   return 'alignment';
+}
+
+function upstreamPriorityRank(checkId) {
+  if (/^DG-0[1-4]$/i.test(checkId)) return 1;
+  if (/^O[1-7]$/i.test(checkId)) return 2;
+  if (/^A[1-5]$/i.test(checkId)) return 3;
+  if (/^I[1-4]$/i.test(checkId) || /^S[1-5]$/i.test(checkId)) return 4;
+  if (/^(?:IWF|OE|CATA|NUM|TXT|ORD|MI)-/i.test(checkId)) return 5;
+  if (/^P[1-5]$/i.test(checkId) || /^FB-/i.test(checkId)) return 6;
+  return 7;
 }
 
 function buildFlattenedFindings(docMarkdown, payload) {
@@ -493,6 +506,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
       status: item.status, // 'revise' | 'unverified' | 'minor_risk'
       unit: item.unit,
       unitLabel: item.unitLabel,
+      patternUnitIds: Array.isArray(item.patternUnitIds) ? item.patternUnitIds : undefined,
       title: expandedTitle,
       reason: item.reason,
       quote: range ? docMarkdown.slice(range.start, range.end) : item.quote || '',
@@ -503,8 +517,12 @@ function buildFlattenedFindings(docMarkdown, payload) {
     };
   });
 
-  // Pin Ready-Blockers (S3 answer-key & I1 domain/worked-step/inline-key defects) to the top
-  built.sort((a, b) => Number(b.isBlocker) - Number(a.isBlocker));
+  // Pin Ready-Blockers (S3 & I1) first, then apply Yue D2 upstream-first priority ranking
+  built.sort((a, b) => {
+    const blockerDiff = Number(b.isBlocker) - Number(a.isBlocker);
+    if (blockerDiff !== 0) return blockerDiff;
+    return upstreamPriorityRank(a.check) - upstreamPriorityRank(b.check);
+  });
   state.findings = built;
 }
 
@@ -918,12 +936,17 @@ function renderScoreCard(isStaleVersion = false) {
   }
   els.readinessBadge.textContent = statusLabel;
 
+  const compText = s.completeness
+    ? ` · ${s.completeness.checksCounted} verified${
+        s.completeness.checksUnverified > 0 ? `, ${s.completeness.checksUnverified} unverified` : ''
+      }`
+    : '';
   els.scoreSplitLine.textContent = `Visible: ${s.visiblePointsEarned.toFixed(1)}/${s.visiblePointsAvailable.toFixed(
     0,
-  )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts`;
+  )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.5.0.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.5.1.';
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -1905,6 +1928,34 @@ function bindEvents() {
     state.currentVersionIdx = Number(e.target.value);
     renderAll();
   });
+
+  if (els.btnExportBrief) {
+    els.btnExportBrief.addEventListener('click', () => {
+      if (!state.scoreOutput) {
+        showToast('Run an audit first before exporting a Fix Brief.', 'info');
+        return;
+      }
+      const v = currentVersion();
+      const trackLabel = state.rubric?.tracks?.[state.track]?.label || state.track;
+      const activeFindings = state.findings.filter((f) => f.decision !== 'dismissed');
+      const briefMd = formatFixBriefMarkdown({
+        docTitle: v.title,
+        versionId: v.id,
+        trackLabel,
+        score: state.scoreOutput,
+        findings: activeFindings,
+      });
+      const blob = new Blob([briefMd], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const filename = `${v.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-fix-brief-${v.id}.md`;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${filename}`, 'success');
+    });
+  }
 
   els.btnExportMd.addEventListener('click', () => {
     syncEditorToCurrentVersion();

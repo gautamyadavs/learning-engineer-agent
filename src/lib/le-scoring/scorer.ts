@@ -3,11 +3,13 @@
  * Track 2 7-format 1/N assessment & learner-feedback engine, Track 3
  * (lesson_activity) instructional accuracy / Doer-Effect practice / multimedia
  * & accessibility engine, Track 4 (full_module) triadic Backward-Design +
- * non-mandatory checkpoint renormalization engine, KLI Knowledge Component
- * scope check, and Prior Knowledge Audit + 3-path Gap Resolution engine for
- * the Learning Engineer (LE) Agent (v0.5.0).
+ * non-mandatory checkpoint renormalization engine, unscored Design Goals
+ * (DG-01..04 per Yue Dev Decisions D9), dual unverified denominator modes +
+ * completeness telemetry (D6/D7), Export Fix Brief formatter, KLI Knowledge
+ * Component scope check, and Prior Knowledge Audit + 3-path Gap Resolution
+ * engine for the Learning Engineer (LE) Agent (v0.5.1).
  *
- * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, and
+ * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0012, and
  * docs/rubric/rubric-v0.3.json while preserving ADR-0001..0004.
  */
 
@@ -16,6 +18,8 @@ export type TrackId =
   | 'assessment_quiz'
   | 'lesson_activity'
   | 'full_module';
+
+export type UnverifiedScoringMode = 'zero_in_denominator' | 'exclude_from_denominator';
 
 export type QuestionFormatId =
   | 'mcq'
@@ -49,6 +53,7 @@ export interface RubricCheckSpec {
   alias_ids?: string[];
   dimension: string;
   base_points: number;
+  scored?: boolean;
   unit_type: string;
   label: string;
   sources: string[];
@@ -772,9 +777,16 @@ export interface AdvisoryNote {
   quote?: string;
 }
 
+export interface CompletenessSummary {
+  checksCounted: number;
+  checksUnverified: number;
+  designGoalsUnlinked: string[];
+}
+
 export interface TrackScoreOutput {
   track: TrackId;
   rubricVersion: string;
+  unverifiedScoringMode: UnverifiedScoringMode;
   exactScore: number;
   displayScore: number;
   visiblePointsEarned: number;
@@ -784,8 +796,10 @@ export interface TrackScoreOutput {
   ready: boolean;
   dimensionSubtotals: Record<string, { earned: number; available: number }>;
   checkBreakdowns: CheckScoreBreakdown[];
+  designGoalBreakdowns: CheckScoreBreakdown[];
   questionBreakdowns: QuestionScoreBreakdown[];
   advisoryNotes: AdvisoryNote[];
+  completeness: CompletenessSummary;
   priorKnowledgeEvaluation: PriorKnowledgeAuditEvaluation;
   missingExpectedBlocks: string[];
 }
@@ -851,6 +865,13 @@ export function computeTrackScore(params: {
    */
   questions?: QuestionEvaluationInput[];
   /**
+   * Controls whether 'unverified' checks stay in the denominator as 0 pts
+   * ('zero_in_denominator', default) or are omitted from the quality-score
+   * denominator and counted under completeness ('exclude_from_denominator',
+   * Yue Dev Decisions D6). Both modes enforce S3 & I1 Ready-Blocker gates.
+   */
+  unverifiedScoringMode?: UnverifiedScoringMode;
+  /**
    * Set true ONLY when S1 explicitly declares a secure credentialing/placement exam
    * where learner feedback is intentionally withheld per AS-07.
    */
@@ -875,6 +896,10 @@ export function computeTrackScore(params: {
   if (!trackSpec) {
     throw new Error(`Unknown track: ${params.track}`);
   }
+
+  const unverifiedScoringMode: UnverifiedScoringMode =
+    params.unverifiedScoringMode ?? 'zero_in_denominator';
+  const excludeUnverified = unverifiedScoringMode === 'exclude_from_denominator';
 
   const useProportionalCredit =
     (params.rubric.credit_rule?.document_checks ?? 'proportional_unit_credit') ===
@@ -1088,7 +1113,9 @@ export function computeTrackScore(params: {
         }
       }
 
-      const applicable = units.length - na;
+      const allNa = units.length > 0 && na === units.length;
+      const applicable = excludeUnverified ? meeting + revising : units.length - na;
+      const allUnverified = !allNa && units.length > 0 && applicable === 0 && unverified > 0;
       return {
         chk,
         isPriorKnowledgeGate: false,
@@ -1098,7 +1125,8 @@ export function computeTrackScore(params: {
         unverified,
         na,
         remainingUnits,
-        allNa: applicable === 0 && units.length > 0,
+        allNa,
+        allUnverified,
         noUnitsProvided: false,
       };
     });
@@ -1110,13 +1138,13 @@ export function computeTrackScore(params: {
     }
 
     const applicableBaseSum = rawEval
-      .filter((r) => !r.allNa)
+      .filter((r) => !r.allNa && !(excludeUnverified && r.allUnverified))
       .reduce((acc, r) => acc + r.chk.base_points, 0);
 
     let groupEarned = 0;
 
     for (const r of rawEval) {
-      if (r.allNa || applicableBaseSum === 0) {
+      if (r.allNa) {
         checkBreakdowns.push({
           checkId: r.chk.id,
           dimension: groupDimensionKey,
@@ -1134,6 +1162,24 @@ export function computeTrackScore(params: {
         continue;
       }
 
+      if ((excludeUnverified && r.allUnverified) || applicableBaseSum === 0) {
+        checkBreakdowns.push({
+          checkId: r.chk.id,
+          dimension: groupDimensionKey,
+          label: r.chk.label,
+          status: r.revising > 0 ? 'needs_revision' : 'unverified',
+          pointsAvailable: 0,
+          pointsEarned: 0,
+          unitsApplicable: r.applicable,
+          unitsMeeting: r.meeting,
+          unitsNeedingRevision: r.revising,
+          unitsUnverified: r.unverified,
+          unitsNotApplicable: r.na,
+          remainingUnits: r.remainingUnits,
+        });
+        continue;
+      }
+
       const pointsAvailable = (budget * r.chk.base_points) / applicableBaseSum;
       const isFullyEarned = r.applicable > 0 && r.meeting === r.applicable;
 
@@ -1146,11 +1192,16 @@ export function computeTrackScore(params: {
 
       groupEarned += pointsEarned;
 
-      const status: CheckScoreBreakdown['status'] = isFullyEarned
-        ? 'earned'
-        : r.revising > 0
-          ? 'needs_revision'
-          : 'unverified';
+      const status: CheckScoreBreakdown['status'] =
+        isFullyEarned && r.unverified === 0
+          ? 'earned'
+          : r.revising > 0
+            ? 'needs_revision'
+            : r.unverified > 0 && !isFullyEarned
+              ? 'unverified'
+              : isFullyEarned
+                ? 'earned'
+                : 'unverified';
 
       checkBreakdowns.push({
         checkId: r.chk.id,
@@ -1246,6 +1297,9 @@ export function computeTrackScore(params: {
         const st = unitJudgments.get(q.id)?.get(acc.chk.id) ?? 'unverified';
         if (st === 'not_applicable') {
           acc.na += 1;
+        } else if (excludeUnverified && st === 'unverified') {
+          acc.unverified += 1;
+          acc.remainingUnits.push(q.id);
         } else {
           applicableIds.push(acc.chk.id);
         }
@@ -1264,15 +1318,15 @@ export function computeTrackScore(params: {
           checkId: acc.chk.id,
           dimension: poolDimensionKey,
           label: acc.chk.label,
-          status: 'not_applicable',
+          status: acc.unverified > 0 ? 'unverified' : 'not_applicable',
           pointsAvailable: 0,
           pointsEarned: 0,
           unitsApplicable: 0,
           unitsMeeting: 0,
           unitsNeedingRevision: 0,
-          unitsUnverified: 0,
+          unitsUnverified: acc.unverified,
           unitsNotApplicable: acc.na,
-          remainingUnits: [],
+          remainingUnits: acc.remainingUnits,
         });
       }
       return { earned: 0, available: 0 };
@@ -1338,15 +1392,15 @@ export function computeTrackScore(params: {
           checkId: acc.chk.id,
           dimension: poolDimensionKey,
           label: acc.chk.label,
-          status: 'not_applicable',
+          status: acc.unverified > 0 ? 'unverified' : 'not_applicable',
           pointsAvailable: 0,
           pointsEarned: 0,
           unitsApplicable: 0,
           unitsMeeting: 0,
           unitsNeedingRevision: 0,
-          unitsUnverified: 0,
+          unitsUnverified: acc.unverified,
           unitsNotApplicable: acc.na,
-          remainingUnits: [],
+          remainingUnits: acc.remainingUnits,
         });
         continue;
       }
@@ -1564,19 +1618,91 @@ export function computeTrackScore(params: {
     }
   }
 
+  // Evaluate unscored upstream Design Goals (DG-01..04 per Yue Dev Decisions D9) with 0 /100 impact
+  const designGoalChecks = params.rubric.checks.filter(
+    (c) => c.dimension === 'design_goals' || c.unit_type === 'design_goal',
+  );
+  const inferredDgUnits = Array.from(unitJudgments.entries())
+    .filter(([, m]) => Array.from(m.keys()).some((k) => /^DG-0[1-4]$/i.test(k)))
+    .map(([uid]) => uid);
+  const dgUnits = Array.from(
+    new Set([...(effectiveUnitsByType['design_goal'] ?? []), ...inferredDgUnits]),
+  );
+
+  const designGoalBreakdowns: CheckScoreBreakdown[] = [];
+  if (dgUnits.length > 0 && designGoalChecks.length > 0) {
+    for (const dgChk of designGoalChecks) {
+      let meeting = 0;
+      let revising = 0;
+      let unverified = 0;
+      let na = 0;
+      const remainingUnits: string[] = [];
+      for (const u of dgUnits) {
+        const st = unitJudgments.get(u)?.get(dgChk.id) ?? 'unverified';
+        if (st === 'meets') meeting += 1;
+        else if (st === 'not_applicable') na += 1;
+        else if (st === 'revise') {
+          revising += 1;
+          remainingUnits.push(u);
+        } else {
+          unverified += 1;
+          remainingUnits.push(u);
+        }
+      }
+      const applicable = dgUnits.length - na;
+      designGoalBreakdowns.push({
+        checkId: dgChk.id,
+        dimension: 'design_goals',
+        label: dgChk.label,
+        status:
+          applicable === 0
+            ? 'not_applicable'
+            : meeting === applicable
+              ? 'earned'
+              : revising > 0
+                ? 'needs_revision'
+                : 'unverified',
+        pointsAvailable: 0,
+        pointsEarned: 0,
+        unitsApplicable: applicable,
+        unitsMeeting: meeting,
+        unitsNeedingRevision: revising,
+        unitsUnverified: unverified,
+        unitsNotApplicable: na,
+        remainingUnits,
+      });
+    }
+  }
+
+  let checksCounted = 0;
+  let checksUnverified = 0;
+  for (const cb of checkBreakdowns) {
+    if (cb.dimension === 'prior_knowledge') continue;
+    checksCounted += cb.unitsMeeting + cb.unitsNeedingRevision;
+    checksUnverified += cb.unitsUnverified;
+  }
+  const dg04Breakdown = designGoalBreakdowns.find((d) => d.checkId === 'DG-04');
+  const completeness: CompletenessSummary = {
+    checksCounted,
+    checksUnverified,
+    designGoalsUnlinked: dg04Breakdown ? dg04Breakdown.remainingUnits : [],
+  };
+
   const s3Breakdown = checkBreakdowns.find((c) => c.checkId === 'S3');
   const s3GateSatisfied =
     !params.rubric.ready_threshold.require_defensible_s3_keys ||
     !s3Breakdown ||
-    s3Breakdown.status === 'earned' ||
-    s3Breakdown.status === 'not_applicable';
+    ((s3Breakdown.status === 'earned' || s3Breakdown.status === 'not_applicable') &&
+      s3Breakdown.unitsNeedingRevision === 0 &&
+      s3Breakdown.unitsUnverified === 0);
 
   const i1Breakdown = checkBreakdowns.find((c) => c.checkId === 'I1');
   const i1GateSatisfied =
     !params.rubric.ready_threshold.require_accurate_i1_content ||
     !i1Breakdown ||
-    i1Breakdown.status === 'earned' ||
-    i1Breakdown.status === 'not_applicable';
+    ((i1Breakdown.status === 'earned' || i1Breakdown.status === 'not_applicable') &&
+      i1Breakdown.unitsNeedingRevision === 0 &&
+      i1Breakdown.unitsUnverified === 0);
 
   const displayScore = Math.round(exactScore);
   const ready =
@@ -1590,6 +1716,7 @@ export function computeTrackScore(params: {
   return {
     track: params.track,
     rubricVersion: params.rubric.rubric_version,
+    unverifiedScoringMode,
     exactScore,
     displayScore,
     visiblePointsEarned,
@@ -1599,9 +1726,89 @@ export function computeTrackScore(params: {
     ready,
     dimensionSubtotals,
     checkBreakdowns,
+    designGoalBreakdowns,
     questionBreakdowns: Array.from(questionBreakdownsMap.values()),
     advisoryNotes,
+    completeness,
     priorKnowledgeEvaluation: pkEval,
     missingExpectedBlocks: Array.from(new Set(missingExpectedBlocks)),
   };
+}
+
+// --- 8. Exportable Fix Brief Formatter (Yue Dev Decisions User Actions & ADR-0012) ---
+
+export interface FixBriefFindingInput {
+  check: string;
+  title?: string;
+  status: FindingStatus;
+  isBlocker?: boolean;
+  unitLabel: string;
+  quote?: string;
+  reason: string;
+  replacement?: string;
+  patternUnitIds?: string[];
+}
+
+export function formatFixBriefMarkdown(params: {
+  docTitle: string;
+  versionId: string;
+  trackLabel: string;
+  score: TrackScoreOutput;
+  findings: FixBriefFindingInput[];
+}): string {
+  const { docTitle, versionId, trackLabel, score, findings } = params;
+  const lines: string[] = [
+    `# Learning Engineer Agent — Exported Fix Brief`,
+    ``,
+    `- **Document:** ${docTitle} (${versionId})`,
+    `- **Track:** ${trackLabel} · Rubric v${score.rubricVersion}`,
+    `- **Score:** ${score.displayScore}/100 (${score.ready ? 'Ready' : 'Revision / Verification Needed'}) · Visible ${score.visiblePointsEarned.toFixed(1)}/${score.visiblePointsAvailable.toFixed(0)} · PK-1 ${score.priorKnowledgePointsEarned.toFixed(0)}/${score.priorKnowledgePointsAvailable.toFixed(0)}`,
+    `- **Completeness:** ${score.completeness.checksCounted} verified unit-checks · ${score.completeness.checksUnverified} unverified`,
+    ``,
+  ];
+
+  const earnedChecks = score.checkBreakdowns
+    .filter((c) => c.status === 'earned' && c.dimension !== 'prior_knowledge')
+    .map((c) => c.checkId);
+  if (earnedChecks.length > 0) {
+    lines.push(`## Verified Strengths (${earnedChecks.length} Checks Met)`);
+    lines.push(`${earnedChecks.join(', ')}`, ``);
+  }
+
+  lines.push(`## Actionable Findings (${findings.length})`);
+  lines.push(``);
+
+  if (findings.length === 0) {
+    lines.push(`No open revision or verification findings remain on this version.`);
+    return lines.join('\n') + '\n';
+  }
+
+  findings.forEach((f, idx) => {
+    const badge = f.isBlocker
+      ? '[READY BLOCKER]'
+      : f.status === 'unverified'
+        ? '[UNVERIFIED — NOT YET]'
+        : f.status === 'minor_risk'
+          ? '[OPTIONAL / MINOR RISK]'
+          : '[REVISION NEEDED]';
+    const patternSuffix =
+      f.patternUnitIds && f.patternUnitIds.length > 1
+        ? ` (Pattern across: ${f.patternUnitIds.join(', ')})`
+        : '';
+    lines.push(`### ${idx + 1}. ${f.title || f.check} ${badge}`);
+    lines.push(`- **Target Unit:** ${f.unitLabel}${patternSuffix}`);
+    if (f.quote) {
+      lines.push(`- **Anchored Quote:** \`${f.quote.replace(/\s+/g, ' ').trim()}\``);
+    }
+    lines.push(`- **Why It Matters & Revision Direction:** ${f.reason}`);
+    if (f.replacement) {
+      lines.push(`- **Optional Candidate Rewrite (Requires Author Approval):**`);
+      lines.push('```markdown');
+      lines.push(f.replacement.trim());
+      lines.push('```');
+    }
+    lines.push(``);
+  });
+
+  return lines.join('\n');
 }

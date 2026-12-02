@@ -1,15 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.5.0",
-  "updated_at": "2026-11-29",
+  "rubric_version": "0.5.1",
+  "updated_at": "2026-12-02",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",
     "formula": "points_earned = points_available * (units_meeting / units_applicable)",
     "assessment_question_distribution": "equal_1_over_N_per_question",
     "assessment_question_formula": "Each of the N independently scored questions receives (format_budget / N) item-quality points and (format_feedback_budget / N) feedback points, earned proportionally across the applicable checks for that question's format. 'minor_risk' observations record unscored optional notes without deducting points.",
     "conditional_dimension_renormalization": "When an entire conditional visible dimension (assessment_feedback on a secure credentialing/placement exam per AS-07; practice_feedback on an explicitly declared reference-only glossary/appendix per CP-06; or assessment_shared + assessment_format + assessment_feedback on a full_module with no separate checkpoint/summative quiz per ADR-0011) is marked not_applicable, its budget renormalizes proportionally across the remaining active visible dimensions so visible points available always equal 94 (+ 6 PK-1 = 100).",
+    "unverified_modes": {
+      "zero_in_denominator": "Default standalone pilot mode: unverified checks remain in the denominator (0 pts earned) to incentivize attaching missing rubrics/keys while tracking completeness.",
+      "exclude_from_denominator": "Yue Dev Decisions D6 mode ('Not yet, never wrong'): unverified checks are excluded from the quality-score denominator and counted under completeness (checksCounted / checksUnverified), while S3 and I1 Ready-Blocker gates still hold Ready = false whenever unverified."
+    },
     "prior_knowledge_check": "earned_when_all_triaged_gaps_resolved",
     "max_prior_knowledge_items": 10
+  },
+  "design_goal_rules": {
+    "unscored_cards": "Upstream Design Goals (DG-01..04 per Yue Dev Decisions D9 & Calibration Rubric v0.2) evaluate on unit_type 'design_goal' with 0 points out of /100, surfacing as advisory/revision cards without distorting Track 1-4 /100 allocations.",
+    "completeness_link": "DG-04 ('At least one LO serves the goal') also populates completeness.designGoalsUnlinked when revising or unverified."
   },
   "objective_segmentation_rules": {
     "leaf_lo": "Scored on O1-O6.",
@@ -22,7 +30,7 @@
     "mixed_formative_summative_pools": "Authoring documents mixing Formative (LBD/DIGT/F) and Summative (Quiz/Checkpoint/S) items evaluate retry/answer-release timing (FB-S1) against each item's stated role, and flag cross-item answer leakage when shared-stimulus items reveal a sibling item's key in distractor feedback.",
     "substantive_feedback_accuracy": "Feedback checks (FB-M2/M3, FB-O1, FB-N1, FB-T1, FB-R1, FB-I1) require substantively accurate domain/framework explanations; inverted definitions or option-to-feedback mismatches fail and consolidate with S3 to avoid double-penalizing one root error.",
     "missing_item_lo_tags_vs_alignment": "When module LOs exist and item content aligns (A1 passes) but individual item LO/Skill tag cells are left blank, deduct under C1 (instrumentation traceability) rather than A1; ignore Google Docs '1. 1. 1.' table-cell numbering export artifacts.",
-    "external_unattached_rubrics": "When an open-ended prompt links to an external folder/URL for its rubric rather than including or attaching it in Workspace, mark S3 and OE-06..10 'unverified' (0 pts earned, prompting attachment) rather than inventing critiques of unseen criteria."
+    "external_unattached_rubrics": "When an open-ended prompt links to an external folder/URL for its rubric rather than including or attaching it in Workspace, mark S3 and OE-06..10 'unverified' (prompting attachment; 0 pts under zero_in_denominator or completeness-only under D6 exclude_from_denominator, always blocking Ready via S3) rather than inventing critiques of unseen criteria."
   },
   "lesson_segmentation_and_calibration_rules": {
     "uniform_activity_unit_scoring": "Embedded inline formative activities (Learn by Doing, Did I Get This?, Submit and Compare, Predict-Explain-Observe prompts) evaluate uniformly as 'activity' units across P1-P5 (32 pts) plus I1 domain/key accuracy (Ready-Blocker), rather than splitting Track 3 into a separate 1/N psychometric quiz sub-table.",
@@ -38,7 +46,7 @@
     "single_root_issue_triadic_routing": "Across the LOs <-> Instruction/Practice <-> Checkpoint triangle (CORE-04), deduct each root issue once: unassessed 'orphan' LOs on a module quiz deduct under S2; recall-only practice preceding unaided synthesis/debugging exam items ('bait-and-switch') deducts under A3; off-LO tangential content deducts under A1; out-of-order cross-section prerequisites deduct under C4.",
     "dual_accuracy_ready_gates": "Track 4 enforces both I1 (accurate instructional claims, worked steps, and inline practice keys) and S3 (verified checkpoint quiz keys/rubrics when checkpoint questions are present) as Ready-Blocker gates."
   },
-  "status_note": "All 4 evaluation tracks reviewed, calibrated against Google Drive courses & peer-reviewed learning science, and locked by Gautam (v0.5.0, 2026-11-29): Track 1 (objectives_only: 74/20/6), Track 2 (assessment_quiz: 20/14/34/14/12/6 across 7 item formats), Track 3 (lesson_activity: 20/24/32/18/6), and Track 4 (full_module: 14/16/14/16/6/12/6/10/6 with automatic 70->94 renormalization when no separate checkpoint quiz is included). Cross-track Prior Knowledge Audit (PK-1 = 6 pts) active across all 4 tracks.",
+  "status_note": "All 4 evaluation tracks calibrated & locked by Gautam and reconciled with Yue's Dev Decisions D1-D13 + Calibration Rubric v0.2 (v0.5.1, 2026-12-02): 114 canonical checks (110 scored /100 checks across Track 1 [74/20/6], Track 2 [20/14/34/14/12/6 across 7 item formats], Track 3 [20/24/32/18/6], and Track 4 [14/16/14/16/6/12/6/10/6 with 70->94 quiz-less renormalization], plus 4 unscored upstream Design Goal checks DG-01..04).",
   "ready_threshold": {
     "score_min": 80,
     "require_lo_context": true,
@@ -1055,6 +1063,54 @@
       "label": "Explicit part/slot labels & assistive-technology clarity",
       "sources": ["AS-06", "C1"],
       "earn_when": "Every blank, dropdown, or matrix row has an unambiguous label so learners and screen readers can match each input to its prompt and feedback.",
+      "conditional_na": false
+    },
+    {
+      "id": "DG-01",
+      "dimension": "design_goals",
+      "base_points": 0,
+      "scored": false,
+      "unit_type": "design_goal",
+      "label": "Audience & context clear enough to design for",
+      "sources": ["DevDecisions-D9", "CORE-01", "CalibrationRubric-v0.2"],
+      "earn_when": "The target learner audience, instructional setting, and constraints are stated clearly enough to ground downstream design choices.",
+      "boundary": "Unscored upstream check (0 pts out of /100 per Dev Decisions D9); surfaces as a card only when design_goal units exist.",
+      "conditional_na": false
+    },
+    {
+      "id": "DG-02",
+      "dimension": "design_goals",
+      "base_points": 0,
+      "scored": false,
+      "unit_type": "design_goal",
+      "label": "Intended change stated: what should be different, for whom",
+      "sources": ["DevDecisions-D9", "CORE-02", "CalibrationRubric-v0.2"],
+      "earn_when": "States the real-world capability, performance, or organizational/learner change the instruction intends to produce and for whom.",
+      "boundary": "Unscored upstream check (0 pts out of /100 per Dev Decisions D9).",
+      "conditional_na": false
+    },
+    {
+      "id": "DG-03",
+      "dimension": "design_goals",
+      "base_points": 0,
+      "scored": false,
+      "unit_type": "design_goal",
+      "label": "Plausible way to tell whether the goal was reached",
+      "sources": ["DevDecisions-D9", "CORE-03", "CalibrationRubric-v0.2"],
+      "earn_when": "Identifies a credible indicator, observable outcome, or transfer signal showing whether the design goal was achieved.",
+      "boundary": "Unscored upstream check (0 pts out of /100 per Dev Decisions D9).",
+      "conditional_na": false
+    },
+    {
+      "id": "DG-04",
+      "dimension": "design_goals",
+      "base_points": 0,
+      "scored": false,
+      "unit_type": "design_goal",
+      "label": "At least one Learning Objective serves the design goal",
+      "sources": ["DevDecisions-D9", "LO4", "CalibrationRubric-v0.2"],
+      "earn_when": "Every stated design goal is served by at least one linked or downstream Learning Objective.",
+      "boundary": "Unscored upstream check (0 pts out of /100 per Dev Decisions D9); also tracked in completeness.designGoalsUnlinked.",
       "conditional_na": false
     }
   ]

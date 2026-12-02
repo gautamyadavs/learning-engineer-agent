@@ -15,6 +15,7 @@ import {
   preparePriorKnowledgeSeedFromKcs,
   buildRemediationPlacementPreview,
   buildPromotePrerequisiteToLoPreview,
+  formatFixBriefMarkdown,
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 
@@ -23,8 +24,9 @@ const rubricPath = resolve(__dirname, '../../../docs/rubric/rubric-v0.3.json');
 const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
-  it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats', () => {
-    assert.equal(rubric.rubric_version, '0.5.0');
+  it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
+    assert.equal(rubric.rubric_version, '0.5.1');
+    assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
       rubric.credit_rule?.assessment_question_distribution,
@@ -1411,6 +1413,189 @@ describe('Track 4 (full_module): v0.5.0 14/16/14/16/24/10/6 rubric, non-mandator
     assert.equal(v2WithPk.ready, true);
   });
 });
+
+describe('ADR-0012 cross-team reconciliation (DG-01..04, Yue D6 exclude_from_denominator & Fix Brief)', () => {
+  it('evaluates unscored upstream Design Goals (DG-01..04) with 0 /100 distortion and tracks DG-04 completeness', () => {
+    const score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        design_goal: ['dg-1', 'dg-2'],
+        objective: ['lo-1', 'lo-2'],
+        objective_set: ['set-1'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        {
+          unit: 'dg-1',
+          met: ['DG-01', 'DG-02', 'DG-03', 'DG-04'],
+          findings: [],
+        },
+        {
+          unit: 'dg-2',
+          met: ['DG-01', 'DG-02'],
+          findings: [
+            { check: 'DG-03', status: 'revise', reason: 'No indicator for goal attainment.' },
+            { check: 'DG-04', status: 'revise', reason: 'No LO currently serves DG 2.' },
+          ],
+        },
+        { unit: 'lo-1', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'], findings: [] },
+        { unit: 'lo-2', met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'], findings: [] },
+        { unit: 'set-1', met: ['O7'], findings: [] },
+        {
+          unit: 'sec-1',
+          met: ['C1', 'C2', 'C3', 'C4'],
+          findings: [{ check: 'C5', status: 'not_applicable', reason: 'LO list only.' }],
+        },
+      ],
+    });
+
+    assert.equal(score.displayScore, 94);
+    assert.equal(score.ready, true);
+    assert.equal(score.designGoalBreakdowns.length, 4);
+    assert.deepEqual(score.completeness.designGoalsUnlinked, ['dg-2']);
+    for (const dgb of score.designGoalBreakdowns) {
+      assert.equal(dgb.pointsAvailable, 0);
+      assert.equal(dgb.pointsEarned, 0);
+    }
+  });
+
+  it('supports Yue D6 exclude_from_denominator mode while still blocking Ready when S3 is unverified', () => {
+    const commonInput = {
+      rubric,
+      track: 'assessment_quiz' as const,
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        assessment_set: ['set-1'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A4'], findings: [{ check: 'A5', status: 'unverified' as const, reason: 'OE rubric not attached yet.' }] },
+        { unit: 'set-1', met: ['S1', 'S2', 'FB-S1', 'FB-S2'], findings: [{ check: 'S5', status: 'not_applicable' as const, reason: 'Formative.' }] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C4', 'C5'], findings: [] },
+      ],
+      questions: [
+        {
+          id: 'q1',
+          rawFormat: 'mcq',
+          role: 'formative' as const,
+          met: [
+            'S3', 'S4',
+            'IWF-01', 'IWF-02', 'IWF-03', 'IWF-04', 'IWF-05', 'IWF-06', 'IWF-07',
+            'IWF-08', 'IWF-09', 'IWF-10', 'IWF-11', 'IWF-12', 'IWF-13', 'IWF-14',
+            'IWF-15', 'IWF-16', 'IWF-17', 'IWF-18', 'IWF-19',
+            'FB-M1', 'FB-M2', 'FB-M3', 'FB-M4',
+          ],
+          findings: [],
+        },
+        {
+          id: 'oe1',
+          rawFormat: 'open_ended',
+          role: 'formative' as const,
+          met: ['S4', 'OE-01', 'OE-02', 'OE-03', 'OE-04', 'OE-05', 'OE-11', 'FB-O1', 'FB-O3'],
+          findings: [
+            { check: 'S3', status: 'unverified' as const, reason: 'Scoring rubric not yet attached.' },
+            { check: 'OE-06', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'OE-07', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'OE-08', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'OE-09', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'OE-10', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'FB-O2', status: 'unverified' as const, reason: 'Missing rubric.' },
+            { check: 'FB-O4', status: 'not_applicable' as const, reason: 'Single path.' },
+          ],
+        },
+      ],
+    };
+
+    const strictScore = computeTrackScore({ ...commonInput, unverifiedScoringMode: 'zero_in_denominator' });
+    const d6Score = computeTrackScore({ ...commonInput, unverifiedScoringMode: 'exclude_from_denominator' });
+
+    // Under D6 ('Not yet, never wrong'), verified checks are 100% met -> quality score is 94/94, while strict mode deducts for unverified
+    assert.ok(strictScore.displayScore < 94);
+    assert.equal(d6Score.displayScore, 94);
+    assert.ok(d6Score.completeness.checksUnverified >= 8);
+    // CRITICAL D6 INVARIANT: Unverified S3 on oe1 STILL blocks Ready in BOTH modes!
+    assert.equal(strictScore.ready, false);
+    assert.equal(d6Score.ready, false);
+  });
+
+  it('blocks Ready in exclude_from_denominator mode when I1 is unverified on Track 3', () => {
+    const score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      unverifiedScoringMode: 'exclude_from_denominator',
+      expectedUnitsByType: {
+        alignment_pair: ['pair-1'],
+        instructional_section: ['inst-1'],
+        activity: ['act-1'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        { unit: 'pair-1', met: ['A1', 'A2', 'A3', 'A4'], findings: [] },
+        {
+          unit: 'inst-1',
+          met: ['I2', 'I3', 'I4'],
+          findings: [{ check: 'I1', status: 'unverified', reason: 'External dataset needed to verify Step 2.' }],
+        },
+        { unit: 'act-1', met: ['P1', 'P2', 'P3', 'P4', 'P5'], findings: [] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C5', 'M1', 'M2'], findings: [] },
+      ],
+    });
+
+    assert.equal(score.displayScore, 94);
+    assert.equal(score.ready, false);
+    assert.equal(score.completeness.checksUnverified, 1);
+  });
+
+  it('formats a clean Export Fix Brief Markdown document with blockers, quotes, and completeness', () => {
+    const score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: {
+        objective: ['lo-1'],
+        objective_set: ['set-1'],
+        section: ['sec-1'],
+      },
+      unitResults: [
+        {
+          unit: 'lo-1',
+          met: ['O1', 'O3', 'O4', 'O5', 'O6'],
+          findings: [{ check: 'O2', status: 'revise', reason: 'Replace "understand" with an observable verb.' }],
+        },
+        { unit: 'set-1', met: [], findings: [{ check: 'O7', status: 'not_applicable', reason: 'Single LO.' }] },
+        { unit: 'sec-1', met: ['C1', 'C2', 'C3'], findings: [{ check: 'C4', status: 'not_applicable', reason: 'Single LO.' }, { check: 'C5', status: 'not_applicable', reason: 'LO list.' }] },
+      ],
+    });
+
+    const brief = formatFixBriefMarkdown({
+      docTitle: 'Intro Stats Goals',
+      versionId: 'v1',
+      trackLabel: 'Objectives only',
+      score,
+      findings: [
+        {
+          check: 'O2',
+          title: 'O2 · Observable action verb',
+          status: 'revise',
+          unitLabel: 'LO 1',
+          quote: 'Students will understand sampling distributions.',
+          reason: 'Replace "understand" with an observable verb matched to cognitive demand.',
+          patternUnitIds: ['lo-1', 'lo-3'],
+        },
+      ],
+    });
+
+    assert.ok(brief.includes('# Learning Engineer Agent — Exported Fix Brief'));
+    assert.ok(brief.includes('Completeness:'));
+    assert.ok(brief.includes('(Pattern across: lo-1, lo-3)'));
+    assert.ok(brief.includes('`Students will understand sampling distributions.`'));
+  });
+});
+
 
 
 

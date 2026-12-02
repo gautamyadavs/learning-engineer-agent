@@ -145,7 +145,7 @@ Evaluate the uploaded Learning Objectives document strictly against:
   - C4: Followable sequence
   - C5: External constraints (mark 'not_applicable' on pure LO lists).
 
-CRITICAL: Every finding 'quote' MUST be an EXACT verbatim substring copied character-for-character from the document. Every leaf LO in results[] MUST list all passing checks from [O1,O2,O3,O4,O5,O6] in 'met' and any failing/na checks in 'findings'.
+CRITICAL: Every finding 'quote' MUST be an EXACT verbatim substring copied character-for-character from the document. Every leaf LO in results[] MUST list all passing checks from [O1,O2,O3,O4,O5,O6] in 'met' and any failing/na checks in 'findings'. If the document includes explicit upstream Design Goals (e.g., '## Design Goals' or 'Course Goal:'), optionally include 'dg-1', ... units evaluated on [DG-01, DG-02, DG-03, DG-04] (0 /100 score impact).
 Also extract 3-6 KLI Knowledge Components (fact | skill | principle) in kc_candidates (0 score impact).
 
 Return strict JSON:
@@ -185,8 +185,8 @@ Return strict JSON:
   }
 
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
-Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.5.0:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.1 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
+Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.5.1:
 
 1. SOLVER-FIRST INSTRUCTIONAL & INLINE-KEY ACCURACY RULE (I1 — READY GATE BLOCKER):
    - Independently solve every worked example, math/code derivation, domain claim, and inline activity answer key BEFORE trusting the author's numbers or '*'/'Correct' markers!
@@ -234,8 +234,8 @@ Return strict JSON:
   }
 
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
-Evaluate the uploaded Full Module package strictly using Rubric v0.5.0 & ADR-0011:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.1 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
+Evaluate the uploaded Full Module package strictly using Rubric v0.5.1 & ADR-0011:
 
 1. DUAL SOLVER-FIRST ACCURACY GATES (I1 + S3 — BOTH BLOCK READY):
    - Independently solve EVERY worked example, math/code/metric derivation, and inline activity key ('I1' on 'inst-*' units), AND independently solve EVERY separate checkpoint/summative quiz question ('S3' on 'questions[]') BEFORE trusting marked answers!
@@ -419,7 +419,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.5.0',
+          rubricVersion: '0.5.1',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -534,7 +534,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.5.0',
+        rubricVersion: '0.5.1',
         data: parsed,
       },
       200,
