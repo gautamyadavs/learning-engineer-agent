@@ -597,8 +597,32 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     const objUnits = results
       .map((r) => r.unit)
       .filter((id) => id !== 'set-1' && id !== 'sec-1' && !/^set|^sec/i.test(id));
+    if (objUnits.length === 0) {
+      objUnits.push('lo-1');
+      results.unshift({
+        unit: 'lo-1',
+        label: 'Learning Objective 1',
+        met: [],
+        findings: [
+          { check: 'O1', status: 'revise', reason: 'No complete learner-centered objective detected.' },
+          { check: 'O2', status: 'revise', reason: 'Missing observable Bloom action verb.' },
+          { check: 'O3', status: 'revise', reason: 'Missing specific content target.' },
+          { check: 'O4', status: 'unverified', reason: 'Insufficient content to verify mastery evidence.' },
+          { check: 'O5', status: 'not_applicable', reason: 'No conditions stated.' },
+          { check: 'O6', status: 'unverified', reason: 'Insufficient content.' },
+        ],
+      });
+    }
     if (!results.some((r) => r.unit === 'set-1')) {
-      results.push({ unit: 'set-1', label: 'Objective Set', met: ['O7'], findings: [] });
+      results.push({
+        unit: 'set-1',
+        label: 'Objective Set',
+        met: objUnits.length > 1 ? ['O7'] : [],
+        findings:
+          objUnits.length > 1
+            ? []
+            : [{ check: 'O7', status: 'not_applicable', reason: 'Single objective.' }],
+      });
     }
     if (!results.some((r) => r.unit === 'sec-1')) {
       results.push({
@@ -612,7 +636,7 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       mode: modeLabel,
       summary: String(raw?.summary || 'Completed Learning Objective audit.'),
       expectedUnitsByType: {
-        objective: objUnits.length > 0 ? objUnits : ['lo-1'],
+        objective: objUnits,
         objective_set: ['set-1'],
         section: ['sec-1'],
       },
@@ -651,8 +675,13 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results.unshift({
         unit: 'pair-1',
         label: 'LO Alignment',
-        met: ['A1', 'A2', 'A3'],
-        findings: [{ check: 'A4', status: 'not_applicable', reason: 'Standard conditions.' }],
+        met: [],
+        findings: [
+          { check: 'A1', status: 'unverified', reason: 'Alignment could not be verified from provided text.' },
+          { check: 'A2', status: 'unverified', reason: 'Cognitive operation alignment unverified.' },
+          { check: 'A3', status: 'unverified', reason: 'Instructional preparation unverified.' },
+          { check: 'A4', status: 'not_applicable', reason: 'Standard conditions.' },
+        ],
       });
     }
 
@@ -661,8 +690,13 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results.push({
         unit: 'inst-1',
         label: 'Instructional Explanation',
-        met: ['I1', 'I2', 'I3', 'I4'],
-        findings: [],
+        met: [],
+        findings: [
+          { check: 'I1', status: 'unverified', reason: 'No inspectable instructional explanation or worked example found.' },
+          { check: 'I2', status: 'revise', reason: 'Add explanatory reasoning and IF-THEN applicability conditions.' },
+          { check: 'I3', status: 'revise', reason: 'Add a concrete worked example or contrasting case.' },
+          { check: 'I4', status: 'revise', reason: 'Add structured scaffolding or post-attempt consolidation.' },
+        ],
       });
     }
 
@@ -738,8 +772,15 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results.unshift({
         unit: 'lo-1',
         label: 'Module LO 1',
-        met: ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'],
-        findings: [],
+        met: [],
+        findings: [
+          { check: 'O1', status: 'unverified', reason: 'No inspectable module Learning Objective unit detected.' },
+          { check: 'O2', status: 'revise', reason: 'Add observable Bloom action verb objectives.' },
+          { check: 'O3', status: 'unverified', reason: 'Missing objective target.' },
+          { check: 'O4', status: 'unverified', reason: 'Missing mastery evidence.' },
+          { check: 'O5', status: 'not_applicable', reason: 'Standard conditions.' },
+          { check: 'O6', status: 'unverified', reason: 'Missing objective.' },
+        ],
       });
     }
     if (objSetUnits.length === 0) {
@@ -759,8 +800,14 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results.push({
         unit: 'pair-1',
         label: 'Module Triadic Alignment',
-        met: questions.length > 0 ? ['A1', 'A2', 'A3', 'A5'] : ['A1', 'A2', 'A3'],
-        findings: [{ check: 'A4', status: 'not_applicable', reason: 'Standard conditions.' }],
+        met: [],
+        findings: [
+          { check: 'A1', status: 'unverified', reason: 'Module alignment could not be verified.' },
+          { check: 'A2', status: 'unverified', reason: 'Cognitive operation alignment unverified.' },
+          { check: 'A3', status: 'unverified', reason: 'Practice preparation unverified.' },
+          { check: 'A4', status: 'not_applicable', reason: 'Standard conditions.' },
+          ...(questions.length > 0 ? [{ check: 'A5', status: 'unverified', reason: 'Scoring alignment unverified.' }] : []),
+        ],
       });
     }
     if (instUnits.length === 0) {
@@ -768,8 +815,13 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       results.push({
         unit: 'inst-1',
         label: 'Module Instruction',
-        met: ['I1', 'I2', 'I3', 'I4'],
-        findings: [],
+        met: [],
+        findings: [
+          { check: 'I1', status: 'unverified', reason: 'No inspectable module instruction or worked example detected.' },
+          { check: 'I2', status: 'revise', reason: 'Add explanatory reasoning and IF-THEN conditions.' },
+          { check: 'I3', status: 'revise', reason: 'Add worked examples or contrasting cases.' },
+          { check: 'I4', status: 'revise', reason: 'Add scaffolding or consolidation.' },
+        ],
       });
     }
     if (questions.length > 0 && quizSetUnits.length === 0) {

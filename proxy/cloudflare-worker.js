@@ -526,6 +526,22 @@ export default {
       );
     }
 
+    const alphaWordCount = (docMarkdown.match(/[A-Za-z]{2,}/g) || []).length;
+    if (
+      (action === 'review' || action === 'recheck' || action === 'prior_knowledge_audit') &&
+      alphaWordCount < 5
+    ) {
+      return jsonResponse(
+        {
+          error: `Input is too short (${alphaWordCount} word${
+            alphaWordCount === 1 ? '' : 's'
+          }) to evaluate as a learning-engineering artifact. Zero AI credits used.`,
+        },
+        400,
+        origin,
+      );
+    }
+
     const systemText = buildSystemInstruction(action, track);
     const userPrompt = [
       `Track: ${track}`,

@@ -280,6 +280,315 @@ export function checkMissingLoGate(input                    )                   
   };
 }
 
+// --- 2b. Pre-Audit Input Sufficiency & Artifact Validity Gate (0 LLM Credits) ---
+
+                                        
+        
+               
+                              
+                             
+                     
+
+                                        
+                 
+                      
+ 
+
+                                         
+                      
+                                         
+                    
+                               
+                  
+                           
+                    
+                   
+                       
+ 
+
+const HEADER_BOILERPLATE_STOPWORDS = new Set([
+  'learning',
+  'objective',
+  'objectives',
+  'goal',
+  'goals',
+  'module',
+  'lesson',
+  'unit',
+  'course',
+  'quiz',
+  'assessment',
+  'activity',
+  'page',
+  'section',
+  'untitled',
+  'doc',
+  'document',
+  'draft',
+  'tbd',
+  'todo',
+  'placeholder',
+  'title',
+  'week',
+]);
+
+const TRACK1_CAPABILITY_SIGNAL_REGEX =
+  /\b(?:LO[-_\s]*\d|objective|goal|competenc|outcome|skill|learners?|students?|participants?|able\s+to|upon\s+completion|by\s+the\s+end|understand|know|learn|appreciate|explain|analyze|analyse|identify|classify|compute|calculate|design|evaluate|compare|contrast|apply|describe|write|solve|interpret|diagnose|justify|construct|build|derive|implement|distinguish|formulate|assess|predict|demonstrate|define|summarize|critique|synthesize|model|select|verify|trace|debug|cover|teach|introduce)\b/i;
+
+const TRACK2_QUESTION_SIGNAL_REGEX =
+  /(?:\?|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*\/\s*false|rubric|points?\b|answer\s*:)\b)/i;
+
+export function checkInputSufficiencyGate(
+  input                       ,
+)                         {
+  const raw = String(input.docMarkdown || '');
+  const trimmed = raw.trim();
+
+  // Strip Markdown formatting syntax to count real alphabetic words
+  const plainText = trimmed
+    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ' '))
+    .replace(/[#*>|`_~[\]()]/g, ' ');
+  const alphaWords = plainText.match(/[A-Za-z]{2,}/g) || [];
+  const wordCount = alphaWords.length;
+  const substantiveWords = alphaWords.filter(
+    (w) => !HEADER_BOILERPLATE_STOPWORDS.has(w.toLowerCase()),
+  );
+  const substantiveWordCount = substantiveWords.length;
+
+  const minWordsByTrack                                                          = {
+    objectives_only: { total: 5, substantive: 3 },
+    assessment_quiz: { total: 10, substantive: 6 },
+    lesson_activity: { total: 16, substantive: 10 },
+    full_module: { total: 24, substantive: 15 },
+  };
+
+  // Detect if user pasted ONLY Learning Objectives onto Track 2, 3, or 4 before rejecting purely for length
+  const lines = trimmed.split('\n');
+  const nonLoLines = lines.filter((line) => {
+    const t = line.trim();
+    if (!t) return false;
+    if (/^#{1,6}\s*\*{0,2}[^\n]*\b(?:learning\s+objectives?|objectives?|learning\s+goals?)\b/i.test(t)) {
+      return false;
+    }
+    if (/^\*{0,2}(?:learning\s+objectives?|learning\s+goals?)\*{0,2}\s*:?\s*$/i.test(t)) {
+      return false;
+    }
+    if (/^(?:by\s+the\s+end\s+of|upon\s+completion\s+of)\b/i.test(t)) {
+      return false;
+    }
+    if (/^(?:[-*•]|\d+[.)])?\s*\*{0,2}(?:LO[-_\s]?\d+|Objective\s+\d+|KC[-_\s]?\d+)/i.test(t)) {
+      return false;
+    }
+    return true;
+  });
+  const nonLoAlphaWords = nonLoLines.join(' ').match(/[A-Za-z]{2,}/g) || [];
+
+  if (
+    input.track !== 'objectives_only' &&
+    wordCount >= 6 &&
+    LO_HEADING_OR_LABEL_REGEX.test(trimmed) &&
+    nonLoAlphaWords.length < 10
+  ) {
+    return {
+      sufficient: false,
+      reasonCode: 'track_mismatch',
+      wordCount,
+      substantiveWordCount,
+      llmCallsMade: 0,
+      suggestedTrack: 'objectives_only',
+      headline: 'Only Learning Objectives detected — no downstream content yet',
+      message: `This draft contains Learning Objectives (${wordCount} words) without ${
+        input.track === 'assessment_quiz'
+          ? 'quiz questions'
+          : input.track === 'lesson_activity'
+            ? 'lesson explanations or activities'
+            : 'module instruction or practice sections'
+      } yet. Switch to Track 1 · Objectives to score these LOs now, or paste the rest of your material below.`,
+      checklist: [
+        'Switch to 1 · Objectives to audit your Learning Objectives immediately, OR',
+        input.track === 'assessment_quiz'
+          ? 'Add at least 1 assessment question with answer key/options or scoring rubric.'
+          : 'Add your instructional explanation, worked example, and active-learning practice blocks.',
+      ],
+    };
+  }
+
+  // 1. Micro-stub / 1-word check ("lo", "module", "- module", "# Objectives\nTBD")
+  const thresholds = minWordsByTrack[input.track];
+  if (wordCount < thresholds.total || substantiveWordCount < thresholds.substantive) {
+    const trackNeedMap                            = {
+      objectives_only: [
+        'At least 1 complete Learning Objective sentence stating what learners will be able to do (e.g., "- **LO1:** Classify experimental vs. observational designs...").',
+        'Avoid 1-word placeholders ("lo", "module", "TBD") — single words have no inspectable verb, content target, or context.',
+      ],
+      assessment_quiz: [
+        'At least 1 complete question stem or performance task prompt.',
+        'Answer choices with a marked key (e.g., "*") or an open-ended scoring rubric.',
+      ],
+      lesson_activity: [
+        'At least 1 instructional explanation or worked-example section.',
+        'At least 1 embedded active-learning check (e.g., Learn by Doing / Predict-Explain prompt).',
+      ],
+      full_module: [
+        'Module Learning Objectives (LO1, LO2...).',
+        'Instructional explanation + worked example AND inline practice (plus optional checkpoint quiz).',
+      ],
+    };
+    return {
+      sufficient: false,
+      reasonCode: 'too_short',
+      wordCount,
+      substantiveWordCount,
+      llmCallsMade: 0,
+      headline: 'Not enough learning-design content to score yet',
+      message:
+        wordCount === 0
+          ? 'The editor is empty. Paste or upload your course draft (or insert a starter template) before running an audit — 0 API credits used.'
+          : `Detected only ${wordCount} word${wordCount === 1 ? '' : 's'} ("${trimmed.slice(
+              0,
+              42,
+            )}${trimmed.length > 42 ? '…' : ''}"). Unlike a spellchecker, a Learning Engineer audit cannot award a valid /100 design score to a single word or title stub — 0 API credits used.`,
+      checklist: trackNeedMap[input.track],
+    };
+  }
+
+  // 2. Gibberish, keyboard-mash, placeholder ("lorem ipsum"), or repetitive word spam ("module module module...")
+  if (/\blorem\s+ipsum\b/i.test(plainText)) {
+    return {
+      sufficient: false,
+      reasonCode: 'gibberish_or_placeholder',
+      wordCount,
+      substantiveWordCount,
+      llmCallsMade: 0,
+      headline: 'Placeholder ("Lorem ipsum") text cannot be scored',
+      message:
+        'Detected placeholder filler text rather than real instructional design material. Replace with your actual objectives, questions, or lesson draft — 0 API credits used.',
+      checklist: [
+        'Paste real course Learning Objectives, assessment items, or lesson sections.',
+        'Or click "Insert Starter Template" below to start from a clean structured scaffold.',
+      ],
+    };
+  }
+
+  if (wordCount >= 8) {
+    const uniqueLower = new Set(alphaWords.map((w) => w.toLowerCase()));
+    if (uniqueLower.size / wordCount < 0.28) {
+      return {
+        sufficient: false,
+        reasonCode: 'gibberish_or_placeholder',
+        wordCount,
+        substantiveWordCount,
+        llmCallsMade: 0,
+        headline: 'Repetitive filler text cannot be evaluated as learning design',
+        message:
+          'Detected repeated placeholder words rather than inspectable learning-engineering content — 0 API credits used.',
+        checklist: [
+          'Provide distinct Learning Objectives, assessment stems/options, or instructional explanations.',
+        ],
+      };
+    }
+  }
+
+  const longMixedCaseWords = alphaWords.filter((w) => w.length >= 5 && w !== w.toUpperCase());
+  if (longMixedCaseWords.length >= 3) {
+    const vowelLessCount = longMixedCaseWords.filter((w) => !/[aeiouy]/i.test(w)).length;
+    if (vowelLessCount / longMixedCaseWords.length >= 0.45) {
+      return {
+        sufficient: false,
+        reasonCode: 'gibberish_or_placeholder',
+        wordCount,
+        substantiveWordCount,
+        llmCallsMade: 0,
+        headline: 'Unrecognizable keyboard/character sequence detected',
+        message:
+          'This text does not contain recognizable instructional prose, objectives, or assessment items — 0 API credits used.',
+        checklist: [
+          'Paste readable course objectives, assessment items, or lesson text in Markdown, .docx, or plain text.',
+        ],
+      };
+    }
+  }
+
+  // 3. Track-specific structural sanity checks
+  if (input.track === 'objectives_only') {
+    const hasBulletOrNumberedLine = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+[A-Za-z]/.test(trimmed);
+    const hasCapabilitySignal = TRACK1_CAPABILITY_SIGNAL_REGEX.test(trimmed);
+    if (!hasBulletOrNumberedLine && !hasCapabilitySignal) {
+      return {
+        sufficient: false,
+        reasonCode: 'missing_track_structure',
+        wordCount,
+        substantiveWordCount,
+        llmCallsMade: 0,
+        headline: 'No recognizable Learning Objective statements found',
+        message:
+          'This text reads like casual or off-domain prose without any learner capability verbs, objective bullets, or goal statements — 0 API credits used.',
+        checklist: [
+          'Format objectives as bulleted capability statements (e.g., "- **LO1:** Diagnose heteroscedasticity in residual plots...").',
+          'State what learners will be able to do rather than casual notes.',
+        ],
+      };
+    }
+  } else if (input.track === 'assessment_quiz') {
+    const nonLoText = nonLoLines.join('\n');
+    if (!TRACK2_QUESTION_SIGNAL_REGEX.test(nonLoText)) {
+      return {
+        sufficient: false,
+        reasonCode: 'missing_track_structure',
+        wordCount,
+        substantiveWordCount,
+        llmCallsMade: 0,
+        headline: 'No assessment questions or task prompts detected',
+        message:
+          'An Assessment / Quiz audit requires at least one inspectable question stem, option set, or performance prompt (beyond instructions or cover text) — 0 API credits used.',
+        checklist: [
+          'Include at least 1 question stem (e.g., "### Question 1 ...") with options/key ("*") or an open-ended prompt + rubric.',
+        ],
+      };
+    }
+  } else {
+    // Track 3 (lesson_activity) & Track 4 (full_module): ensure substantive non-LO body with structural/pedagogical cues
+    const minNonLo = input.track === 'full_module' ? 18 : 12;
+    const hasStructuralOrPedagogicalCue =
+      /(?:^|\n)\s*(?:#{1,6}\s+\S|[-*•]\s+\S|\d+[.)]\s+\S)|\*\*[^*]+\*\*|\?|\b(?:example|step|practice|activity|explain|formula|table|figure|case|scenario|feedback|definition|principle|method|model|data)\b/i.test(
+        nonLoLines.join('\n'),
+      );
+    if (nonLoAlphaWords.length < minNonLo || !hasStructuralOrPedagogicalCue) {
+      return {
+        sufficient: false,
+        reasonCode: 'missing_track_structure',
+        wordCount,
+        substantiveWordCount,
+        llmCallsMade: 0,
+        headline:
+          input.track === 'full_module'
+            ? 'Incomplete Full Module — missing instructional & practice body'
+            : 'Incomplete Lesson / Activity Page — missing teaching or activity content',
+        message: `This draft does not yet contain enough structured instructional explanation or learner activity text (${nonLoAlphaWords.length} body words) to compute a meaningful /100 ${
+          input.track === 'full_module' ? 'Full Module' : 'Lesson / Activity'
+        } score — 0 API credits used.`,
+        checklist:
+          input.track === 'full_module'
+            ? [
+                'Include Module Learning Objectives, at least 1 instructional/worked-example section, and inline learner practice.',
+                'Or switch to 1 · Objectives if you are still drafting your module goals.',
+              ]
+            : [
+                'Include an instructional explanation or worked example plus at least 1 active-learning prompt.',
+              ],
+      };
+    }
+  }
+
+  return {
+    sufficient: true,
+    reasonCode: 'ok',
+    wordCount,
+    substantiveWordCount,
+    llmCallsMade: 0,
+  };
+}
+
 // --- 3. Four-Way Objective Block Segmentation ---
 
                                 

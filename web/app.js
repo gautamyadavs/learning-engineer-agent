@@ -8,6 +8,7 @@
 
 import {
   checkMissingLoGate,
+  checkInputSufficiencyGate,
   computeTrackScore,
   reconcileKliKcScope,
   preparePriorKnowledgeSeedFromKcs,
@@ -51,6 +52,7 @@ const state = {
   currentVersionIdx: 0,
   auditPayload: null,
   scoreOutput: null,
+  inputSufficiencyGate: null, // Non-null when input is a 1-word stub / gibberish / missing structure
   scoredVersionId: null,
   findings: [],
   activeFindingId: null,
@@ -310,6 +312,7 @@ function loadSampleById(sampleId) {
 function resetAuditStateForNewDoc() {
   state.auditPayload = null;
   state.scoreOutput = null;
+  state.inputSufficiencyGate = null;
   state.scoredVersionId = null;
   state.findings = [];
   state.findingFilter = 'all';
@@ -379,11 +382,43 @@ function getModalFocusableElements(container) {
   ).filter((el) => !el.hidden && el.offsetParent !== null);
 }
 
+function buildTrackStarterTemplate(track) {
+  if (track === 'objectives_only') {
+    return `## Module Learning Objectives\n\nBy the end of this module, learners will be able to:\n- **LO1:** Classify research studies as randomized experiments or observational cohorts given a study protocol.\n- **LO2:** Diagnose violations of constant variance from residual-versus-fitted diagnostic plots.\n`;
+  }
+  if (track === 'assessment_quiz') {
+    return `## Target Learning Objectives\n- **LO1:** Interpret 95% frequentist confidence intervals in applied research contexts.\n\n### Question 1 (LO1 · Formative MCQ)\nA researcher reports a 95% confidence interval of [1.8, 4.2] mmHg for mean blood-pressure reduction. Which interpretation is valid?\n- A. There is a 95% probability that the true population mean moves between 1.8 and 4.2.\n- B. Across repeated random samples of this size, approximately 95% of constructed intervals cover the fixed population mean. *\n- C. Exactly 95% of individual patients experienced reductions between 1.8 and 4.2 mmHg.\n\nFeedback: **B (Correct):** Explains long-run coverage of a fixed parameter. **A (Incorrect):** Treats fixed mu as random. **C (Incorrect):** Confuses population mean interval with individual data spread.\n`;
+  }
+  if (track === 'lesson_activity') {
+    return `## Target Learning Objectives\n- **LO1:** Compute posterior probability using a natural-frequency cohort tree.\n\n## Worked Example: Converting Base Rates to Natural Frequencies\n**Step 1 (Cohort Base Rate):** Out of 1,000 screened patients at 1% prevalence, 10 have the condition and 990 do not.\n**Step 2 (True vs. False Positives):** With 90% sensitivity, 9 of 10 affected patients test positive; with 9% false-positive rate, 89 of 990 unaffected patients also test positive.\n\n## Learn by Doing 1 (LO1)\nUsing the counts above, what proportion of all positive tests (9 + 89 = 98) are true positives?\n- A. 90% (9 / 10)\n- B. 9.2% (9 / 98) *\n\nFeedback: **B (Correct):** Divides true positives (9) by total positive tests (98). **A (Incorrect):** Confuses sensitivity P(+|D) with posterior P(D|+).\n`;
+  }
+  return `## Module Learning Objectives\n- **LO1:** Diagnose confounding variables in observational study designs.\n\n## Section 1: Confounding & Backdoor Paths\nA confounder must influence both treatment assignment and the outcome rather than lying on the causal pathway between them.\n\n**Worked Example:** When comparing hospital mortality across clinics, baseline patient severity affects both clinic referral and survival.\n\n## Learn by Doing 1 (LO1 · Inline Practice)\nIn an observational study of tutoring hours and exam scores, prior GPA predicts both tutoring signup and exam score. What role does prior GPA play?\n- A. Mediator on the causal path\n- B. Confounder requiring adjustment *\n\nFeedback: **B (Correct):** Prior GPA causes both treatment selection and outcome. **A (Incorrect):** Tutoring did not cause prior GPA.\n`;
+}
+
 // --- Core Audit Execution (Explicit Click Only — ADR-0003) ---
 async function triggerAudit(actionType = 'review') {
   if (state.isBusy) return;
   syncEditorToCurrentVersion();
   const v = currentVersion();
+
+  // Step 0: Zero-Credit Input Sufficiency & Artifact Validity Gate ("lo", "module", gibberish, stub, track mismatch)
+  const sufficiency = checkInputSufficiencyGate({
+    track: state.track,
+    docMarkdown: v.markdown,
+  });
+  if (!sufficiency.sufficient) {
+    state.inputSufficiencyGate = sufficiency;
+    state.auditPayload = null;
+    state.scoreOutput = null;
+    state.findings = [];
+    state.awaitingRecheck = false;
+    els.missingLoBanner.hidden = true;
+    state.railTab = 'issues';
+    renderAll();
+    showToast(`${sufficiency.headline} (0 API credits used).`, 'info');
+    return;
+  }
+  state.inputSufficiencyGate = null;
 
   // Step 1: Zero-Credit Pre-Review Missing-LO Gate (ADR-0008)
   const gate = checkMissingLoGate({
@@ -417,6 +452,7 @@ async function triggerAudit(actionType = 'review') {
     });
 
     state.auditPayload = payload;
+    state.inputSufficiencyGate = null;
     state.awaitingRecheck = false;
     state.scoredVersionId = v.id;
     state.findingFilter = 'all';
@@ -909,6 +945,22 @@ function formatInlineMarkdown(escaped) {
 }
 
 function renderScoreCard(isStaleVersion = false) {
+  if (state.inputSufficiencyGate && !state.inputSufficiencyGate.sufficient) {
+    const g = state.inputSufficiencyGate;
+    els.scoreRingNum.textContent = '—';
+    els.scoreRingFill.style.strokeDashoffset = String(CIRCUMFERENCE);
+    els.scoreRingFill.style.stroke = 'var(--unverified-line)';
+    els.readinessBadge.className = 'status-chip status-chip--blocked';
+    els.readinessBadge.textContent = '⚠ Not Scorable · Needs Content';
+    els.scoreSplitLine.textContent = `${g.wordCount} word${
+      g.wordCount === 1 ? '' : 's'
+    } detected · 0 AI credits used`;
+    els.scoreSummaryText.textContent = g.message || 'Add learning-design content before scoring.';
+    els.dimensionBars.innerHTML = '';
+    els.srScoreLive.textContent = `Not scorable yet: ${g.headline}. Zero AI credits used.`;
+    return;
+  }
+
   if (!state.scoreOutput) {
     els.scoreRingNum.textContent = '—';
     els.scoreRingFill.style.strokeDashoffset = String(CIRCUMFERENCE);
@@ -1173,6 +1225,62 @@ function renderRailContent() {
     return;
   }
 
+  if (state.inputSufficiencyGate && !state.inputSufficiencyGate.sufficient) {
+    const g = state.inputSufficiencyGate;
+    const checklistHtml = Array.isArray(g.checklist) && g.checklist.length > 0
+      ? `<ul class="sufficiency-gate-card__list">${g.checklist
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join('')}</ul>`
+      : '';
+    els.railContent.innerHTML = `<section class="sufficiency-gate-card" role="region" aria-label="Input sufficiency guidance">
+      <div class="sufficiency-gate-card__head">
+        <h3 class="sufficiency-gate-card__title">⚠ ${escapeHtml(
+          g.headline || 'Not enough learning-design content to score yet',
+        )}</h3>
+        <span class="unit-tag">0 AI credits used</span>
+      </div>
+      <p class="sufficiency-gate-card__msg">${escapeHtml(g.message || '')}</p>
+      ${checklistHtml}
+      <div class="sufficiency-gate-card__actions">
+        ${
+          g.suggestedTrack === 'objectives_only'
+            ? `<button type="button" class="btn btn-primary btn-xs" data-gate-action="switch-to-lo">Switch to 1 · Objectives &amp; Score Now</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-emerald btn-xs" data-gate-action="insert-template">Insert Starter Template</button>
+        <button type="button" class="btn btn-xs" data-gate-action="load-sample">Load Calibrated Sample</button>
+      </div>
+    </section>`;
+
+    els.railContent.querySelectorAll('button[data-gate-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.gateAction;
+        if (act === 'switch-to-lo') {
+          state.track = 'objectives_only';
+          state.inputSufficiencyGate = null;
+          renderAll();
+          triggerAudit('review');
+        } else if (act === 'insert-template') {
+          const v = currentVersion();
+          if (v) {
+            v.markdown = buildTrackStarterTemplate(state.track);
+            els.markdownEditor.value = v.markdown;
+            state.inputSufficiencyGate = null;
+            state.viewMode = 'edit';
+            renderAll();
+            els.markdownEditor.focus();
+            showToast('Inserted starter template — customize it and click Run AI Audit!', 'success');
+          }
+        } else if (act === 'load-sample') {
+          const matchSample =
+            SAMPLE_DOCUMENTS.find((s) => s.track === state.track) || SAMPLE_DOCUMENTS[0];
+          loadSampleById(matchSample.id);
+        }
+      });
+    });
+    return;
+  }
+
   if (!state.auditPayload) {
     els.railContent.innerHTML = `<div class="empty-rail-state">
       Upload a <strong>.docx</strong>, <strong>.md</strong>, or <strong>.txt</strong> document (or choose one of the 4 calibrated samples), then click <strong>Run AI Audit</strong> to generate inline annotations and a deterministic /100 score.
@@ -1182,11 +1290,14 @@ function renderRailContent() {
 
   const visibleFindings = getFilteredFindings();
   if (visibleFindings.length === 0) {
+    const verifiedCount = state.scoreOutput?.completeness?.checksCounted ?? 0;
     els.railContent.innerHTML = `<div class="empty-rail-state">
       ${
         state.findingFilter === 'dismissed'
           ? 'No dismissed findings.'
-          : 'Zero active issues remaining in this view! Preview & save any staged fixes, or click <strong>Audit Prior Knowledge (+6 pts)</strong> to unlock full 100/100 readiness.'
+          : verifiedCount > 0
+            ? 'Zero active issues remaining in this view! Preview & save any staged fixes, or click <strong>Audit Prior Knowledge (+6 pts)</strong> to unlock full 100/100 readiness.'
+            : 'No verified rubric checks in this view yet — add complete instructional or assessment content and click <strong>Recheck</strong>.'
       }
     </div>`;
     return;
@@ -2244,6 +2355,19 @@ async function runPriorKnowledgeAuditFlow() {
   if (state.isBusy) return;
   syncEditorToCurrentVersion();
   const v = currentVersion();
+
+  const sufficiency = checkInputSufficiencyGate({
+    track: state.track,
+    docMarkdown: v.markdown,
+  });
+  if (!sufficiency.sufficient) {
+    state.inputSufficiencyGate = sufficiency;
+    state.railTab = 'issues';
+    renderAll();
+    showToast(`${sufficiency.headline} (0 API credits used).`, 'info');
+    return;
+  }
+  state.inputSufficiencyGate = null;
 
   setBusy(true, 'Auditing PK...');
   try {

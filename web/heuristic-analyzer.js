@@ -112,8 +112,14 @@ function analyzeObjectivesTrack(docMarkdown) {
       met.push('O1');
     }
 
-    // O2: Observable Bloom's action verb
+    // O2: Observable Bloom's action verb (flag both unobservable mental-state verbs AND verb-less topic/noun stubs!)
     const unobs = UNOBSERVABLE_VERB_MAP.find((u) => u.regex.test(cleanBody));
+    const hasObservableVerb =
+      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor)\b/i.test(
+        cleanBody,
+      );
+    const bodyWordCount = (cleanBody.match(/[A-Za-z]{2,}/g) || []).length;
+
     if (unobs) {
       const replacedBody = cleanBody.replace(unobs.regex, unobs.suggest);
       findings.push({
@@ -123,6 +129,16 @@ function analyzeObjectivesTrack(docMarkdown) {
         principle: "O2 · Observable Bloom's action verb",
         reason: `"${unobs.verb}" is an internal, unobservable state rather than an inspectable action (LLSS-LO-2, EdDesign Step 2). Specify the cognitive action learners perform to demonstrate mastery.`,
         replacement: b.text.replace(cleanBody, replacedBody),
+      });
+    } else if (bodyWordCount < 3 || (!hasObservableVerb && !findings.some((f) => f.check === 'O1'))) {
+      findings.push({
+        check: 'O2',
+        status: 'revise',
+        quote: b.text,
+        principle: "O2 · Observable Bloom's action verb",
+        reason:
+          'Topic fragment lacks an observable Bloom action verb specifying what learners do to demonstrate mastery.',
+        replacement: `- **LO:** Analyze and apply ${cleanBody.replace(/[.]+$/, '')} in an authentic scenario.`,
       });
     } else {
       met.push('O2');

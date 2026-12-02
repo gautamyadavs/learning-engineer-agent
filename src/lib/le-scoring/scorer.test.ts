@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 
 import {
   checkMissingLoGate,
+  checkInputSufficiencyGate,
   segmentObjectiveBlocks,
   normalizeQuestionFormat,
   computeTrackScore,
@@ -18,6 +19,7 @@ import {
   formatFixBriefMarkdown,
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
+import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
@@ -1803,6 +1805,106 @@ describe('v0.6.0 UX, zero-credit Evidence/Done-when guidance, 20-fix quota & dua
     assert.ok(synthOe.replacement.includes('**Analytic Scoring Rubric:**'));
   });
 });
+
+describe('Extreme & degenerate input sufficiency gate ("lo", "module", gibberish, casual prose & track mismatch)', () => {
+  it('blocks 1-word stubs ("lo", "module", "- module") and header-only placeholders at 0 API credits instead of awarding false scores', () => {
+    for (const stub of ['', 'lo', 'module', '- module', '1. quiz', '# Module 2: Learning Objectives\nTBD']) {
+      for (const track of ['objectives_only', 'assessment_quiz', 'lesson_activity', 'full_module'] as const) {
+        const res = checkInputSufficiencyGate({ track, docMarkdown: stub });
+        assert.equal(res.sufficient, false, `Stub "${stub}" on ${track} must not be scored`);
+        assert.equal(res.reasonCode, 'too_short');
+        assert.equal(res.llmCallsMade, 0);
+      }
+    }
+  });
+
+  it('blocks Lorem Ipsum, repeated word spam ("module module module..."), and keyboard-mash gibberish at 0 API credits', () => {
+    const lorem = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: '- Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do eiusmod.',
+    });
+    assert.equal(lorem.sufficient, false);
+    assert.equal(lorem.reasonCode, 'gibberish_or_placeholder');
+
+    const repeatedBoilerplate = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: 'module module module module module module module module module module',
+    });
+    assert.equal(repeatedBoilerplate.sufficient, false);
+
+    const repeatedDomain = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: 'regression regression regression regression regression regression regression regression',
+    });
+    assert.equal(repeatedDomain.sufficient, false);
+    assert.equal(repeatedDomain.reasonCode, 'gibberish_or_placeholder');
+
+    const mash = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: 'asdfghjkl qwertyuiop zxcvbnm dfghjkl cvbnmklp rtyghbnm',
+    });
+    assert.equal(mash.sufficient, false);
+    assert.equal(mash.reasonCode, 'gibberish_or_placeholder');
+  });
+
+  it('catches casual non-instructional chat, question-less quiz headers, and LO-only drafts pasted onto Track 4 (suggesting Track 1)', () => {
+    const casual = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: 'Hey team let us grab coffee tomorrow afternoon at Starbucks together.',
+    });
+    assert.equal(casual.sufficient, false);
+    assert.equal(casual.reasonCode, 'missing_track_structure');
+
+    const quizNoQuestions = checkInputSufficiencyGate({
+      track: 'assessment_quiz',
+      docMarkdown:
+        'Quiz Instructions: Please bring two sharpened pencils on Friday morning and keep your phones inside your backpacks.',
+    });
+    assert.equal(quizNoQuestions.sufficient, false);
+    assert.equal(quizNoQuestions.reasonCode, 'missing_track_structure');
+
+    const loOnlyOnModule = checkInputSufficiencyGate({
+      track: 'full_module',
+      docMarkdown:
+        '## Module Learning Objectives\n- **LO1:** Classify experimental vs. observational designs.\n- **LO2:** Diagnose heteroscedasticity in residual plots.',
+    });
+    assert.equal(loOnlyOnModule.sufficient, false);
+    assert.equal(loOnlyOnModule.reasonCode, 'track_mismatch');
+    assert.equal(loOnlyOnModule.suggestedTrack, 'objectives_only');
+  });
+
+  it('passes all 5 Studio calibration samples and concise valid single-LO drafts, and never awards Ready on empty LLM payloads', () => {
+    for (const sample of SAMPLE_DOCUMENTS) {
+      const gate = checkInputSufficiencyGate({
+        track: sample.track,
+        docMarkdown: sample.markdown,
+      });
+      assert.equal(gate.sufficient, true, `Sample ${sample.id} must pass sufficiency gate`);
+    }
+
+    const conciseBadLo = checkInputSufficiencyGate({
+      track: 'objectives_only',
+      docMarkdown: 'Students will understand linear regression residuals.',
+    });
+    assert.equal(conciseBadLo.sufficient, true, 'Concise flawed LO must pass gate so O2 flags "understand"');
+
+    // Defense-in-depth: even if an upstream model ever returned empty results[], normalizeModelReviewPayload must NEVER grant Ready or 94/100!
+    for (const track of ['objectives_only', 'lesson_activity', 'full_module'] as const) {
+      const emptyNorm = normalizeModelReviewPayload({ results: [], questions: [] }, track, rubric, 'test');
+      const score = computeTrackScore({
+        rubric,
+        track,
+        loContextSatisfied: true,
+        expectedUnitsByType: emptyNorm.expectedUnitsByType,
+        unitResults: emptyNorm.results,
+        questions: emptyNorm.questions,
+      });
+      assert.equal(score.ready, false, `Empty payload on ${track} must never be marked Ready`);
+      assert.ok(score.displayScore < 50, `Empty payload on ${track} must never receive a high score (${score.displayScore})`);
+    }
+  });
+});
+
 
 
 
