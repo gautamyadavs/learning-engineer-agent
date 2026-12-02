@@ -44,6 +44,7 @@ const state = {
   viewMode: 'edit', // 'edit' | 'annotated'
   railTab: 'issues', // 'issues' | 'rubric' | 'kcs' | 'pk'
   findingFilter: 'all', // 'all' | 'high' | 'medium' | 'low' | 'autofix' | ...
+  expandedImpactTiers: new Set(), // 'high' | 'medium' | 'low' drawers expanded beyond Top 3
   editingFindingId: null, // finding id currently open in inline Edit Fix drawer
   generatingFindingIds: new Set(), // finding ids currently calling AI Write Fix API
   versions: [], // [{ id, label, title, markdown, linkedLoMarkdown, sampleOriginId? }]
@@ -312,6 +313,7 @@ function resetAuditStateForNewDoc() {
   state.scoredVersionId = null;
   state.findings = [];
   state.findingFilter = 'all';
+  state.expandedImpactTiers = new Set();
   state.editingFindingId = null;
   state.activeFindingId = null;
   state.kcDecisions = {};
@@ -515,6 +517,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
       category: classifyFindingCategory(item.check),
       impact: guidance.impact, // 'high' | 'medium' | 'low'
       impactRank: guidance.impactRank, // 1 | 2 | 3
+      checkPoints: Number(spec?.points_by_track?.[state.track] || 0),
       isBlocker,
       status: item.status, // 'revise' | 'unverified' | 'minor_risk'
       unit: item.unit,
@@ -535,11 +538,12 @@ function buildFlattenedFindings(docMarkdown, payload) {
     };
   });
 
-  // Sort by Ready-Blockers (S3 & I1) -> Impact (High -> Medium -> Low) -> Upstream priority
+  // Strict Impact-First Sort: High (1, with Ready-Blockers S3/I1 first) -> Medium (2) -> Low (3) -> Track Point Weight -> Upstream
   built.sort((a, b) => {
+    if (a.impactRank !== b.impactRank) return a.impactRank - b.impactRank;
     const blockerDiff = Number(b.isBlocker) - Number(a.isBlocker);
     if (blockerDiff !== 0) return blockerDiff;
-    if (a.impactRank !== b.impactRank) return a.impactRank - b.impactRank;
+    if (b.checkPoints !== a.checkPoints) return b.checkPoints - a.checkPoints;
     return upstreamPriorityRank(a.check) - upstreamPriorityRank(b.check);
   });
 
@@ -555,6 +559,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
     }
   });
 
+  state.expandedImpactTiers = new Set();
   state.findings = built;
 }
 
@@ -1191,168 +1196,285 @@ function renderRailContent() {
   const stagedAiFixes = countUnchargedStagedAiFixes();
   const newAiQuotaExhausted = isQuotaExhaustedForNewAiFix(quotaState, stagedAiFixes);
 
-  els.railContent.innerHTML = visibleFindings
-    .map((f) => {
-      const impactLabel =
-        f.impact === 'high'
-          ? 'Impact: High'
-          : f.impact === 'medium'
-            ? 'Impact: Medium'
-            : 'Impact: Low';
-      const impactClass = `impact-pill impact-pill--${f.impact}`;
+  const renderSingleCard = (f) => {
+    const impactLabel =
+      f.impact === 'high'
+        ? 'Impact: High'
+        : f.impact === 'medium'
+          ? 'Impact: Medium'
+          : 'Impact: Low';
+    const impactClass = `impact-pill impact-pill--${f.impact}`;
 
-      const pillMod =
-        f.decision === 'accepted'
-          ? 'check-pill--accepted'
-          : f.status === 'unverified'
-            ? 'check-pill--unverified'
-            : f.status === 'minor_risk'
-               ? 'check-pill--minor_risk'
-               : '';
-      const statusText =
-        f.decision === 'accepted'
-          ? `${f.check} · Staged ✓`
-          : f.decision === 'dismissed'
-            ? `${f.check} · Dismissed`
-            : f.status === 'minor_risk'
-              ? `${f.check} · Advisory`
-              : f.status === 'unverified'
-                ? `${f.check} · Unverified`
-                : f.check;
+    const pillMod =
+      f.decision === 'accepted'
+        ? 'check-pill--accepted'
+        : f.status === 'unverified'
+          ? 'check-pill--unverified'
+          : f.status === 'minor_risk'
+            ? 'check-pill--minor_risk'
+            : '';
+    const statusText =
+      f.decision === 'accepted'
+        ? `${f.check} · Staged ✓`
+        : f.decision === 'dismissed'
+          ? `${f.check} · Dismissed`
+          : f.status === 'minor_risk'
+            ? `${f.check} · Advisory`
+            : f.status === 'unverified'
+              ? `${f.check} · Unverified`
+              : f.check;
 
-      const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
-      const quotaLocked = hasFix
-        ? isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
-        : newAiQuotaExhausted;
-      const isEditingThis = state.editingFindingId === f.id;
-      const isGeneratingThis = state.generatingFindingIds.has(f.id);
-      const freeFixesLeft = Math.max(0, quotaState.remaining - stagedAiFixes);
+    const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
+    const quotaLocked = hasFix
+      ? isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
+      : newAiQuotaExhausted;
+    const isEditingThis = state.editingFindingId === f.id;
+    const isGeneratingThis = state.generatingFindingIds.has(f.id);
+    const freeFixesLeft = Math.max(0, quotaState.remaining - stagedAiFixes);
 
-      let fixAreaHtml = '';
-      if (isEditingThis) {
-        fixAreaHtml = `<div class="inline-fix-editor">
-          <label for="edit-fix-box-${f.id}">Write or customize replacement text (0 shared credits):</label>
-          <textarea id="edit-fix-box-${f.id}" class="inline-fix-textarea">${escapeHtml(
-            !quotaLocked && typeof f.replacement === 'string' ? f.replacement : f.quote,
-          )}</textarea>
-          <div class="inline-fix-editor__btns">
-            <button type="button" class="btn btn-xs" data-action="cancel-edit" data-id="${f.id}">Cancel</button>
-            <button type="button" class="btn btn-emerald btn-xs" data-action="save-edit" data-id="${f.id}">Save &amp; Stage Fix</button>
-          </div>
-        </div>`;
-      } else if (quotaLocked) {
-        // Grammarly Screenshot 4 UX: Blurred AI Rewrite + Unlock for $0 (Link API Key)
-        fixAreaHtml = `<div class="pro-fix-box">
-          <div class="pro-fix-header">
-            <span><span class="pro-fix-star">★</span> Unlock unlimited AI fixes</span>
-            <span>Shared pilot cap (${quotaState.limit}/${quotaState.limit})</span>
-          </div>
-          <div class="pro-fix-body">
-            <div class="pro-fix-blur" aria-hidden="true">
-              Updated candidate rewrite aligned to ${escapeHtml(f.check)} rubric criterion and target Learning Objective...
-            </div>
-            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
-              <button type="button" class="btn btn-xs btn-unlock-zero" data-action="unlock-key" data-id="${f.id}">
-                Unlock for $0 · Link Your API Key
-              </button>
-              <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">
-                Edit Manually
-              </button>
-            </div>
-          </div>
-        </div>`;
-      } else if (hasFix) {
-        // Grammarly Screenshot 3 UX: Free Pilot Sample Banner (when on shared proxy) + Clean Diff
-        const sampleBanner = !quotaState.unlimited
-          ? `<div class="pro-fix-header" style="border-radius:6px 6px 0 0;margin-bottom:-1px">
-              <span><span class="pro-fix-star">★</span> Pilot AI suggestion · Free sample</span>
-              <span>${freeFixesLeft} of ${quotaState.limit} left</span>
-            </div>`
-          : '';
-        fixAreaHtml = `<div style="margin:8px 0 11px">
-          ${sampleBanner}
-          <div class="diff-snippet" style="margin:0;${sampleBanner ? 'border-radius:0 0 6px 6px' : ''}">
-            <span class="diff-del">${escapeHtml(f.quote)}</span>
-            <span class="diff-add">${escapeHtml(f.replacement || '[Remove line]')}</span>
-          </div>
-        </div>`;
-      } else if (f.quote) {
-        fixAreaHtml = `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`;
-      }
-
-      const blockerTitle =
-        f.check === 'I1'
-          ? 'Blocks Ready (>= 80) badge until I1 domain, worked-step, or inline-key error is resolved'
-          : 'Blocks Ready (>= 80) badge until S3 answer key/rubric is defensible';
-
-      return `<article class="finding-card ${f.isBlocker ? 'finding-card--blocker' : ''} ${
-        state.activeFindingId === f.id ? 'is-active' : ''
-      }" id="card-${f.id}" data-finding-id="${f.id}">
-        <div class="finding-card__head-row">
-          <div class="finding-card__rank-title">
-            <span class="finding-rank-num" aria-label="Priority ${f.rank}">${f.rank}</span>
-            <h3 class="finding-card__title" style="margin:0">${escapeHtml(f.title)}</h3>
-          </div>
-          <span class="${impactClass}">${escapeHtml(impactLabel)}</span>
+    let fixAreaHtml = '';
+    if (isEditingThis) {
+      fixAreaHtml = `<div class="inline-fix-editor">
+        <label for="edit-fix-box-${f.id}">Write or customize replacement text (0 shared credits):</label>
+        <textarea id="edit-fix-box-${f.id}" class="inline-fix-textarea">${escapeHtml(
+          !quotaLocked && typeof f.replacement === 'string' ? f.replacement : f.quote,
+        )}</textarea>
+        <div class="inline-fix-editor__btns">
+          <button type="button" class="btn btn-xs" data-action="cancel-edit" data-id="${f.id}">Cancel</button>
+          <button type="button" class="btn btn-emerald btn-xs" data-action="save-edit" data-id="${f.id}">Save &amp; Stage Fix</button>
         </div>
-        <div class="finding-card__top" style="margin-bottom:8px">
-          <div class="finding-card__badges">
-            <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
-            ${f.isBlocker ? `<span class="blocker-tag" title="${escapeHtml(blockerTitle)}">Ready Blocker</span>` : ''}
+      </div>`;
+    } else if (quotaLocked) {
+      fixAreaHtml = `<div class="pro-fix-box">
+        <div class="pro-fix-header">
+          <span><span class="pro-fix-star">★</span> Unlock unlimited AI fixes</span>
+          <span>Shared pilot cap (${quotaState.limit}/${quotaState.limit})</span>
+        </div>
+        <div class="pro-fix-body">
+          <div class="pro-fix-blur" aria-hidden="true">
+            Updated candidate rewrite aligned to ${escapeHtml(f.check)} rubric criterion and target Learning Objective...
           </div>
-          <span class="unit-tag">${escapeHtml(f.unitLabel)}</span>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-xs btn-unlock-zero" data-action="unlock-key" data-id="${f.id}">
+              Unlock for $0 · Link Your API Key
+            </button>
+            <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">
+              Edit Manually
+            </button>
+          </div>
         </div>
-        <div class="finding-meta-block">
-          <p class="finding-done-when">
-            <strong>Done when:</strong> ${escapeHtml(f.doneWhen)}${
-              f.solverNote ? ` <em>(${escapeHtml(f.solverNote)})</em>` : ''
-            }
-          </p>
-          <p class="finding-evidence">
-            <strong>Evidence:</strong> ${escapeHtml(f.evidence)}
-          </p>
+      </div>`;
+    } else if (hasFix) {
+      const sampleBanner = !quotaState.unlimited
+        ? `<div class="pro-fix-header" style="border-radius:6px 6px 0 0;margin-bottom:-1px">
+            <span><span class="pro-fix-star">★</span> Pilot AI suggestion · Free sample</span>
+            <span>${freeFixesLeft} of ${quotaState.limit} left</span>
+          </div>`
+        : '';
+      fixAreaHtml = `<div style="margin:8px 0 11px">
+        ${sampleBanner}
+        <div class="diff-snippet" style="margin:0;${sampleBanner ? 'border-radius:0 0 6px 6px' : ''}">
+          <span class="diff-del">${escapeHtml(f.quote)}</span>
+          <span class="diff-add">${escapeHtml(f.replacement || '[Remove line]')}</span>
         </div>
-        ${fixAreaHtml}
-        <div class="finding-card__actions">
-          ${
-            f.decision === 'dismissed'
-              ? `<button type="button" class="btn btn-primary btn-xs" data-action="restore" data-id="${f.id}">Restore Finding</button>`
-              : `
-                ${
-                  hasFix && !quotaLocked
-                    ? f.decision === 'accepted'
-                      ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Undo Stage</button>`
-                      : `<button type="button" class="btn btn-emerald btn-xs" data-action="accept" data-id="${f.id}">Accept Fix</button>`
-                    : ''
-                }
-                ${
-                  !hasFix && !quotaLocked && !isEditingThis
-                    ? `<button type="button" class="btn btn-ai-fix btn-xs" data-action="generate-ai-fix" data-id="${
-                        f.id
-                      }" ${isGeneratingThis ? 'disabled' : ''}>${
-                        isGeneratingThis ? '⏳ Writing Fix…' : '✨ Write Fix'
-                      }</button>`
-                    : ''
-                }
-                ${
-                  !isEditingThis && !quotaLocked
-                    ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">${
-                        hasFix ? 'Edit Fix' : 'Edit Manually'
-                      }</button>`
-                    : ''
-                }
-                ${
-                  f.range
-                    ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}">Go to quote →</button>`
-                    : ''
-                }
-                <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}">Dismiss</button>
-              `
+      </div>`;
+    } else if (f.quote) {
+      fixAreaHtml = `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`;
+    }
+
+    const blockerTitle =
+      f.check === 'I1'
+        ? 'Blocks Ready (>= 80) badge until I1 domain, worked-step, or inline-key error is resolved'
+        : 'Blocks Ready (>= 80) badge until S3 answer key/rubric is defensible';
+
+    return `<article class="finding-card ${f.isBlocker ? 'finding-card--blocker' : ''} ${
+      state.activeFindingId === f.id ? 'is-active' : ''
+    }" id="card-${f.id}" data-finding-id="${f.id}">
+      <div class="finding-card__head-row">
+        <div class="finding-card__rank-title">
+          <span class="finding-rank-num" aria-label="Priority ${f.rank}">${f.rank}</span>
+          <h3 class="finding-card__title" style="margin:0">${escapeHtml(f.title)}</h3>
+        </div>
+        <span class="${impactClass}">${escapeHtml(impactLabel)}</span>
+      </div>
+      <div class="finding-card__top" style="margin-bottom:8px">
+        <div class="finding-card__badges">
+          <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
+          ${f.isBlocker ? `<span class="blocker-tag" title="${escapeHtml(blockerTitle)}">Ready Blocker</span>` : ''}
+        </div>
+        <span class="unit-tag">${escapeHtml(f.unitLabel)}</span>
+      </div>
+      <div class="finding-meta-block">
+        <p class="finding-done-when">
+          <strong>Done when:</strong> ${escapeHtml(f.doneWhen)}${
+            f.solverNote ? ` <em>(${escapeHtml(f.solverNote)})</em>` : ''
           }
-        </div>
-      </article>`;
-    })
-    .join('');
+        </p>
+        <p class="finding-evidence">
+          <strong>Evidence:</strong> ${escapeHtml(f.evidence)}
+        </p>
+      </div>
+      ${fixAreaHtml}
+      <div class="finding-card__actions">
+        ${
+          f.decision === 'dismissed'
+            ? `<button type="button" class="btn btn-primary btn-xs" data-action="restore" data-id="${f.id}">Restore Finding</button>`
+            : `
+              ${
+                hasFix && !quotaLocked
+                  ? f.decision === 'accepted'
+                    ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Undo Stage</button>`
+                    : `<button type="button" class="btn btn-emerald btn-xs" data-action="accept" data-id="${f.id}">Accept Fix</button>`
+                  : ''
+              }
+              ${
+                !hasFix && !quotaLocked && !isEditingThis
+                  ? `<button type="button" class="btn btn-ai-fix btn-xs" data-action="generate-ai-fix" data-id="${
+                      f.id
+                    }" ${isGeneratingThis ? 'disabled' : ''}>${
+                      isGeneratingThis ? '⏳ Writing Fix…' : '✨ Write Fix'
+                    }</button>`
+                  : ''
+              }
+              ${
+                !isEditingThis && !quotaLocked
+                  ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">${
+                      hasFix ? 'Edit Fix' : 'Edit Manually'
+                    }</button>`
+                  : ''
+              }
+              ${
+                f.range
+                  ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}">Go to quote →</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}">Dismiss</button>
+            `
+        }
+      </div>
+    </article>`;
+  };
+
+  // Dismissed tab renders flat list; active views show Top 3 Highest-Impact first + expandable High/Medium/Low drawers
+  if (state.findingFilter === 'dismissed') {
+    els.railContent.innerHTML = `<div class="findings-list">${visibleFindings
+      .map(renderSingleCard)
+      .join('')}</div>`;
+  } else {
+    const TOP_FOCUS_COUNT = 3;
+    const topThree = visibleFindings.slice(0, TOP_FOCUS_COUNT);
+    const remaining = visibleFindings.slice(TOP_FOCUS_COUNT);
+
+    const tierBuckets = [
+      {
+        key: 'high',
+        badge: 'Impact: High',
+        title: topThree.some((x) => x.impact === 'high')
+          ? 'More High-Impact Fixes'
+          : 'High-Impact Fixes',
+        items: remaining.filter((x) => x.impact === 'high'),
+      },
+      {
+        key: 'medium',
+        badge: 'Impact: Medium',
+        title: topThree.some((x) => x.impact === 'medium')
+          ? 'More Medium-Impact Fixes'
+          : 'Medium-Impact Fixes',
+        items: remaining.filter((x) => x.impact === 'medium'),
+      },
+      {
+        key: 'low',
+        badge: 'Impact: Low',
+        title: topThree.some((x) => x.impact === 'low')
+          ? 'More Low-Impact Fixes'
+          : 'Low-Impact Fixes',
+        items: remaining.filter((x) => x.impact === 'low'),
+      },
+    ].filter((b) => b.items.length > 0);
+
+    const allRemainingOpen =
+      tierBuckets.length > 0 && tierBuckets.every((b) => state.expandedImpactTiers.has(b.key));
+    const expandedVisibleCount =
+      topThree.length +
+      tierBuckets.reduce(
+        (acc, b) => acc + (state.expandedImpactTiers.has(b.key) ? b.items.length : 0),
+        0,
+      );
+
+    const focusBannerHtml = `<div class="top3-focus-banner">
+      <div class="top3-focus-banner__text">
+        <strong>Top ${topThree.length} Highest-Impact ${
+          topThree.length === 1 ? 'Suggestion' : 'Suggestions'
+        }</strong>
+        <span>Showing ${expandedVisibleCount} of ${visibleFindings.length} ranked High → Medium → Low</span>
+      </div>
+      ${
+        remaining.length > 0
+          ? `<button type="button" class="btn btn-xs" data-tier-toggle="all" aria-expanded="${String(
+              allRemainingOpen,
+            )}">${
+              allRemainingOpen ? '▴ Collapse to Top 3' : `▾ Expand All (+${remaining.length})`
+            }</button>`
+          : ''
+      }
+    </div>`;
+
+    const drawersHtml = tierBuckets
+      .map((b) => {
+        const isOpen = state.expandedImpactTiers.has(b.key);
+        return `<section class="impact-tier-drawer ${isOpen ? 'is-open' : ''}">
+          <button
+            type="button"
+            class="impact-tier-toggle"
+            data-tier-toggle="${b.key}"
+            aria-expanded="${String(isOpen)}"
+          >
+            <span class="impact-tier-toggle__left">
+              <span class="impact-tier-chevron" aria-hidden="true">${isOpen ? '▾' : '▸'}</span>
+              <span class="impact-pill impact-pill--${b.key}">${escapeHtml(b.badge)}</span>
+              <span class="impact-tier-toggle__title">${escapeHtml(b.title)} (${b.items.length})</span>
+            </span>
+            <span class="impact-tier-count">${
+              isOpen ? 'Hide' : `Expand +${b.items.length}`
+            }</span>
+          </button>
+          ${
+            isOpen
+              ? `<div class="impact-tier-body">${b.items.map(renderSingleCard).join('')}</div>`
+              : ''
+          }
+        </section>`;
+      })
+      .join('');
+
+    els.railContent.innerHTML = `${focusBannerHtml}<div class="findings-list">${topThree
+      .map(renderSingleCard)
+      .join('')}</div>${drawersHtml}`;
+  }
+
+  els.railContent.querySelectorAll('button[data-tier-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.tierToggle;
+      if (key === 'all') {
+        const activeRem = visibleFindings.slice(3);
+        const nonEmptyKeys = ['high', 'medium', 'low'].filter((k) =>
+          activeRem.some((x) => x.impact === k),
+        );
+        const everyOpen = nonEmptyKeys.every((k) => state.expandedImpactTiers.has(k));
+        if (everyOpen) {
+          state.expandedImpactTiers.clear();
+        } else {
+          nonEmptyKeys.forEach((k) => state.expandedImpactTiers.add(k));
+        }
+      } else if (state.expandedImpactTiers.has(key)) {
+        state.expandedImpactTiers.delete(key);
+      } else {
+        state.expandedImpactTiers.add(key);
+      }
+      renderRailContent();
+    });
+  });
 
   els.railContent.querySelectorAll('button[data-action]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -2004,10 +2126,17 @@ function focusFindingInRail(findingId) {
   state.activeFindingId = findingId;
   state.railTab = 'issues';
   const target = state.findings.find((x) => x.id === findingId);
-  if (target && target.decision !== 'dismissed' && state.findingFilter !== 'all') {
-    const visible = getFilteredFindings();
-    if (!visible.some((x) => x.id === findingId)) {
-      state.findingFilter = 'all';
+  if (target && target.decision !== 'dismissed') {
+    if (state.findingFilter !== 'all') {
+      const visible = getFilteredFindings();
+      if (!visible.some((x) => x.id === findingId)) {
+        state.findingFilter = 'all';
+      }
+    }
+    const finalVisible = getFilteredFindings();
+    const pos = finalVisible.findIndex((x) => x.id === findingId);
+    if (pos >= 3) {
+      state.expandedImpactTiers.add(target.impact);
     }
   }
   renderAll();
