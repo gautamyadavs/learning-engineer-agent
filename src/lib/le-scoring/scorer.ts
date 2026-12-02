@@ -7,7 +7,7 @@
  * (DG-01..04 per Yue Dev Decisions D9), dual unverified denominator modes +
  * completeness telemetry (D6/D7), Export Fix Brief formatter, KLI Knowledge
  * Component scope check, and Prior Knowledge Audit + 3-path Gap Resolution
- * engine for the Learning Engineer (LE) Agent (v0.5.1).
+ * engine for the Learning Engineer (LE) Agent (v0.6.0).
  *
  * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0012, and
  * docs/rubric/rubric-v0.3.json while preserving ADR-0001..0004.

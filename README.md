@@ -1,10 +1,10 @@
-# Learning Engineer (LE) Agent — Protected Pilot Studio & Rubric `v0.5.1`
+# Learning Engineer (LE) Agent — Protected Pilot Studio & Rubric `v0.6.0`
 
 **Live Protected Pilot Studio:** [https://gautamyadavs.github.io/learning-engineer-agent/](https://gautamyadavs.github.io/learning-engineer-agent/)
 
-Password-protected, WCAG 2.2 AA accessible learning-engineering annotation studio, canonical 100-point rubric specification (`v0.5.1` — all 4 tracks calibrated + unscored upstream Design Goals `DG-01..04` = 114 checks), model-independent deterministic scoring engine (supporting both standalone completeness and Yue `D6` unverified denominator modes), 1-click **Export Fix Brief**, KLI Knowledge Component (`KC`) scope reconciliation, and two-level Prior Knowledge Audit (`PK-1`).
+Password-protected, WCAG 2.2 AA accessible learning-engineering annotation studio, canonical 100-point rubric specification (`v0.6.0` — all 4 tracks calibrated + unscored upstream Design Goals `DG-01..04` = 114 checks), zero-credit canonical **Evidence + `Done when:` + `Impact: High/Medium/Low`** guidance library, **20-fix shared pilot credit cap** with `$0` personal RAM-only API key unlock, model-independent deterministic scoring engine, 1-click **Export Fix Brief**, KLI Knowledge Component (`KC`) scope reconciliation, and dual-source Prior Knowledge Audit (`PK-1`) with item **`Delete`** exclusion.
 
-## Supported Evaluation Tracks (`v0.5.1` — All 4 Tracks Live)
+## Supported Evaluation Tracks (`v0.6.0` — All 4 Tracks Live)
 
 | Track | ID | Budget (`/100`) | Status |
 | --- | --- | --- | --- |
@@ -19,14 +19,13 @@ Password-protected, WCAG 2.2 AA accessible learning-engineering annotation studi
    - The Studio UI stays hidden and `inert` behind a `120,000`-iteration `PBKDF2-HMAC-SHA256` passcode gate until unlocked.
    - Plaintext passcodes are never committed to Git; rotate anytime via `npm run set-passcode -- "NewPasscode"`.
    - One-click **`Lock`** button wipes active tab memory immediately.
-2. **LLM-Independent Core + Gemini Pilot Default ([`proxy/cloudflare-worker.js`](./proxy/cloudflare-worker.js), [`docs/llm-pilot-setup-guide.md`](./docs/llm-pilot-setup-guide.md)):**
-   - Rubric definitions and `/100` scoring (`src/lib/le-scoring/scorer.ts`) are 100% vendor-neutral.
-   - **Google Gemini (`gemini-2.5-flash`)** is pre-configured for pilot testing, alongside a built-in OpenAI-compatible adapter (`LLM_PROVIDER = "openai_compatible"`).
-   - Server-side proxy enforces CORS allowlisting (`https://gautamyadavs.github.io`), constant-time `SHARED_ACCESS_CODE` verification (`X-LE-Access-Code`), per-IP + daily global rate caps, and a `PAUSE_AUDITS` kill switch.
+2. **20-Fix Shared Credit Cap + `$0` Personal RAM-Only API Key Unlock ([`web/ai-service.js`](./web/ai-service.js), [`proxy/cloudflare-worker.js`](./proxy/cloudflare-worker.js)):**
+   - First **20 AI rewrite fixes** run on shared pilot credits (`★ Pilot AI suggestion · Free sample`); fix `21+` blurs AI rewrites while keeping **Impact**, **Evidence**, and **`Done when:`** visible at 0 credit cost, with a 1-click **`Unlock for $0 · Link Your API Key`** modal.
+   - Linking a personal Gemini or OpenAI-compatible API key holds it strictly in ephemeral JavaScript RAM (`x-goog-api-key` TLS header direct to Google—never written to `localStorage`, cookies, URLs, or our proxy) and bypasses the shared proxy completely.
+   - Canonical peer-reviewed **Evidence** and **`Done when:`** completion sentences for all 114 checks live locally in [`web/check-guidance.js`](./web/check-guidance.js), eliminating vague LLM prose filler and cutting output token usage by ~60%.
 3. **Explicit Human-in-the-Loop Authoring & Cross-Team Reconciliation (`ADR-0003`, `ADR-0008`–`0012`):**
    - Nothing runs automatically—authors explicitly click **`Run AI Audit`**, customize or accept fixes (`Edit Fix` / `Accept Fix`), inspect line diffs in **`Preview Diff & Save New Version`**, export a tool-agnostic **`Export Fix Brief (.md)`**, and click **`Recheck`** separately.
-   - Zero-credit Missing-LO Pre-Review Gate pauses before spending any LLM calls when an uploaded quiz, lesson, or module lacks target Learning Objectives.
-   - Track 4 (`full_module`) audits the complete Backward-Design triangle (`O1–O7`, `A1–A5`, `I1–I4`, `P1–P5`, `C1–C5` + `M1–M2`), enforces dual `I1` + `S3` accuracy Ready gates, and never mandates a separate end-of-module checkpoint quiz—automatically renormalizing `70 → 94` visible points when a module uses embedded formative practice without a separate summative quiz.
+   - Dual-source **Prior Knowledge Audit (`PK-1`)** scans both Target Learning Objectives and the Assessment/Lesson Bank, tagging each prerequisite's source and offering **`✕ Delete`** to exclude unneeded prerequisites outright.
 
 ## Repository Layout
 
@@ -35,25 +34,26 @@ index.html                        Protected GitHub Pages Annotation Studio (All 
 styles.css                        WCAG 2.2 AA editorial design system
 web/
   auth-gate.js                    120k-iteration PBKDF2-SHA256 pilot passcode gate
-  app.js                          Studio controller, ARIA keyboard/modal manager, Fix Brief & diff versioning
-  ai-service.js                   Provider-agnostic LLM client (Gemini pilot default) + sanitizer
-  heuristic-analyzer.js           Offline client-side rubric parser & quote anchorer (Tracks 1–4)
+  app.js                          Studio controller, Impact/Evidence/Done-when UX, 20-fix cap & diff versioning
+  check-guidance.js               Zero-credit canonical Impact, peer-reviewed Evidence & Done-when for all 114 checks
+  ai-service.js                   Provider-agnostic LLM client, RAM-only personal key unlock & FB-S1 deduplicator
+  heuristic-analyzer.js           Offline client-side rubric parser & dual-source PK analyzer (Tracks 1–4)
   docx-loader.js                  Zero-dependency browser .docx / .md / Google Docs HTML converter
   scorer.js                       Auto-synced browser build of src/lib/le-scoring/scorer.ts
-  rubric-v0.3.json                Auto-synced copy of docs/rubric/rubric-v0.3.json (v0.5.1)
+  rubric-v0.3.json                Auto-synced copy of docs/rubric/rubric-v0.3.json (v0.6.0)
 proxy/
-  cloudflare-worker.js            Provider-agnostic edge proxy (Gemini + OpenAI-compatible, v0.5.1)
+  cloudflare-worker.js            Provider-agnostic edge proxy (Gemini + OpenAI-compatible, v0.6.0)
   wrangler.toml                   Proxy CORS, rate limits & model configuration
 scripts/
   set-passcode.mjs                CLI tool to rotate PBKDF2 salt & hash in web/config.js
   sync-browser-scorer.mjs         Compiles scorer.ts & copies rubric JSON to web/
 src/
   lib/le-scoring/
-    scorer.ts                     Canonical TypeScript deterministic scoring & PK engine (v0.5.1)
-    scorer.test.ts                26-test unit & real-course Drive calibration suite (All 4 Tracks + ADR-0012)
+    scorer.ts                     Canonical TypeScript deterministic scoring & PK engine (v0.6.0)
+    scorer.test.ts                30-test unit, UX guidance, quota & Drive calibration suite (All 4 Tracks + v0.6.0)
 docs/
   llm-pilot-setup-guide.md        Step-by-step Gemini API linking & pilot passcode guide
-  rubric/rubric-v0.3.json         Canonical v0.5.1 machine-readable rubric (114 checks: 110 scored + DG-01..04)
+  rubric/rubric-v0.3.json         Canonical v0.6.0 machine-readable rubric (114 checks: 110 scored + DG-01..04)
   decisions/                      Architecture & Rubric Decision Records (ADRs 0001–0012)
 ```
 

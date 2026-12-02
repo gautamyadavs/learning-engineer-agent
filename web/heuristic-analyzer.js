@@ -1768,9 +1768,19 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
   };
 }
 
-export function generateDeterministicPriorKnowledge({ track, docMarkdown, seededPrerequisites = [], suppressedOutOfScope = [] }) {
+export function generateDeterministicPriorKnowledge({
+  track,
+  docMarkdown,
+  linkedLoMarkdown = '',
+  seededPrerequisites = [],
+  suppressedOutOfScope = [],
+}) {
   const suppressedSet = new Set(suppressedOutOfScope.map((s) => s.toLowerCase()));
-  const candidates = [...seededPrerequisites];
+  const candidates = seededPrerequisites.map((item) => ({
+    ...item,
+    sourceType: item.sourceType || 'objective',
+  }));
+  const combinedText = [linkedLoMarkdown, docMarkdown].filter(Boolean).join('\n\n');
 
   const rules = [
     {
@@ -1801,17 +1811,16 @@ export function generateDeterministicPriorKnowledge({ track, docMarkdown, seeded
       test: /\bresidual|heteroscedastic|ordinary\s+least\s+squares|regression|y_hat\b/i,
       pkId: 'pk-lin-reg',
       statement: 'Compute predicted values (y_hat) and interpret slope/intercept in single-variable linear equations',
-      kliType: 'skill',
-      unit: track === 'objectives_only' ? 'LO1' : 'Q5',
+      kliMapped: 'skill',
+      unit: track === 'objectives_only' ? 'LO1' : 'Assessment Q5',
       whyNeeded: 'Diagnosing residual plots or computing e_i = y_i - y_hat_i assumes fluency with fitted linear predictions.',
     },
     {
       test: /\brubric|criterion-referenced|analytic\s+rubric\b/i,
       pkId: 'pk-rubric-lit',
       statement: 'Distinguish analytic rubric criteria and performance descriptors from holistic letter grades',
-      kliType: 'concept',
       kliMapped: 'fact',
-      unit: track === 'objectives_only' ? 'LO5' : 'Q1',
+      unit: track === 'objectives_only' ? 'LO5' : 'Assessment Q1',
       whyNeeded: 'Evaluating whether AI comments match rubric criteria assumes familiarity with analytic rubric structure.',
     },
     {
@@ -1819,7 +1828,7 @@ export function generateDeterministicPriorKnowledge({ track, docMarkdown, seeded
       pkId: 'pk-kli-basics',
       statement: 'Define Knowledge Components (Facts, Skills, Principles) as mental building blocks inferred from observable tasks',
       kliMapped: 'principle',
-      unit: 'Q3',
+      unit: track === 'objectives_only' ? 'LO2' : 'Assessment Q3',
       whyNeeded: 'Classifying instructional tasks by KLI category assumes baseline familiarity with KLI terminology.',
     },
     {
@@ -1835,18 +1844,31 @@ export function generateDeterministicPriorKnowledge({ track, docMarkdown, seeded
       pkId: 'pk-hyp-testing',
       statement: 'Distinguish Type I error (alpha), Type II error (beta), and sampling variability in hypothesis testing',
       kliMapped: 'principle',
-      unit: 'Q2',
+      unit: track === 'objectives_only' ? 'LO2' : 'Assessment Q2',
       whyNeeded: 'Sequencing a statistical power analysis presupposes foundational null-hypothesis testing concepts.',
     },
   ];
 
   for (const r of rules) {
-    if (r.test.test(docMarkdown) && !suppressedSet.has(r.statement.toLowerCase())) {
-      const quoteMatch = docMarkdown.match(r.test)?.[0];
+    if (r.test.test(combinedText) && !suppressedSet.has(r.statement.toLowerCase())) {
+      const inLo = Boolean(linkedLoMarkdown && r.test.test(linkedLoMarkdown));
+      const inDoc = r.test.test(docMarkdown);
+      const sourceType =
+        track === 'objectives_only'
+          ? 'objective'
+          : inDoc && inLo
+            ? 'lo_and_bank'
+            : inDoc
+              ? track === 'assessment_quiz'
+                ? 'assessment_bank'
+                : 'lesson_activity'
+              : 'objective';
+      const quoteMatch = (inDoc ? docMarkdown : combinedText).match(r.test)?.[0];
       candidates.push({
         pkId: r.pkId,
         statement: r.statement,
         kliType: r.kliMapped || 'skill',
+        sourceType,
         requiredBy: [{ unit: r.unit, quote: quoteMatch }],
         whyNeeded: r.whyNeeded,
       });
@@ -1859,14 +1881,16 @@ export function generateDeterministicPriorKnowledge({ track, docMarkdown, seeded
         pkId: 'pk-domain-vocab',
         statement: 'Interpret foundational terminology and notation introduced in prior course modules',
         kliType: 'fact',
-        requiredBy: [{ unit: 'Document' }],
+        sourceType: track === 'assessment_quiz' ? 'assessment_bank' : 'objective',
+        requiredBy: [{ unit: track === 'assessment_quiz' ? 'Assessment Bank' : 'Objectives' }],
         whyNeeded: 'Uploaded tasks use domain vocabulary without inline glossary definitions.',
       },
       {
         pkId: 'pk-evidence-warrant',
         statement: 'Support evaluative claims by citing specific evidence from a provided scenario or stimulus',
         kliType: 'skill',
-        requiredBy: [{ unit: 'Document' }],
+        sourceType: track === 'assessment_quiz' ? 'assessment_bank' : 'objective',
+        requiredBy: [{ unit: track === 'assessment_quiz' ? 'Assessment Bank' : 'Objectives' }],
         whyNeeded: 'Tasks expect learners to connect judgments to explicit textual or quantitative evidence.',
       },
     );

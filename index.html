@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Learning Engineer Agent — Rubric v0.5.1 Annotation Studio (Pilot)</title>
+    <title>Learning Engineer Agent — Rubric v0.6.0 Annotation Studio (Pilot)</title>
     <meta
       name="description"
       content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, Lesson/Activity Pages, or Full Modules for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
@@ -180,7 +180,7 @@
         </div>
         <div class="brand-titles">
           <h1>Learning Engineer Agent</h1>
-          <span class="brand-subtitle">Rubric v0.5.1 · All 4 Tracks Live</span>
+          <span class="brand-subtitle">Rubric v0.6.0 · All 4 Tracks Live</span>
         </div>
       </div>
 
@@ -650,7 +650,7 @@
       </div>
     </div>
 
-    <!-- Modal 2: Provider-Agnostic Pilot LLM Connection & Zero-Leak Key Security -->
+    <!-- Modal 2: Secure Bring-Your-Own API Key ($0 Unlimited Fixes) & Shared Pilot Proxy -->
     <div
       id="modal-connection"
       class="modal-backdrop"
@@ -661,38 +661,20 @@
     >
       <div class="modal-dialog" tabindex="-1">
         <div class="modal-header">
-          <h2 id="modal-conn-title">Link Pilot LLM (Gemini Default) &amp; Zero-Leak Security</h2>
+          <h2 id="modal-conn-title">Unlock Unlimited AI Fixes ($0) · Secure API Key Setup</h2>
           <button type="button" id="btn-close-conn-modal" class="btn btn-xs" aria-label="Close LLM connection settings">
             Close
           </button>
         </div>
 
         <p class="modal-lead">
-          The Learning Engineer Agent rubric and scorer are <strong>100% LLM-independent</strong>, with <strong>Google Gemini (<code>gemini-2.5-flash</code>)</strong> pre-configured for pilot testing. Never commit an API key to client code—use Option A for shared pilot testing or Option B for instant solo testing right now.
+          To protect shared pilot credits across users, the workspace includes <strong>20 free AI rewrite fixes</strong> on the shared pilot proxy (while Evidence &amp; <em>Done when</em> guidance remain unlimited at 0 credits). Paste your own free <strong>Google Gemini</strong> (or OpenAI-compatible) API key below to unlock <strong>unlimited AI fixes for $0</strong>:
         </p>
 
         <div class="field-group">
-          <label for="input-proxy-url">Option A (Shared Pilot Team) · Cloudflare Worker Proxy URL</label>
-          <input
-            type="url"
-            id="input-proxy-url"
-            placeholder="https://le-agent-llm-proxy.<your-subdomain>.workers.dev"
-          />
-          <p class="field-hint">
-            Your Pilot Access Passcode is forwarded automatically in <code>X-LE-Access-Code</code>, while your <code>GEMINI_API_KEY</code> stays encrypted on Cloudflare:
-          </p>
-          <pre class="code-block">cd proxy
-npx wrangler secret put GEMINI_API_KEY
-npx wrangler secret put SHARED_ACCESS_CODE
-npx wrangler deploy</pre>
-        </div>
-
-        <hr class="modal-divider" />
-
-        <div class="field-group">
-          <label for="select-ram-provider">Option B (Instant Solo Pilot Test) · LLM Provider</label>
+          <label for="select-ram-provider">1. Choose Your LLM Provider</label>
           <select id="select-ram-provider" class="modal-select">
-            <option value="gemini" selected>Google Gemini API (Pilot Default · gemini-2.5-flash)</option>
+            <option value="gemini" selected>Google Gemini API (Recommended · Free Tier at aistudio.google.com)</option>
             <option value="openai_compatible">OpenAI-Compatible API (OpenAI / OpenRouter / Custom)</option>
           </select>
         </div>
@@ -709,21 +691,38 @@ npx wrangler deploy</pre>
         </div>
 
         <div class="field-group">
-          <label for="input-ram-key">Ephemeral RAM-Only API Key (Solo Browser Tab Test)</label>
+          <label for="input-ram-key">2. Your Personal API Key (Held in Private Browser RAM Only)</label>
           <input
             type="password"
             id="input-ram-key"
             autocomplete="off"
-            placeholder="Paste Gemini AIza... key (held in JS tab RAM only — never saved to disk)"
+            placeholder="Paste Gemini AIza... or sk-... key (never saved to disk or sent to our server)"
           />
           <p class="field-hint">
-            Held strictly in private JS closure memory for this tab and wiped the instant you click <em>Lock</em>, refresh, or close the tab.
+            <strong>4-Layer Zero-Leak Security:</strong> (1) Held strictly in private JS closure RAM for this tab—never written to <code>localStorage</code>, cookies, or URLs; (2) Calls Gemini/OpenAI directly over TLS via <code>x-goog-api-key</code> header—our proxy never sees your key; (3) Wiped automatically on tab close/refresh or clicking <em>Lock</em>; (4) Need a free key? Grab one in 15s at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.
           </p>
         </div>
 
+        <details style="margin:10px 0">
+          <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--ink-600)">
+            Advanced · Shared Team Cloudflare Worker Proxy Settings
+          </summary>
+          <div class="field-group" style="margin-top:8px">
+            <label for="input-proxy-url">Cloudflare Worker Proxy URL (Shared 20-Fix Pilot Pool)</label>
+            <input
+              type="url"
+              id="input-proxy-url"
+              placeholder="https://le-agent-llm-proxy.<your-subdomain>.workers.dev"
+            />
+            <p class="field-hint">
+              Used automatically for your first 20 free pilot fixes when no personal API key is entered above.
+            </p>
+          </div>
+        </details>
+
         <div class="modal-footer-split">
           <button type="button" id="btn-clear-creds" class="btn btn-xs">
-            Clear Tab Key
+            Clear Personal Key
           </button>
           <div class="modal-footer-end">
             <a
@@ -732,10 +731,10 @@ npx wrangler deploy</pre>
               rel="noopener noreferrer"
               class="btn btn-link-clean"
             >
-              Step-by-Step Setup Guide
+              Security &amp; Setup Guide
             </a>
             <button type="button" id="btn-save-conn" class="btn btn-primary">
-              Save Connection
+              Unlock Unlimited Fixes
             </button>
           </div>
         </div>

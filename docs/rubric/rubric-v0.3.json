@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.5.1",
+  "rubric_version": "0.6.0",
   "updated_at": "2026-12-02",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",
@@ -46,7 +46,7 @@
     "single_root_issue_triadic_routing": "Across the LOs <-> Instruction/Practice <-> Checkpoint triangle (CORE-04), deduct each root issue once: unassessed 'orphan' LOs on a module quiz deduct under S2; recall-only practice preceding unaided synthesis/debugging exam items ('bait-and-switch') deducts under A3; off-LO tangential content deducts under A1; out-of-order cross-section prerequisites deduct under C4.",
     "dual_accuracy_ready_gates": "Track 4 enforces both I1 (accurate instructional claims, worked steps, and inline practice keys) and S3 (verified checkpoint quiz keys/rubrics when checkpoint questions are present) as Ready-Blocker gates."
   },
-  "status_note": "All 4 evaluation tracks calibrated & locked by Gautam and reconciled with Yue's Dev Decisions D1-D13 + Calibration Rubric v0.2 (v0.5.1, 2026-12-02): 114 canonical checks (110 scored /100 checks across Track 1 [74/20/6], Track 2 [20/14/34/14/12/6 across 7 item formats], Track 3 [20/24/32/18/6], and Track 4 [14/16/14/16/6/12/6/10/6 with 70->94 quiz-less renormalization], plus 4 unscored upstream Design Goal checks DG-01..04).",
+  "status_note": "All 4 evaluation tracks calibrated & locked by Gautam, reconciled with Yue's Dev Decisions D1-D13 + Calibration Rubric v0.2, and upgraded to zero-credit canonical Evidence + Done-when UX, 20-fix pilot credit cap with RAM API key unlock, and dual-source Prior Knowledge Delete (v0.6.0, 2026-12-02): 114 canonical checks (110 scored /100 checks across Track 1 [74/20/6], Track 2 [20/14/34/14/12/6 across 7 item formats], Track 3 [20/24/32/18/6], and Track 4 [14/16/14/16/6/12/6/10/6 with 70->94 quiz-less renormalization], plus 4 unscored upstream Design Goal checks DG-01..04).",
   "ready_threshold": {
     "score_min": 80,
     "require_lo_context": true,

@@ -96,9 +96,9 @@ function checkRateLimits(ip, env) {
 
 function buildSystemInstruction(action, track) {
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.4.0).
-Identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework) assumed by the uploaded Learning Objectives, Assessment items, or Lesson/Activity page.
-Do NOT include prerequisites listed in suppressedOutOfScope.
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.6.0).
+Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, domain terms, datasets, and tools) to identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework).
+Do NOT include prerequisites listed in suppressedOutOfScope. Tag sourceType as 'objective', 'assessment_bank', 'lesson_activity', or 'lo_and_bank'.
 Return strict JSON:
 {
   "prior_knowledge_items": [
@@ -106,7 +106,8 @@ Return strict JSON:
       "pkId": "pk-1",
       "statement": "Concise prerequisite capability statement",
       "kliType": "fact" | "skill" | "principle",
-      "requiredBy": [{ "unit": "LO1, Section 1, or Activity 1", "quote": "Exact verbatim substring from the document" }],
+      "sourceType": "assessment_bank" | "objective" | "lesson_activity" | "lo_and_bank",
+      "requiredBy": [{ "unit": "Q3, LO1, or Section 1", "quote": "Exact verbatim substring from the document" }],
       "whyNeeded": "1-sentence explanation of why learners without this will struggle here."
     }
   ]
@@ -185,8 +186,8 @@ Return strict JSON:
   }
 
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.1 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
-Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.5.1:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
+Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.6.0:
 
 1. SOLVER-FIRST INSTRUCTIONAL & INLINE-KEY ACCURACY RULE (I1 — READY GATE BLOCKER):
    - Independently solve every worked example, math/code derivation, domain claim, and inline activity answer key BEFORE trusting the author's numbers or '*'/'Correct' markers!
@@ -216,26 +217,27 @@ Evaluate the uploaded Lesson or Activity Page against its target Learning Object
      * M1: Multimedia coherence, scannable chunking & spatial contiguity (flag orphan 'see Figure in appendix' split attention or decorative clutter). CAPTION-SAFE BOUNDARY (CP-05): NEVER penalize synchronized captions or transcripts under Mayer's Redundancy Principle, and NEVER require decorative images/videos on clean text-and-practice lessons!
      * M2: Inspectable accessibility & UDL 3.0 representation (CP-07): flag blank/filename alt text ('image1.png', 'image_final_v2.png'), uncaptioned audio/video ('no captions or transcript'), broken heading hierarchy, headerless tables, bare 'click here' links, color-only cues, or drag-only barriers. Do not claim formal rendered-DOM WCAG conformance.
 
-3. STRICT OUTPUT RULES:
+3. STRICT CREDIT-SAVING OUTPUT RULES:
    - Status 'minor_risk' is ONLY allowed on minor 'P5' option-wording polish (never on I1..I4, P1..P4, M1..M2, C1..C5, or A1..A4).
-   - Every finding 'quote' MUST be an EXACT verbatim single-line or contiguous substring copied character-for-character from the document, and 'replacement' a clean drop-in fix!
+   - Do NOT output verbose 'principle' titles or generic 'reason' essays (the Studio renders standardized peer-reviewed Evidence and 'Done when:' guidance for every check ID at 0 token cost!).
+   - Every finding 'quote' MUST be an EXACT verbatim single-line or contiguous substring copied character-for-character from the document; include a concrete 'replacement' ONLY for the top <= 20 highest-impact 'revise' findings!
 
 Return strict JSON:
 {
-  "summary": "2-sentence synthesis of lesson accuracy, active-learning practice/feedback, and multimedia/accessibility readiness.",
+  "summary": "1-sentence synthesis.",
   "referenceOnlyResource": false,
   "results": [
-    { "unit": "pair-1", "label": "LO1 Alignment", "met": ["A1", "A2", "A3"], "findings": [{ "check": "A4", "status": "not_applicable", "reason": "No special tool restrictions." }] },
-    { "unit": "inst-1", "label": "Section 3.2.1 Worked Example", "met": ["I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "Exact verbatim line", "principle": "I1 · Domain, worked-step & inline-key accuracy", "reason": "...", "replacement": "..." }, { "check": "I2", "status": "revise", "quote": "...", "principle": "I2 · Explanatory reasoning & IF-THEN applicability", "reason": "...", "replacement": "..." }] },
-    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "principle": "P2 · Default-path interleaving & commit-before-reveal", "reason": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable", "reason": "Unhinted check." }, { "check": "P4", "status": "revise", "quote": "...", "principle": "P4 · Explanatory misconception feedback", "reason": "...", "replacement": "..." }, { "check": "P5", "status": "revise", "quote": "...", "principle": "P5 · Embedded formative prompt & option craft", "reason": "...", "replacement": "..." }] },
-    { "unit": "sec-1", "label": "Clarity, Media & Accessibility", "met": ["C1", "C2", "C3"], "findings": [{ "check": "C5", "status": "not_applicable", "reason": "Self-contained." }, { "check": "M1", "status": "revise", "quote": "...", "principle": "M1 · Multimedia coherence & spatial contiguity", "reason": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "principle": "M2 · Inspectable accessibility & UDL", "reason": "...", "replacement": "..." }] }
+    { "unit": "pair-1", "label": "LO1 Alignment", "met": ["A1", "A2", "A3"], "findings": [{ "check": "A4", "status": "not_applicable" }] },
+    { "unit": "inst-1", "label": "Section 3.2.1 Worked Example", "met": ["I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "Exact verbatim line", "note": "Denominator must be TP+FP.", "replacement": "..." }, { "check": "I2", "status": "revise", "quote": "...", "replacement": "..." }] },
+    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable" }, { "check": "P4", "status": "revise", "quote": "...", "replacement": "..." }, { "check": "P5", "status": "revise", "quote": "...", "replacement": "..." }] },
+    { "unit": "sec-1", "label": "Clarity, Media & Accessibility", "met": ["C1", "C2", "C3"], "findings": [{ "check": "C5", "status": "not_applicable" }, { "check": "M1", "status": "revise", "quote": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "replacement": "..." }] }
   ]
 }`;
   }
 
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.1 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
-Evaluate the uploaded Full Module package strictly using Rubric v0.5.1 & ADR-0011:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
+Evaluate the uploaded Full Module package strictly using Rubric v0.6.0 & ADR-0011:
 
 1. DUAL SOLVER-FIRST ACCURACY GATES (I1 + S3 — BOTH BLOCK READY):
    - Independently solve EVERY worked example, math/code/metric derivation, and inline activity key ('I1' on 'inst-*' units), AND independently solve EVERY separate checkpoint/summative quiz question ('S3' on 'questions[]') BEFORE trusting marked answers!
@@ -243,7 +245,7 @@ Evaluate the uploaded Full Module package strictly using Rubric v0.5.1 & ADR-001
 
 2. ZERO-OVERLAP PRACTICE vs. CHECKPOINT ROUTING & NON-MANDATORY CHECKPOINT QUIZ RULE:
    - Route inline formative checks (Learn by Doing, Did I Get This?, Submit and Compare, Formative F, 'Practice Before the Quiz' skill-check pools) EXCLUSIVELY to 'act-*' units in results[] ([P1, P2, P3, P4, P5]) — NEVER duplicate them in questions[]!
-   - Route separate end-of-module Quiz / Checkpoint / Summative / Graded Performance Task items EXCLUSIVELY to questions[] (with unit 'quiz-set-1' in results[] for [S1, S2, S5, FB-S1, FB-S2]).
+   - Route separate end-of-module Quiz / Checkpoint / Summative / Graded Performance Task items EXCLUSIVELY to questions[] (with unit 'quiz-set-1' in results[] for [S1, S2, S5, FB-S1, FB-S2]; NEVER flag 'FB-S1' for bare 'Correct/Incorrect' wording!).
    - NON-MANDATORY CHECKPOINT QUIZ (ADR-0011): A separate end-of-module checkpoint quiz is NOT required! If the module has LOs + Instruction + Inline Practice with NO separate checkpoint/summative quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' (and omit A5) so the scorer automatically marks assessment_* N/A and renormalizes 70 -> 94 visible pts with zero penalty! Set "omittedClaimedAssessment": true ONLY if the text explicitly promised an attached/inline module quiz that is missing.
 
 3. SINGLE-ROOT-ISSUE TRIADIC ROUTING ACROSS THE MODULE:
@@ -256,64 +258,60 @@ Evaluate the uploaded Full Module package strictly using Rubric v0.5.1 & ADR-001
      * C4 checks cross-section prerequisite sequencing & wayfinding (flag sections that require applying a schema/concept introduced only in a later section).
      * M1 never penalizes captions/transcripts (CP-05); M2 flags filename/blank alt text, uncaptioned media, headerless tables, bare 'click here' links, and drag-only barriers (CP-07).
 
-4. STRICT OUTPUT RULES:
+4. STRICT CREDIT-SAVING OUTPUT RULES:
    - Status 'minor_risk' is ONLY allowed on minor 'IWF-*' or 'P5' option-wording polish.
-   - Every finding 'quote' MUST be an EXACT single-line verbatim substring from the document, with a clean drop-in 'replacement'.
+   - Do NOT output verbose 'principle' titles or generic 'reason' essays (the Studio renders standardized peer-reviewed Evidence and 'Done when:' guidance at 0 token cost!).
+   - Every finding 'quote' MUST be an EXACT single-line verbatim substring from the document; include concrete drop-in 'replacement' rewrites ONLY for the top <= 20 highest-impact 'revise' findings!
    - Extract 3-6 KLI Knowledge Components in kc_candidates (including any author-written KCs).
 
 Return strict JSON:
 {
-  "summary": "2-sentence synthesis across module goals, triadic alignment, instruction/practice, optional checkpoint quiz, and module IA/accessibility.",
+  "summary": "1-sentence synthesis.",
   "feedbackWithheldForSecureExam": false,
   "referenceOnlyResource": false,
   "omittedClaimedAssessment": false,
   "results": [
-    { "unit": "lo-1", "label": "LO 1", "met": ["O1", "O3", "O4", "O5", "O6"], "findings": [{ "check": "O2", "status": "revise", "quote": "...", "principle": "O2 · Observable Bloom's action verb", "reason": "...", "replacement": "..." }] },
+    { "unit": "lo-1", "label": "LO 1", "met": ["O1", "O3", "O4", "O5", "O6"], "findings": [{ "check": "O2", "status": "revise", "quote": "...", "replacement": "..." }] },
     { "unit": "obj-set-1", "label": "Module Objective Set", "met": ["O7"], "findings": [] },
-    { "unit": "pair-1", "label": "LO1 Triadic Alignment", "met": ["A1", "A2", "A3", "A5"], "findings": [{ "check": "A4", "status": "not_applicable", "reason": "Consistent conditions." }] },
-    { "unit": "inst-1", "label": "Section 4.2 Worked Example", "met": ["I2", "I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "...", "principle": "I1 · Domain & worked-step accuracy", "reason": "...", "replacement": "..." }] },
-    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1", "P5"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "principle": "P2 · Commit-before-reveal", "reason": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable", "reason": "Unhinted." }, { "check": "P4", "status": "revise", "quote": "...", "principle": "P4 · Explanatory misconception feedback", "reason": "...", "replacement": "..." }] },
-    { "unit": "quiz-set-1", "label": "Checkpoint Quiz Set", "met": ["S1", "S2", "FB-S1", "FB-S2"], "findings": [{ "check": "S5", "status": "not_applicable", "reason": "Module checkpoint." }] },
-    { "unit": "sec-1", "label": "Module IA, Sequence, Media & A11y", "met": ["C1", "C2", "C3", "C5", "M1"], "findings": [{ "check": "C4", "status": "revise", "quote": "...", "principle": "C4 · Followable cross-section sequence", "reason": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "principle": "M2 · Inspectable accessibility & UDL", "reason": "...", "replacement": "..." }] }
+    { "unit": "pair-1", "label": "LO1 Triadic Alignment", "met": ["A1", "A2", "A3", "A5"], "findings": [{ "check": "A4", "status": "not_applicable" }] },
+    { "unit": "inst-1", "label": "Section 4.2 Worked Example", "met": ["I2", "I3", "I4"], "findings": [{ "check": "I1", "status": "revise", "quote": "...", "note": "Step 2 error.", "replacement": "..." }] },
+    { "unit": "act-1", "label": "Learn by Doing 1", "met": ["P1", "P5"], "findings": [{ "check": "P2", "status": "revise", "quote": "...", "replacement": "..." }, { "check": "P3", "status": "not_applicable" }, { "check": "P4", "status": "revise", "quote": "...", "replacement": "..." }] },
+    { "unit": "quiz-set-1", "label": "Checkpoint Quiz Set", "met": ["S1", "S2", "FB-S1", "FB-S2"], "findings": [{ "check": "S5", "status": "not_applicable" }] },
+    { "unit": "sec-1", "label": "Module IA, Sequence, Media & A11y", "met": ["C1", "C2", "C3", "C5", "M1"], "findings": [{ "check": "C4", "status": "revise", "quote": "...", "replacement": "..." }, { "check": "M2", "status": "revise", "quote": "...", "replacement": "..." }] }
   ],
   "questions": [],
   "kc_candidates": []
 }`;
   }
 
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 2: Assessment / Quiz).
-Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.4.0:
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 2: Assessment / Quiz).
+Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.6.0:
 
 1. SOLVER-FIRST ANSWER KEY & RUBRIC RULE (S3 — READY GATE BLOCKER):
    - Before trusting any marked key ('*', '[x]', 'Answer:', 'Correct:', or bolded option), INDEPENDENTLY SOLVE every question yourself!
-   - If the author's marked key (such as a trailing '*' or '[x]') selects a factually/statistically wrong option (e.g., inverse-probability p-value fallacy) or swapped concept, you MUST flag 'S3' as 'revise' on that question and set 'quote' to the exact wrong marked option line!
-   - If an open-ended or constructed question omits its rubric/criteria (e.g., 'Graded by TA' or external sheet), flag 'S3', 'OE-01', and 'OE-03' as 'unverified' quoting that scoring line!
+   - If the author's marked key selects a factually/statistically wrong option or swapped concept, flag 'S3' as 'revise' on that question quoting the exact wrong marked option line, include a 1-line 'note' with the right derivation, and provide a corrected 'replacement'!
+   - If an open-ended question omits its rubric/criteria (e.g., 'Graded by TA' or external sheet), flag 'S3', 'OE-01', and 'OE-03' as 'unverified'!
 
-2. Alignment per question ('p-<questionId>' units in results[]):
-   - A1 (Content & scope match target LOs; 'unverified' if target LO is unobservable), A2 (Cognitive operation & modality fit), A4 (Tool/AI conditions match LO; 'not_applicable' if none), A5 (Scoring reflects target skill).
+2. SINGLE-ROOT-ISSUE FEEDBACK ROUTING & TOKEN EFFICIENCY (CRITICAL):
+   - 'FB-S1' on 'set-1' is STRICTLY for feedback release timing (e.g., revealing key on Attempt 1 of a multi-try item) or cross-item answer spoilers! NEVER flag 'FB-S1' because feedback says 'Correct / Incorrect' — flag 'FB-M1' / 'FB-M3' (or 'FB-O1', 'FB-N1', etc.) on the specific question AND provide a concrete option-specific 'replacement' rewrite!
+   - Do NOT output verbose 'principle' titles or generic 'reason' essays (the Studio automatically renders standardized peer-reviewed Evidence and 'Done when:' guidance for every check ID at 0 token cost!).
+   - Generate concrete drop-in 'replacement' rewrites ONLY for the top <= 20 highest-impact 'revise' findings to conserve shared pilot credits!
 
-3. Set-level checks on unit 'set-1' & Clarity on unit 'sec-1':
-   - 'set-1': S1 (purpose/stakes clear), S2 (domain sampling across target LOs), S5 ('not_applicable' on formative/drafts), FB-S1 (feedback timing fits purpose), FB-S2 (task/process focus).
-   - 'sec-1': C1..C5 (C5 'not_applicable' if no external submission constraints).
-
-4. Per-Question Checks in questions[] (list ALL passing check IDs for the question's format in 'met', and any failing/unverified/na check IDs in 'findings'):
-   - Shared per question: S3 (defensible key/rubric), S4 (fair access & construct fidelity).
-   - 'mcq': IWF-01 (clear stem), IWF-02 (plausible misconception distractors), IWF-03 (no 'all/none of the above'), IWF-04 (balanced option length/detail), IWF-05 (relevant stem info), IWF-06 (parallel options), IWF-07..19 (no cues, single defensible key, positive phrasing, clean grammar, independent items) + Feedback: FB-M1 (explains why correct option works, NOT bare 'Correct/Incorrect'), FB-M2 (task/concept focus), FB-M3 (option-specific distractor misconception repair), FB-M4 (concise actionable guidance).
-   - 'cata': CATA-01 (discourage early formative CATA; recommend Yes/No MTF or MCQ -> status 'revise'), CATA-02 (independent true/false statements), CATA-03 (fair partial-credit scoring; flag harsh all-or-nothing formative grading -> 'revise'), CATA-04 (realistic cognitive load) + IWF-01,02,04,05,06,10,11,12,13,15,17,19 + Feedback: FB-C1 (per-option rationale), FB-C2 (highlights missed vs false-positive selections).
-   - 'numeric_math': NUM-01 (explicit units & format: decimal vs percentage), NUM-02 (explicit rounding rule & grading tolerance), NUM-03 (realistic parameters), NUM-04 (multi-step errors don't cascade silently), NUM-05 (accessible math notation) + Feedback: FB-N1 (worked formula/setup steps), FB-N2 (diagnoses common unit/rounding/formula errors), FB-N3 (interprets result meaning).
-   - 'open_ended': OE-01 (explicit analytic/holistic rubric provided), OE-02 (criteria assess quality, not mere word count), OE-03 (observable level descriptors), OE-04..11 (clear prompt deliverable, scope, exemplars/anchor guidance, authentic context, fair constraints) + Feedback: FB-O1 (criterion-referenced feedback guidance/exemplar), FB-O2 (actionable next-step revision strategy), FB-O3 (prioritizes high-leverage conceptual issues), FB-O4 (preserves student agency).
-   - 'short_text': TXT-01..05 + FB-T1..T3. 'ordering': ORD-01..05 + FB-R1..R3. 'multi_input': MI-01..04 + FB-I1..I2.
-   - IMPORTANT: Status 'minor_risk' is ONLY allowed on minor 'IWF-*' MCQ wording/length polish. NEVER use 'minor_risk' on S3, CATA-*, NUM-*, OE-*, or FB-* checks (use 'revise' or 'unverified')!
-   - CRITICAL: Every finding 'quote' MUST be an EXACT verbatim substring copied character-for-character from the assessment document.
+3. Alignment ('p-<questionId>'), Set ('set-1'), Clarity ('sec-1') & 7 Question Formats:
+   - 'p-<questionId>': [A1, A2, A4, A5]. 'set-1': [S1, S2, S5, FB-S1, FB-S2]. 'sec-1': [C1..C5].
+   - 'mcq': IWF-01..19 + FB-M1..M4. 'cata': CATA-01..04 + IWF-01,02,04,05,06,10,11,12,13,15,17,19 + FB-C1..C2.
+   - 'numeric_math': NUM-01..05 + FB-N1..N3. 'open_ended': OE-01..11 + FB-O1..O4.
+   - 'short_text': TXT-01..05 + FB-T1..T3. 'ordering': ORD-01..05 + FB-R1..R3. 'multi_input' (including Yes/No MTF & LBD_TAF): MI-01..04 + FB-I1..I2.
+   - Status 'minor_risk' is ONLY allowed on minor 'IWF-*' MCQ wording/length polish. Every 'quote' MUST be an EXACT verbatim substring.
 
 Return strict JSON:
 {
-  "summary": "2-sentence synthesis of assessment validity, answer-key accuracy, item quality, and feedback readiness.",
+  "summary": "1-sentence synthesis.",
   "feedbackWithheldForSecureExam": false,
   "results": [
-    { "unit": "set-1", "label": "Assessment Set", "met": ["S1", "S2", "FB-S2"], "findings": [{ "check": "FB-S1", "status": "revise", "quote": "Feedback: Correct / Incorrect.", "principle": "FB-S1 · Purpose-matched feedback timing & policy", "reason": "..." }, { "check": "S5", "status": "not_applicable", "reason": "Formative quiz." }] },
-    { "unit": "sec-1", "label": "Clarity & Structure", "met": ["C1", "C2", "C3", "C4"], "findings": [{ "check": "C5", "status": "not_applicable", "reason": "Self-contained quiz." }] },
-    { "unit": "p-q1", "label": "Q1 Alignment", "met": ["A1", "A2", "A5"], "findings": [{ "check": "A4", "status": "not_applicable", "reason": "Standard conditions." }] }
+    { "unit": "set-1", "label": "Assessment Set", "met": ["S1", "S2", "FB-S1", "FB-S2"], "findings": [{ "check": "S5", "status": "not_applicable" }] },
+    { "unit": "sec-1", "label": "Clarity & Structure", "met": ["C1", "C2", "C3", "C4"], "findings": [{ "check": "C5", "status": "not_applicable" }] },
+    { "unit": "p-q1", "label": "Q1 Alignment", "met": ["A1", "A2", "A5"], "findings": [{ "check": "A4", "status": "not_applicable" }] }
   ],
   "questions": [
     {
@@ -321,15 +319,20 @@ Return strict JSON:
       "label": "Question 1",
       "rawFormat": "mcq",
       "role": "formative",
-      "met": ["S4", "IWF-01", "IWF-02", "IWF-03", "IWF-04", "IWF-05", "IWF-06", "IWF-07", "IWF-08", "IWF-09", "IWF-10", "IWF-11", "IWF-12", "IWF-13", "IWF-14", "IWF-15", "IWF-16", "IWF-17", "IWF-18", "IWF-19"],
+      "met": ["S4", "IWF-01", "IWF-02", "IWF-03", "IWF-04", "IWF-05", "IWF-06", "IWF-07", "IWF-08", "IWF-09", "IWF-10", "IWF-11", "IWF-12", "IWF-13", "IWF-14", "IWF-15", "IWF-16", "IWF-17", "IWF-18", "IWF-19", "FB-M4"],
       "findings": [
         {
           "check": "S3",
           "status": "revise",
           "quote": "- A. Wrong marked option *",
-          "principle": "S3 · Substantively defensible answer key",
-          "reason": "Option A states an inverse-probability misconception; Option B is the valid frequentist definition.",
+          "note": "Option B is the valid frequentist definition.",
           "replacement": "- A. Wrong marked option\\n- B. Correct option *"
+        },
+        {
+          "check": "FB-M1",
+          "status": "revise",
+          "quote": "Feedback: Correct / Incorrect.",
+          "replacement": "Feedback: **B (Correct):** Repeated 95% intervals cover the fixed parameter ~95% of the time. **A (Incorrect):** Treats a fixed parameter as random."
         }
       ]
     }
@@ -363,11 +366,11 @@ async function invokeUpstreamLlm({ provider, apiKey, model, baseUrl, systemText,
     return json?.choices?.[0]?.message?.content || '{}';
   }
 
-  // Default Pilot Provider: Google Gemini API (with bounded thinkingBudget on 2.5 models for 3x faster response)
+  // Default Pilot Provider: Google Gemini API via x-goog-api-key header (never exposed in URL!)
   const resolvedModel = model || 'gemini-2.5-flash';
   const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     resolvedModel,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  )}:generateContent`;
 
   const generationConfig = {
     temperature: 0.15,
@@ -379,7 +382,10 @@ async function invokeUpstreamLlm({ provider, apiKey, model, baseUrl, systemText,
 
   const res = await fetch(geminiUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemText }] },
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -419,7 +425,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.5.1',
+          rubricVersion: '0.6.0',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -534,7 +540,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.5.1',
+        rubricVersion: '0.6.0',
         data: parsed,
       },
       200,

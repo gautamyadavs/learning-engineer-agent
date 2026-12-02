@@ -28,36 +28,86 @@ let ephemeralBaseUrl = 'https://api.openai.com/v1';
 let customProxyUrl = LE_CONFIG.DEFAULT_PROXY_URL || '';
 let customAccessCodeOverride = '';
 
-export function getConnectionStatus() {
-  if (customProxyUrl.trim()) {
-    return {
-      mode: 'edge_proxy',
-      label: 'Pilot LLM Proxy Connected',
-      proxyUrl: customProxyUrl.trim(),
-      provider: ephemeralProvider,
-      model: ephemeralModel,
-      hasEphemeralKey: false,
-    };
+const SHARED_FIX_COUNTER_KEY = 'le_pilot_shared_fixes_used_v1';
+let memoryFallbackFixesUsed = 0;
+
+function readSharedFixesUsed() {
+  try {
+    if (typeof localStorage === 'undefined') return memoryFallbackFixesUsed;
+    const val = Number(localStorage.getItem(SHARED_FIX_COUNTER_KEY) || '0');
+    return Number.isFinite(val) && val > 0 ? Math.floor(val) : memoryFallbackFixesUsed;
+  } catch {
+    return memoryFallbackFixesUsed;
   }
+}
+
+function writeSharedFixesUsed(nextCount) {
+  const clean = Math.max(0, Math.floor(nextCount));
+  memoryFallbackFixesUsed = clean;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SHARED_FIX_COUNTER_KEY, String(clean));
+  } catch {
+    // Ignore storage quota / privacy mode restrictions; memoryFallbackFixesUsed still enforces cap!
+  }
+}
+
+export function getConnectionStatus() {
+  // User's own ephemeral RAM API key ALWAYS takes precedence so 0 credits hit the shared pilot proxy!
   if (ephemeralApiKey.trim()) {
-    const provLabel = ephemeralProvider === 'openai_compatible' ? 'Custom LLM' : 'Gemini Pilot';
+    const provLabel = ephemeralProvider === 'openai_compatible' ? 'Your Custom LLM' : 'Your Gemini Key';
     return {
       mode: 'ephemeral_ram_key',
-      label: `${provLabel} Live (RAM-Only Key)`,
+      label: `${provLabel} · Unlimited Fixes`,
       proxyUrl: '',
       provider: ephemeralProvider,
       model: ephemeralModel,
       hasEphemeralKey: true,
+      unlimitedFixes: true,
+    };
+  }
+  if (customProxyUrl.trim()) {
+    return {
+      mode: 'edge_proxy',
+      label: 'Shared Pilot LLM · 20 Free Fixes',
+      proxyUrl: customProxyUrl.trim(),
+      provider: ephemeralProvider,
+      model: ephemeralModel,
+      hasEphemeralKey: false,
+      unlimitedFixes: false,
     };
   }
   return {
     mode: 'deterministic_engine',
-    label: 'Offline Rubric · Link Gemini API',
+    label: 'Offline Rubric · Link API Key',
     proxyUrl: '',
     provider: ephemeralProvider,
     model: ephemeralModel,
     hasEphemeralKey: false,
+    unlimitedFixes: true,
   };
+}
+
+export function getPilotFixQuotaState() {
+  const status = getConnectionStatus();
+  const limit = Number(LE_CONFIG.MAX_FREE_PILOT_FIXES || 20);
+  const used = readSharedFixesUsed();
+  const unlimited = status.mode !== 'edge_proxy';
+  return {
+    limit,
+    used,
+    remaining: unlimited ? Infinity : Math.max(0, limit - used),
+    unlimited,
+    mode: status.mode,
+  };
+}
+
+export function recordSharedPilotFixUsage(delta = 1) {
+  const status = getConnectionStatus();
+  if (status.mode !== 'edge_proxy') return getPilotFixQuotaState();
+  const current = readSharedFixesUsed();
+  writeSharedFixesUsed(Math.max(0, current + delta));
+  return getPilotFixQuotaState();
 }
 
 export function configureConnection({
@@ -105,6 +155,28 @@ export async function executeAuditAction({
 }) {
   const status = getConnectionStatus();
 
+  if (status.mode === 'ephemeral_ram_key') {
+    const rawData = await callDirectLlmWithRamKey({
+      action,
+      track,
+      docMarkdown,
+      linkedLoMarkdown,
+      extraContext,
+    });
+    if (action === 'review' || action === 'recheck') {
+      return normalizeModelReviewPayload(
+        rawData,
+        track,
+        rubric,
+        `${ephemeralProvider}_ram (${ephemeralModel})`,
+      );
+    }
+    if (action === 'draft_los') {
+      return normalizeDraftedLosPayload(rawData);
+    }
+    return rawData;
+  }
+
   if (status.mode === 'edge_proxy') {
     const headers = { 'Content-Type': 'application/json' };
     const effectiveCode = customAccessCodeOverride || getUnlockedPasscode();
@@ -132,7 +204,7 @@ export async function executeAuditAction({
         (track === 'lesson_activity' || track === 'full_module')
       ) {
         throw new Error(
-          'Your deployed Cloudflare Worker is still on v0.3.2 (Tracks 1–2). Run "git pull && cd proxy && npx wrangler deploy" once in Terminal to activate live Gemini across all 4 tracks (or click "Pilot LLM Proxy Connected" -> Clear Tab Key to test instantly with the Offline Deterministic Rubric).',
+          'Your deployed Cloudflare Worker is still on v0.3.2 (Tracks 1–2). Run "git pull && cd proxy && npx wrangler deploy" once in Terminal (or link your own Gemini API key) to activate live Gemini across all 4 tracks.',
         );
       }
       throw new Error(body.error || `Edge proxy returned HTTP ${res.status}.`);
@@ -152,28 +224,6 @@ export async function executeAuditAction({
     return body.data;
   }
 
-  if (status.mode === 'ephemeral_ram_key') {
-    const rawData = await callDirectLlmWithRamKey({
-      action,
-      track,
-      docMarkdown,
-      linkedLoMarkdown,
-      extraContext,
-    });
-    if (action === 'review' || action === 'recheck') {
-      return normalizeModelReviewPayload(
-        rawData,
-        track,
-        rubric,
-        `${ephemeralProvider}_ram (${ephemeralModel})`,
-      );
-    }
-    if (action === 'draft_los') {
-      return normalizeDraftedLosPayload(rawData);
-    }
-    return rawData;
-  }
-
   // Fallback / Offline Mode: Deterministic Rule-Based Engine (0 API calls)
   if (action === 'review' || action === 'recheck') {
     return runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown });
@@ -184,6 +234,7 @@ export async function executeAuditAction({
       prior_knowledge_items: generateDeterministicPriorKnowledge({
         track,
         docMarkdown,
+        linkedLoMarkdown,
         seededPrerequisites: extraContext?.seededPrerequisites || [],
         suppressedOutOfScope: extraContext?.suppressedOutOfScope || [],
       }),
@@ -250,18 +301,18 @@ async function callDirectLlmWithRamKey({
       }),
     });
     if (!res.ok) {
-      throw new Error(`LLM endpoint returned HTTP ${res.status}. Verify your temporary session key & model.`);
+      throw new Error(`LLM endpoint returned HTTP ${res.status}. Verify your session API key & model.`);
     }
     const json = await res.json();
     const content = json?.choices?.[0]?.message?.content || '{}';
     return JSON.parse(content);
   }
 
-  // Default Pilot Provider: Google Gemini API
+  // Default Pilot Provider: Direct Browser -> Google Gemini TLS with x-goog-api-key header (never in URL!)
   const model = ephemeralModel || LE_CONFIG.DEFAULT_LLM_MODEL || 'gemini-2.5-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model,
-  )}:generateContent?key=${encodeURIComponent(ephemeralApiKey)}`;
+  )}:generateContent`;
 
   const generationConfig = {
     temperature: 0.15,
@@ -273,7 +324,10 @@ async function callDirectLlmWithRamKey({
 
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': ephemeralApiKey,
+    },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: userText }] }],
@@ -282,7 +336,7 @@ async function callDirectLlmWithRamKey({
   });
 
   if (!res.ok) {
-    throw new Error(`Gemini API returned HTTP ${res.status}. Verify your temporary Gemini API key.`);
+    throw new Error(`Gemini API returned HTTP ${res.status}. Verify your Gemini API key.`);
   }
 
   const json = await res.json();
@@ -292,11 +346,11 @@ async function callDirectLlmWithRamKey({
 
 function buildDirectSystemPrompt(action, track) {
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.4.0).
-Identify 5 to 8 concrete unstated prerequisites (fact | skill | principle) required by the uploaded document.
-Exclude any items in suppressedOutOfScope.
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.6.0).
+Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, domain terms, datasets, and tools) to identify 5 to 8 concrete unstated prerequisites (fact | skill | principle).
+Exclude any items in suppressedOutOfScope. Tag sourceType as 'objective', 'assessment_bank', 'lesson_activity', or 'lo_and_bank'.
 Return strict JSON:
-{ "prior_knowledge_items": [{ "pkId": "pk-1", "statement": "...", "kliType": "fact"|"skill"|"principle", "requiredBy": [{ "unit": "LO1", "quote": "Exact verbatim substring" }], "whyNeeded": "..." }] }`;
+{ "prior_knowledge_items": [{ "pkId": "pk-1", "statement": "...", "kliType": "fact"|"skill"|"principle", "sourceType": "assessment_bank", "requiredBy": [{ "unit": "Q3 or LO1", "quote": "Exact verbatim substring" }], "whyNeeded": "..." }] }`;
   }
   if (action === 'remediation_draft') {
     return `Draft a concise Markdown 'Prerequisite Refresher' with intuitive explanation, 1 worked example, and 1 self-check for the educator's flagged prerequisite gaps. Return strict JSON: { "remediationMarkdown": "..." }`;
@@ -304,42 +358,40 @@ Return strict JSON:
   if (action === 'draft_los') {
     return `Infer 3 to 5 observable, student-centered Bloom's-verb Learning Objectives aligned to the uploaded document. Include '## Target Learning Objectives\\n\\nBy the end of this module, learners will be able to:' once and start each bullet directly with a bold LO ID + capital action verb ('- **LO1:** Classify...'). Return strict JSON: { "candidateLosMarkdown": "..." }`;
   }
+  const tokenRule = `TOKEN & ACTIONABILITY RULE: Do NOT generate verbose 'principle' or generic 'reason' prose (the Studio renders canonical peer-reviewed Evidence and 'Done when:' guidance automatically!). Include a short 1-line 'note' ONLY when reporting a specific math/key calculation error (e.g., S3 or I1). Always provide a concrete, drop-in 'replacement' rewrite for every 'revise' finding.`;
+
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.4.0 — Track 1: Objectives Only).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 1: Objectives Only).
 Evaluate each leaf Learning Objective on O1, O2, O3, O4 (do not double-deduct O4 when O1/O2 already fails), O5, O6; evaluate unit 'set-1' on O7; evaluate unit 'sec-1' on C1 (flag non-LO orientation notes mixed into Objectives), C2, C3, C4, C5 (mark C5 not_applicable on pure LO lists).
 Every finding 'quote' MUST be an EXACT verbatim substring from the document, and 'replacement' a clean drop-in rewrite preserving bullet formatting.
+${tokenRule}
 Also propose 3-6 KLI Knowledge Components in kc_candidates.
 Return strict JSON: { "summary": "...", "results": [...], "kc_candidates": [...] }`;
   }
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 3: Lesson / Activity Page).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 3: Lesson / Activity Page).
 1. Independently solve every worked example, math/code step, domain claim, and inline activity key BEFORE trusting marked answers. Flag any error under I1 ('revise' — Ready Blocker) quoting the exact erroneous line!
-2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria; leave activities empty if passive lecture, or set referenceOnlyResource: true ONLY for explicit pure glossaries/appendices); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1; flag filename/blank alt text, uncaptioned media, bare 'click here' links, headerless tables, or drag-only barriers on M2).
-3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a drop-in 'replacement'.
+2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1).
+3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a concrete drop-in 'replacement'.
+${tokenRule}
 Return strict JSON: { "summary": "...", "referenceOnlyResource": false, "results": [...] }`;
   }
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 4: Full Module).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 4: Full Module).
 1. DUAL ACCURACY GATES: Independently solve every worked example/inline key ('I1' Ready Blocker on 'inst-*') AND every separate checkpoint quiz question ('S3' Ready Blocker on 'questions[]') before trusting marked answers!
-2. ZERO-OVERLAP & NON-MANDATORY CHECKPOINT QUIZ: Route inline formative practice (Learn by Doing / Did I Get This? / Submit & Compare) EXCLUSIVELY to 'act-*' ([P1..P5]). Route separate end-of-module Quiz/Checkpoint items EXCLUSIVELY to 'questions[]' (+ 'quiz-set-1' on [S1,S2,S5,FB-S1,FB-S2]). If the module has NO separate checkpoint quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' & A5 so 70 -> 94 renormalization applies with zero penalty!
-3. Evaluate leaf LOs ('lo-1', ...) on [O1..O6] + 'obj-set-1' on [O7] + kc_candidates; Triadic Alignment ('pair-1', ...) on [A1..A4] (+ A5 if questions[] non-empty; flag recall-only practice before synthesis/trace quiz under A3; flag unassessed orphan LOs under S2); Instructional Sections ('inst-*') on [I1..I4]; Activities ('act-*') on [P1..P5]; and Module IA/Sequence/Media/A11y ('sec-1') on ALL SEVEN [C1,C2,C3,C4,C5,M1,M2] (flag inverted cross-section prerequisite dependencies under C4; never penalize captions on M1).
+2. ZERO-OVERLAP & NON-MANDATORY CHECKPOINT QUIZ: Route inline formative practice EXCLUSIVELY to 'act-*' ([P1..P5]). Route separate end-of-module Quiz/Checkpoint items EXCLUSIVELY to 'questions[]' (+ 'quiz-set-1' on [S1,S2,S5,FB-S1,FB-S2]). Do NOT flag FB-S1 for bare 'Correct/Incorrect' wording (flag FB-M1/FB-O1/etc. on the question instead; FB-S1 is strictly for timing or cross-item key spoilers!). If the module has NO separate checkpoint quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' & A5 so 70 -> 94 renormalization applies!
+3. Evaluate leaf LOs ('lo-1', ...) on [O1..O6] + 'obj-set-1' on [O7] + kc_candidates; Triadic Alignment ('pair-1', ...) on [A1..A4] (+ A5 if questions[] non-empty); Instructional Sections ('inst-*') on [I1..I4]; Activities ('act-*') on [P1..P5]; and Module IA/Sequence/Media/A11y ('sec-1') on ALL SEVEN [C1..C5,M1,M2].
+${tokenRule}
 Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "referenceOnlyResource": false, "omittedClaimedAssessment": false, "results": [...], "questions": [...], "kc_candidates": [...] }`;
   }
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.5.0 — Track 2: Assessment / Quiz).
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.6.0 — Track 2: Assessment / Quiz).
 1. Independently solve every question BEFORE checking any marked key ('*', '[x]', 'Answer:'). Flag wrong keys as S3 'revise' quoting the wrong option line; flag missing rubrics ('Graded by TA') as S3, OE-01, OE-03 'unverified'.
-2. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4 (conditional), A5; 'set-1' on S1, S2, S5 (conditional), FB-S1, FB-S2; 'sec-1' on C1..C5.
+2. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4 (conditional), A5; 'set-1' on S1, S2, S5 (conditional), FB-S1, FB-S2 (NOTE: FB-S1 is strictly for timing/Attempt-1 key spoilers or cross-item key leaks — NEVER flag FB-S1 for bare 'Correct/Incorrect' wording, which belongs solely to FB-M1/FB-O1/FB-N1 on the question!); 'sec-1' on C1..C5.
 3. Evaluate each question on S3, S4, format checks (mcq: IWF-01..19 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2).
-Status 'minor_risk' is ONLY permitted on minor IWF-* polish, never on S3, CATA-*, NUM-*, OE-*, or FB-*. Every 'quote' MUST be an exact verbatim substring.
+${tokenRule}
 Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "results": [...], "questions": [...] }`;
 }
 
-/**
- * Sanitizes model output against rubric-v0.3.json (v0.5.0) and enforces deterministic rubric invariants:
- * 1. `minor_risk` (0-pt advisory) is strictly limited to `IWF-*` MCQ item-writing checks and `P5` inline option polish.
- * 2. Track 1 & Track 4 `O4` is not double-deducted on leaf LOs already failing `O1` or `O2` unless pure completion.
- * 3. Track 2 & Track 4 `open_ended` items with `S3 = unverified` (missing rubric) propagate `unverified` to `OE-01` & `OE-03`.
- * 4. Track 3 (`lesson_activity`) & Track 4 (`full_module`) classify multi-pillar units cleanly and preserve 70 -> 94 renormalization on quiz-less modules.
- */
 function normalizeDraftedLosPayload(raw) {
   let md = String(raw?.candidateLosMarkdown || '').trim();
   if (!md) return { candidateLosMarkdown: '' };
@@ -353,7 +405,7 @@ function normalizeDraftedLosPayload(raw) {
   return { candidateLosMarkdown: md };
 }
 
-function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
+export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
   const validCheckIds = new Set(rubric.checks.map((c) => c.id));
   const validStatuses = new Set(['revise', 'unverified', 'not_applicable', 'meets', 'minor_risk']);
 
@@ -364,17 +416,18 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       const cid = String(f.check || '').trim();
       if (!validCheckIds.has(cid) || seen.has(cid)) continue;
       let st = validStatuses.has(f.status) ? f.status : 'revise';
-      // Enforce ADR-0009 / ADR-0010 / ADR-0011 invariant: minor_risk is strictly for IWF-* or P5 option-wording nuances
       if (st === 'minor_risk' && !cid.startsWith('IWF-') && cid !== 'P5') {
         st = 'revise';
       }
       seen.add(cid);
+      const conciseNote = String(f.note || f.reason || '').trim();
       cleanFindings.push({
         check: cid,
         status: st,
         quote: typeof f.quote === 'string' && f.quote.trim() ? f.quote.trim() : undefined,
         principle: f.principle || cid,
-        reason: String(f.reason || 'Review against rubric standard.'),
+        reason: conciseNote || 'Review against rubric criterion.',
+        note: typeof f.note === 'string' && f.note.trim() ? f.note.trim() : undefined,
         replacement: typeof f.replacement === 'string' ? f.replacement : undefined,
         repairAction: f.repairAction,
       });
@@ -427,7 +480,6 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     const rawFormat = String(q.rawFormat || 'mcq');
     const s3Unverified = base.findings.find((f) => f.check === 'S3' && f.status === 'unverified');
 
-    // Track 2 & Track 4 Invariant: Missing rubric on open_ended ('S3 = unverified') cannot simultaneously pass OE-01 / OE-03
     if (rawFormat === 'open_ended' && s3Unverified) {
       for (const oeCid of ['OE-01', 'OE-03']) {
         base.met = base.met.filter((m) => m !== oeCid);
@@ -436,12 +488,8 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
             check: oeCid,
             status: 'unverified',
             quote: s3Unverified.quote,
-            principle:
-              oeCid === 'OE-01'
-                ? 'OE-01 · Explicit scoring criteria or rubric'
-                : 'OE-03 · Observable performance-level descriptors',
-            reason:
-              'Scoring rubric or performance descriptors are not included in the uploaded document, so rubric quality cannot be verified yet.',
+            principle: oeCid,
+            reason: 'Scoring rubric not yet attached.',
           });
         }
       }
@@ -456,6 +504,25 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       findings: base.findings,
     };
   });
+
+  // Single-Root-Issue Deduplication: Strip duplicate FB-S1 findings caused by bare 'Correct/Incorrect'
+  // wording when question-level FB-M1/O1/C1/N1/T1/R1/I1 already flags bare feedback (fixes Screenshot 1 duplicate!)
+  const hasQuestionBareFbFlag = questions.some((q) =>
+    q.findings.some((f) => /^FB-(?:M1|O1|C1|N1|T1|R1|I1)$/.test(f.check) && f.status === 'revise'),
+  );
+  for (const r of results) {
+    if (!/^(?:set|quiz-set)/i.test(r.unit)) continue;
+    const fbS1Idx = r.findings.findIndex(
+      (f) =>
+        f.check === 'FB-S1' &&
+        (hasQuestionBareFbFlag || /\bCorrect\s*\/\s*Incorrect\b|\bbare\b|\buninformative\b/i.test(`${f.quote || ''} ${f.reason || ''}`)) &&
+        !/\battempt\s*1|cross-item|leak|sibling|spoiler/i.test(`${f.reason || ''}`),
+    );
+    if (fbS1Idx !== -1) {
+      r.findings.splice(fbS1Idx, 1);
+      if (!r.met.includes('FB-S1')) r.met.push('FB-S1');
+    }
+  }
 
   if (track === 'objectives_only') {
     const objUnits = results
@@ -543,7 +610,7 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     return {
       mode: modeLabel,
       summary: String(
-        raw?.summary || 'Completed Lesson & Active Learning Page audit (Rubric v0.5.0).',
+        raw?.summary || 'Completed Lesson & Active Learning Page audit (Rubric v0.6.0).',
       ),
       referenceOnlyResource: Boolean(raw?.referenceOnlyResource),
       expectedUnitsByType: {
@@ -657,7 +724,7 @@ function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
 
     return {
       mode: modeLabel,
-      summary: String(raw?.summary || 'Completed Full Module audit (Rubric v0.5.0).'),
+      summary: String(raw?.summary || 'Completed Full Module audit (Rubric v0.6.0).'),
       feedbackWithheldForSecureExam: Boolean(raw?.feedbackWithheldForSecureExam),
       referenceOnlyResource: Boolean(raw?.referenceOnlyResource),
       omittedClaimedAssessment: Boolean(raw?.omittedClaimedAssessment),

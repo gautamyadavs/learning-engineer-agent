@@ -21,10 +21,13 @@ import { SAMPLE_DOCUMENTS } from './samples.js';
 import { extractMarkdownFromFile, htmlToCleanMarkdown } from './docx-loader.js';
 import {
   getConnectionStatus,
+  getPilotFixQuotaState,
+  recordSharedPilotFixUsage,
   configureConnection,
   clearEphemeralCredentials,
   executeAuditAction,
 } from './ai-service.js';
+import { getCheckGuidance } from './check-guidance.js';
 import {
   isGateEnabled,
   isStudioUnlocked,
@@ -40,7 +43,7 @@ const state = {
   track: 'objectives_only',
   viewMode: 'edit', // 'edit' | 'annotated'
   railTab: 'issues', // 'issues' | 'rubric' | 'kcs' | 'pk'
-  findingFilter: 'all', // 'all' | 'autofix' | 'alignment' | 'item' | 'feedback' | 'dismissed'
+  findingFilter: 'all', // 'all' | 'high' | 'medium' | 'low' | 'autofix' | ...
   editingFindingId: null, // finding id currently open in inline Edit Fix drawer
   versions: [], // [{ id, label, title, markdown, linkedLoMarkdown, sampleOriginId? }]
   currentVersionIdx: 0,
@@ -53,6 +56,7 @@ const state = {
   pkAudit: {
     auditHasRun: false,
     items: [],
+    excludedItems: [],
     triage: {},
   },
   awaitingRecheck: false,
@@ -485,44 +489,71 @@ function buildFlattenedFindings(docMarkdown, payload) {
     }
   }
 
-  // Anchor every quote independently so two checks flagging the same line both keep Locate & Edit Fix!
+  // Anchor every quote independently & hydrate canonical Evidence + Done-When + Impact (0 LLM tokens!)
   const built = rawList.map((item, idx) => {
     const spec = checkLookup.get(item.check);
+    const guidance = getCheckGuidance(item.check, item.status);
     const range = item.quote ? locateBestQuoteRange(docMarkdown, item.quote) : null;
     const isBlocker =
       (item.check === 'S3' || item.check === 'I1') && item.status !== 'minor_risk';
 
-    const rawPrinciple = String(item.principle || '').trim();
-    const expandedTitle =
-      !rawPrinciple || rawPrinciple.toUpperCase() === item.check.toUpperCase()
-        ? `${item.check} · ${spec?.label || 'Rubric Check'}`
-        : rawPrinciple;
+    // Preserve concise math/key solver notes ONLY when genuinely informative (never generic "bare/uninformative" filler)
+    const rawNote = String(item.note || '').trim();
+    const solverNote =
+      rawNote && !/review against rubric|bare|uninformative/i.test(rawNote)
+        ? rawNote
+        : (item.check === 'S3' || item.check === 'I1') &&
+            item.reason &&
+            !/review against rubric/i.test(item.reason)
+          ? String(item.reason).trim()
+          : '';
 
     return {
       id: `f-${idx + 1}`,
       check: item.check,
       category: classifyFindingCategory(item.check),
+      impact: guidance.impact, // 'high' | 'medium' | 'low'
+      impactRank: guidance.impactRank, // 1 | 2 | 3
       isBlocker,
       status: item.status, // 'revise' | 'unverified' | 'minor_risk'
       unit: item.unit,
       unitLabel: item.unitLabel,
       patternUnitIds: Array.isArray(item.patternUnitIds) ? item.patternUnitIds : undefined,
-      title: expandedTitle,
-      reason: item.reason,
+      title: guidance.headline,
+      checkLabel: spec?.label || item.check,
+      evidence: guidance.evidence,
+      doneWhen: guidance.doneWhen,
+      solverNote,
+      reason: `${guidance.doneWhen}${solverNote ? ` (${solverNote})` : ''} — Evidence: ${guidance.evidence}`,
       quote: range ? docMarkdown.slice(range.start, range.end) : item.quote || '',
       replacement: item.replacement,
       repairAction: item.repairAction,
+      userEdited: false,
       range, // { start, end } or null
       decision: 'pending', // 'pending' | 'accepted' | 'dismissed'
     };
   });
 
-  // Pin Ready-Blockers (S3 & I1) first, then apply Yue D2 upstream-first priority ranking
+  // Sort by Ready-Blockers (S3 & I1) -> Impact (High -> Medium -> Low) -> Upstream priority
   built.sort((a, b) => {
     const blockerDiff = Number(b.isBlocker) - Number(a.isBlocker);
     if (blockerDiff !== 0) return blockerDiff;
+    if (a.impactRank !== b.impactRank) return a.impactRank - b.impactRank;
     return upstreamPriorityRank(a.check) - upstreamPriorityRank(b.check);
   });
+
+  // Assign 1-based rank index & mark shared-pilot 20-fix index on AI auto-fixes
+  let autoFixOrdinal = 0;
+  built.forEach((f, i) => {
+    f.rank = i + 1;
+    if (typeof f.replacement === 'string' && f.range) {
+      autoFixOrdinal += 1;
+      f.autoFixOrdinal = autoFixOrdinal;
+    } else {
+      f.autoFixOrdinal = 0;
+    }
+  });
+
   state.findings = built;
 }
 
@@ -946,7 +977,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.5.1.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.6.0.';
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -1010,11 +1041,26 @@ function renderRailTabs() {
   els.railTabpanel.setAttribute('aria-labelledby', activeTabId);
 }
 
+function isFindingFixQuotaLocked(f, quotaState, currentlyStagedAiFixes) {
+  if (quotaState.unlimited || f.userEdited) return false;
+  if (!(typeof f.replacement === 'string' && f.range)) return false;
+  if (f.decision === 'accepted') return false;
+  if (f.autoFixOrdinal > quotaState.limit) return true;
+  return quotaState.remaining - currentlyStagedAiFixes <= 0;
+}
+
 function getFilteredFindings() {
   if (state.findingFilter === 'dismissed') {
     return state.findings.filter((f) => f.decision === 'dismissed');
   }
   const active = state.findings.filter((f) => f.decision !== 'dismissed');
+  if (
+    state.findingFilter === 'high' ||
+    state.findingFilter === 'medium' ||
+    state.findingFilter === 'low'
+  ) {
+    return active.filter((f) => f.impact === state.findingFilter);
+  }
   if (state.findingFilter === 'autofix') {
     return active.filter((f) => typeof f.replacement === 'string' && Boolean(f.range));
   }
@@ -1039,40 +1085,28 @@ function renderFindingsToolbar() {
   }
 
   els.findingsToolbar.hidden = false;
+  const quotaState = getPilotFixQuotaState();
   const active = state.findings.filter((f) => f.decision !== 'dismissed');
   const dismissedCount = state.findings.filter((f) => f.decision === 'dismissed').length;
-  const autoFixCount = active.filter((f) => typeof f.replacement === 'string' && Boolean(f.range)).length;
-  const unacceptedAutoFixCount = active.filter(
-    (f) => f.decision === 'pending' && typeof f.replacement === 'string' && Boolean(f.range),
+  const stagedAiFixes = active.filter((f) => f.decision === 'accepted' && !f.userEdited).length;
+
+  const highCount = active.filter((f) => f.impact === 'high').length;
+  const medCount = active.filter((f) => f.impact === 'medium').length;
+  const lowCount = active.filter((f) => f.impact === 'low').length;
+
+  const unacceptedUnlockedAutoFixCount = active.filter(
+    (f) =>
+      f.decision === 'pending' &&
+      typeof f.replacement === 'string' &&
+      Boolean(f.range) &&
+      !isFindingFixQuotaLocked(f, quotaState, stagedAiFixes),
   ).length;
-  const objCount = active.filter((f) => f.category === 'objectives').length;
-  const alignCount = active.filter((f) => f.category === 'alignment').length;
-  const instCount = active.filter((f) => f.category === 'instruction').length;
-  const pracCount = active.filter((f) => f.category === 'practice').length;
-  const mediaCount = active.filter((f) => f.category === 'media_a11y').length;
-  const itemCount = active.filter((f) => f.category === 'item').length;
-  const fbCount = active.filter((f) => f.category === 'feedback').length;
 
   const chips = [
     { id: 'all', label: `All (${active.length})`, show: true },
-    { id: 'autofix', label: `Auto-Fix (${autoFixCount})`, show: autoFixCount > 0 },
-    { id: 'objectives', label: `LOs (${objCount})`, show: objCount > 0 },
-    {
-      id: 'alignment',
-      label: `${
-        state.track === 'objectives_only'
-          ? 'LO & Clarity'
-          : state.track === 'lesson_activity'
-            ? 'Alignment'
-            : 'Align & Keys'
-      } (${alignCount})`,
-      show: alignCount > 0 && state.track !== 'objectives_only',
-    },
-    { id: 'instruction', label: `Instruction (${instCount})`, show: instCount > 0 },
-    { id: 'practice', label: `Practice & FB (${pracCount})`, show: pracCount > 0 },
-    { id: 'media_a11y', label: `IA, Media & A11y (${mediaCount})`, show: mediaCount > 0 },
-    { id: 'item', label: `Item Quality (${itemCount})`, show: itemCount > 0 },
-    { id: 'feedback', label: `Quiz FB (${fbCount})`, show: fbCount > 0 },
+    { id: 'high', label: `Impact: High (${highCount})`, show: highCount > 0 },
+    { id: 'medium', label: `Impact: Medium (${medCount})`, show: medCount > 0 },
+    { id: 'low', label: `Impact: Low (${lowCount})`, show: lowCount > 0 },
     { id: 'dismissed', label: `Dismissed (${dismissedCount})`, show: dismissedCount > 0 },
   ].filter((c) => c.show);
 
@@ -1098,10 +1132,13 @@ function renderFindingsToolbar() {
   });
 
   const shown = getFilteredFindings();
-  els.findingsBulkRow.hidden = unacceptedAutoFixCount === 0 && shown.length === active.length;
-  els.findingsShowingCount.textContent = `Showing ${shown.length} card${shown.length === 1 ? '' : 's'}`;
-  els.btnStageAllFixes.hidden = unacceptedAutoFixCount === 0;
-  els.btnStageAllFixes.textContent = `Stage All Auto-Fixes (${unacceptedAutoFixCount})`;
+  const remainingLeft = quotaState.unlimited
+    ? '★ Unlimited AI fixes active'
+    : `★ ${Math.max(0, quotaState.remaining - stagedAiFixes)}/${quotaState.limit} free pilot fixes left`;
+  els.findingsBulkRow.hidden = false;
+  els.findingsShowingCount.textContent = `Ranked by potential impact (${shown.length}) · ${remainingLeft}`;
+  els.btnStageAllFixes.hidden = unacceptedUnlockedAutoFixCount === 0;
+  els.btnStageAllFixes.textContent = `Stage Available Fixes (${unacceptedUnlockedAutoFixCount})`;
 }
 
 function renderRailContent() {
@@ -1137,49 +1174,95 @@ function renderRailContent() {
     return;
   }
 
+  const quotaState = getPilotFixQuotaState();
+  const activeAll = state.findings.filter((x) => x.decision !== 'dismissed');
+  const stagedAiFixes = activeAll.filter((x) => x.decision === 'accepted' && !x.userEdited).length;
+
   els.railContent.innerHTML = visibleFindings
     .map((f) => {
+      const impactLabel =
+        f.impact === 'high'
+          ? 'Impact: High'
+          : f.impact === 'medium'
+            ? 'Impact: Medium'
+            : 'Impact: Low';
+      const impactClass = `impact-pill impact-pill--${f.impact}`;
+
       const pillMod =
         f.decision === 'accepted'
           ? 'check-pill--accepted'
           : f.status === 'unverified'
             ? 'check-pill--unverified'
             : f.status === 'minor_risk'
-              ? 'check-pill--minor_risk'
-              : '';
+               ? 'check-pill--minor_risk'
+               : '';
       const statusText =
         f.decision === 'accepted'
           ? `${f.check} · Staged ✓`
           : f.decision === 'dismissed'
             ? `${f.check} · Dismissed`
             : f.status === 'minor_risk'
-              ? `${f.check} · 0-pt Advisory`
+              ? `${f.check} · Advisory`
               : f.status === 'unverified'
                 ? `${f.check} · Unverified`
                 : f.check;
 
       const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
+      const quotaLocked = isFindingFixQuotaLocked(f, quotaState, stagedAiFixes);
       const isEditingThis = state.editingFindingId === f.id;
+      const freeFixesLeft = Math.max(0, quotaState.remaining - stagedAiFixes);
 
-      const diffHtml = isEditingThis
-        ? `<div class="inline-fix-editor">
-            <label for="edit-fix-box-${f.id}">Customize replacement text before staging:</label>
-            <textarea id="edit-fix-box-${f.id}" class="inline-fix-textarea">${escapeHtml(
-              typeof f.replacement === 'string' ? f.replacement : f.quote,
-            )}</textarea>
-            <div class="inline-fix-editor__btns">
-              <button type="button" class="btn btn-xs" data-action="cancel-edit" data-id="${f.id}">Cancel</button>
-              <button type="button" class="btn btn-emerald btn-xs" data-action="save-edit" data-id="${f.id}">Save &amp; Stage Fix</button>
+      let fixAreaHtml = '';
+      if (isEditingThis) {
+        fixAreaHtml = `<div class="inline-fix-editor">
+          <label for="edit-fix-box-${f.id}">Write or customize replacement text (0 shared credits):</label>
+          <textarea id="edit-fix-box-${f.id}" class="inline-fix-textarea">${escapeHtml(
+            !quotaLocked && typeof f.replacement === 'string' ? f.replacement : f.quote,
+          )}</textarea>
+          <div class="inline-fix-editor__btns">
+            <button type="button" class="btn btn-xs" data-action="cancel-edit" data-id="${f.id}">Cancel</button>
+            <button type="button" class="btn btn-emerald btn-xs" data-action="save-edit" data-id="${f.id}">Save &amp; Stage Fix</button>
+          </div>
+        </div>`;
+      } else if (hasFix && quotaLocked) {
+        // Grammarly Screenshot 4 UX: Blurred AI Rewrite + Unlock for $0 (Link API Key)
+        fixAreaHtml = `<div class="pro-fix-box">
+          <div class="pro-fix-header">
+            <span><span class="pro-fix-star">★</span> Unlock unlimited AI fixes</span>
+            <span>Shared pilot cap (${quotaState.limit}/${quotaState.limit})</span>
+          </div>
+          <div class="pro-fix-body">
+            <div class="pro-fix-blur" aria-hidden="true">
+              Updated candidate rewrite aligned to ${escapeHtml(f.check)} rubric criterion and target Learning Objective...
             </div>
-          </div>`
-        : hasFix
-          ? `<div class="diff-snippet">
-              <span class="diff-del">${escapeHtml(f.quote)}</span>
-              <span class="diff-add">${escapeHtml(f.replacement || '[Remove line]')}</span>
+            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
+              <button type="button" class="btn btn-xs btn-unlock-zero" data-action="unlock-key" data-id="${f.id}">
+                Unlock for $0 · Link Your API Key
+              </button>
+              <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">
+                Write Fix Manually
+              </button>
+            </div>
+          </div>
+        </div>`;
+      } else if (hasFix) {
+        // Grammarly Screenshot 3 UX: Free Pilot Sample Banner (when on shared proxy) + Clean Diff
+        const sampleBanner = !quotaState.unlimited
+          ? `<div class="pro-fix-header" style="border-radius:6px 6px 0 0;margin-bottom:-1px">
+              <span><span class="pro-fix-star">★</span> Pilot AI suggestion · Free sample</span>
+              <span>${freeFixesLeft} of ${quotaState.limit} left</span>
             </div>`
-          : f.quote
-            ? `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`
-            : '';
+          : '';
+        fixAreaHtml = `<div style="margin:8px 0 11px">
+          ${sampleBanner}
+          <div class="diff-snippet" style="margin:0;${sampleBanner ? 'border-radius:0 0 6px 6px' : ''}">
+            <span class="diff-del">${escapeHtml(f.quote)}</span>
+            <span class="diff-add">${escapeHtml(f.replacement || '[Remove line]')}</span>
+          </div>
+        </div>`;
+      } else if (f.quote) {
+        fixAreaHtml = `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`;
+      }
 
       const blockerTitle =
         f.check === 'I1'
@@ -1189,30 +1272,45 @@ function renderRailContent() {
       return `<article class="finding-card ${f.isBlocker ? 'finding-card--blocker' : ''} ${
         state.activeFindingId === f.id ? 'is-active' : ''
       }" id="card-${f.id}" data-finding-id="${f.id}">
-        <div class="finding-card__top">
+        <div class="finding-card__head-row">
+          <div class="finding-card__rank-title">
+            <span class="finding-rank-num" aria-label="Priority ${f.rank}">${f.rank}</span>
+            <h3 class="finding-card__title" style="margin:0">${escapeHtml(f.title)}</h3>
+          </div>
+          <span class="${impactClass}">${escapeHtml(impactLabel)}</span>
+        </div>
+        <div class="finding-card__top" style="margin-bottom:8px">
           <div class="finding-card__badges">
             <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
             ${f.isBlocker ? `<span class="blocker-tag" title="${escapeHtml(blockerTitle)}">Ready Blocker</span>` : ''}
           </div>
           <span class="unit-tag">${escapeHtml(f.unitLabel)}</span>
         </div>
-        <h3 class="finding-card__title">${escapeHtml(f.title)}</h3>
-        <p class="finding-card__reason">${escapeHtml(f.reason)}</p>
-        ${diffHtml}
+        <div class="finding-meta-block">
+          <p class="finding-done-when">
+            <strong>Done when:</strong> ${escapeHtml(f.doneWhen)}${
+              f.solverNote ? ` <em>(${escapeHtml(f.solverNote)})</em>` : ''
+            }
+          </p>
+          <p class="finding-evidence">
+            <strong>Evidence:</strong> ${escapeHtml(f.evidence)}
+          </p>
+        </div>
+        ${fixAreaHtml}
         <div class="finding-card__actions">
           ${
             f.decision === 'dismissed'
               ? `<button type="button" class="btn btn-primary btn-xs" data-action="restore" data-id="${f.id}">Restore Finding</button>`
               : `
                 ${
-                  hasFix
+                  hasFix && !quotaLocked
                     ? f.decision === 'accepted'
                       ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Undo Stage</button>`
                       : `<button type="button" class="btn btn-emerald btn-xs" data-action="accept" data-id="${f.id}">Accept Fix</button>`
                     : ''
                 }
                 ${
-                  f.range && !isEditingThis
+                  f.range && !isEditingThis && !(hasFix && quotaLocked)
                     ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">${
                         hasFix ? 'Edit Fix' : 'Write Fix'
                       }</button>`
@@ -1220,7 +1318,7 @@ function renderRailContent() {
                 }
                 ${
                   f.range
-                    ? `<button type="button" class="btn btn-xs" data-action="jump" data-id="${f.id}">Locate</button>`
+                    ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}">Go to quote →</button>`
                     : ''
                 }
                 <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}">Dismiss</button>
@@ -1234,7 +1332,7 @@ function renderRailContent() {
   els.railContent.querySelectorAll('button[data-action]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      handleFindingAction(btn.dataset.action, btn.dataset.id);
+      handleFindingAction(btn.dataset.action, btn.dataset.id, btn);
     });
   });
 
@@ -1288,7 +1386,7 @@ function renderRubricBreakdownPanel() {
     .join('');
 
   els.railContent.innerHTML = `<div class="panel-box">
-    <h3>Deterministic Rubric Breakdown (v0.4.0)</h3>
+    <h3>Deterministic Rubric Breakdown (v0.6.0)</h3>
     <p>100% proportional unit credit across active checks${
       qRows ? ' + equal 1/N per-question distribution' : ''
     }.</p>
@@ -1301,7 +1399,7 @@ function renderRubricBreakdownPanel() {
 function renderKliKcPanel() {
   const candidates = state.auditPayload?.kc_candidates || [];
   if (candidates.length === 0) {
-    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit on a Learning Objectives document to extract KLI Knowledge Components (Facts, Skills, Principles).</div>`;
+    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit on a Learning Objectives or Full Module document to extract KLI Knowledge Components (Facts, Skills, Principles).</div>`;
     return;
   }
 
@@ -1357,21 +1455,28 @@ function renderKliKcPanel() {
 
   document.getElementById('btn-stage-kc-trims')?.addEventListener('click', () => {
     const v = currentVersion();
+    const o3Guidance = getCheckGuidance('O3', 'revise');
     for (const trim of summary.loScopeTrimSuggestions) {
       const range = findAvailableQuoteRange(v.markdown, trim.quote, []);
       if (range) {
         state.findings.push({
           id: `kc-trim-${Date.now()}`,
+          rank: state.findings.length + 1,
           check: 'O3',
           category: 'alignment',
+          impact: 'high',
+          impactRank: 1,
           isBlocker: false,
           status: 'revise',
           unit: trim.loUnit,
           unitLabel: trim.loUnit.toUpperCase(),
           title: 'KLI Scope Trim · Clarify Out-of-Scope Boundary',
+          doneWhen: trim.reason,
+          evidence: o3Guidance.evidence,
           reason: trim.reason,
           quote: v.markdown.slice(range.start, range.end),
           replacement: trim.replacement,
+          userEdited: true,
           range,
           decision: 'accepted',
         });
@@ -1383,11 +1488,23 @@ function renderKliKcPanel() {
   });
 }
 
+function formatPkSourceLabel(sourceType, unitFallback) {
+  if (sourceType === 'lo_and_bank') return `LO + Quiz/Lesson (${unitFallback})`;
+  if (sourceType === 'assessment_bank') return `Assessment Bank (${unitFallback})`;
+  if (sourceType === 'lesson_activity') return `Lesson/Activity (${unitFallback})`;
+  if (sourceType === 'objective') return `Learning Objective (${unitFallback})`;
+  return unitFallback;
+}
+
 function renderPriorKnowledgePanel() {
   if (!state.pkAudit.auditHasRun) {
+    const sourceExplanation =
+      state.track === 'objectives_only'
+        ? 'Generated from your uploaded Learning Objectives (plus any KLI KCs marked Assumed Prerequisite).'
+        : 'Generated jointly from BOTH your Target Learning Objectives AND your Assessment Bank / Lesson items (catching hidden notation, tool, and domain prerequisites in questions).';
     els.railContent.innerHTML = `<div class="panel-box">
       <h3>Level 2: Audit Prior Knowledge (PK-1 · +6 Points)</h3>
-      <p>Surfaces the top 5–10 highest-risk prerequisites assumed by your Learning Objectives or Assessment items so you can triage what your learners already have vs. where a refresher or foundational LO is needed.</p>
+      <p>${escapeHtml(sourceExplanation)}</p>
       <button type="button" id="btn-run-pk-inline" class="btn btn-primary btn-xs">
         Run Prior Knowledge Audit
       </button>
@@ -1397,17 +1514,25 @@ function renderPriorKnowledgePanel() {
   }
 
   const pkEval = evaluatePriorKnowledgeAudit(state.pkAudit);
+  const excludedCount = (state.pkAudit.excludedItems || []).length;
 
   els.railContent.innerHTML = `<div class="panel-box">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
       <h3 style="margin:0">Prior Knowledge Triage (${pkEval.clearedItems}/${pkEval.totalItems} Cleared)</h3>
-      <button type="button" id="btn-pk-mark-rest-have" class="btn btn-xs">Mark Remaining "Have"</button>
+      ${
+        state.pkAudit.items.length > 0
+          ? `<button type="button" id="btn-pk-mark-rest-have" class="btn btn-xs">Mark Remaining "Have"</button>`
+          : ''
+      }
     </div>
+    <p style="font-size:12px;color:var(--ink-500);margin:0 0 8px">
+      Extracted across <strong>Target Learning Objectives + Assessment/Lesson Bank</strong>. Click <strong>Delete</strong> to exclude any prerequisite that isn't needed.
+    </p>
     <p>
       ${
         pkEval.pkCheckEarned
-          ? '<strong style="color:var(--ready-ink)">✓ +6 / 6 PK-1 Points Unlocked!</strong> All surfaced prerequisites are verified or resolved.'
-          : 'Mark each prerequisite for your cohort. Zero gaps unlocks +6 pts immediately; open gaps unlock +6 pts once resolved via Path A (AI Refresher) or Path C (Promote to LO).'
+          ? '<strong style="color:var(--ready-ink)">✓ +6 / 6 PK-1 Points Unlocked!</strong> All active prerequisites are verified or resolved.'
+          : 'Confirm cohort readiness below. Zero open gaps unlocks +6 pts immediately; open gaps unlock +6 pts once bridged via Path A (AI Refresher) or Path C (Promote to LO).'
       }
     </p>
     ${state.pkAudit.items
@@ -1420,18 +1545,30 @@ function renderPriorKnowledgePanel() {
           isGap &&
           ((entry?.resolution?.path === 'ai_remediation' && entry.resolution.recheckStatus === 'meets') ||
             (entry?.resolution?.path === 'promoted_to_lo' && entry.resolution.appliedVersionId));
+        const unitLabel = item.requiredBy?.[0]?.unit || 'Doc';
+        const srcTag = formatPkSourceLabel(item.sourceType, unitLabel);
 
         return `<div class="pk-item">
           <div class="pk-item__head">
-            <span class="kli-badge">${escapeHtml(item.kliType)}</span>
-            <span class="unit-tag">${escapeHtml(item.requiredBy?.[0]?.unit || 'Doc')}</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="kli-badge">${escapeHtml(item.kliType)}</span>
+              <span class="unit-tag">${escapeHtml(srcTag)}</span>
+            </div>
+            <button
+              type="button"
+              class="pk-delete-btn"
+              data-pk-delete="${item.pkId}"
+              aria-label="Delete and exclude prerequisite: ${escapeHtml(item.statement)}"
+              title="Exclude this prerequisite from Prior Knowledge audit"
+            >
+              ✕ Delete
+            </button>
           </div>
           <div style="font-size:13px;font-weight:600">${escapeHtml(item.statement)}</div>
           <div style="font-size:12px;color:var(--ink-500);margin-top:3px">${escapeHtml(item.whyNeeded)}</div>
           <div class="choice-group" role="group" aria-label="Prior knowledge status for ${escapeHtml(item.statement)}">
             ${[
               ['have', 'Learners Have'],
-              ['not_needed', 'Not Needed'],
               ['some_lack', 'Mixed Cohort (Some Lack)'],
               ['most_lack', 'Most Lack'],
             ]
@@ -1458,6 +1595,14 @@ function renderPriorKnowledgePanel() {
         </div>`;
       })
       .join('')}
+    ${
+      excludedCount > 0
+        ? `<div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink-500)">
+            <span>${excludedCount} excluded prerequisite${excludedCount === 1 ? '' : 's'} removed.</span>
+            <button type="button" id="btn-pk-restore-excluded" class="btn btn-xs">Undo Exclude</button>
+          </div>`
+        : ''
+    }
   </div>`;
 
   document.getElementById('btn-pk-mark-rest-have')?.addEventListener('click', () => {
@@ -1465,6 +1610,32 @@ function renderPriorKnowledgePanel() {
     recomputeDeterministicScore();
     renderAll();
     showToast('Marked remaining prerequisites as "Learners Have".', 'success');
+  });
+
+  document.getElementById('btn-pk-restore-excluded')?.addEventListener('click', () => {
+    const restored = state.pkAudit.excludedItems.pop();
+    if (restored) {
+      state.pkAudit.items.push(restored);
+      recomputeDeterministicScore();
+      renderAll();
+      showToast('Restored excluded prerequisite item.', 'info');
+    }
+  });
+
+  els.railContent.querySelectorAll('button[data-pk-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.pkDelete;
+      const idx = state.pkAudit.items.findIndex((x) => x.pkId === targetId);
+      if (idx !== -1) {
+        const [removed] = state.pkAudit.items.splice(idx, 1);
+        state.pkAudit.excludedItems = state.pkAudit.excludedItems || [];
+        state.pkAudit.excludedItems.push(removed);
+        delete state.pkAudit.triage[targetId];
+        recomputeDeterministicScore();
+        renderAll();
+        showToast('Deleted prerequisite from Prior Knowledge list.', 'info');
+      }
+    });
   });
 
   els.railContent.querySelectorAll('button[data-pk-dec]').forEach((btn) => {
@@ -1524,11 +1695,35 @@ function formatReplacementPreservingListStructure(docText, range, replacement) {
 }
 
 // --- Interactive Handlers ---
-function handleFindingAction(action, findingId) {
+function handleFindingAction(action, findingId, triggerBtn = null) {
   const f = state.findings.find((x) => x.id === findingId);
   if (!f) return;
 
+  if (action === 'unlock-key') {
+    const st = getConnectionStatus();
+    if (st.proxyUrl) {
+      els.inputProxyUrl.value = st.proxyUrl;
+    }
+    if (els.selectRamProvider) {
+      els.selectRamProvider.value = st.provider || 'gemini';
+      els.groupRamBaseUrl.hidden = els.selectRamProvider.value !== 'openai_compatible';
+    }
+    openModal(els.modalConn, triggerBtn || els.btnConnectAi);
+    setTimeout(() => els.inputRamKey?.focus(), 40);
+    return;
+  }
+
   if (action === 'accept') {
+    const quotaState = getPilotFixQuotaState();
+    const stagedAiFixes = state.findings.filter(
+      (x) => x.decision === 'accepted' && !x.userEdited,
+    ).length;
+    if (isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)) {
+      openModal(els.modalConn, triggerBtn || els.btnConnectAi);
+      setTimeout(() => els.inputRamKey?.focus(), 40);
+      showToast('Link your own free Gemini/OpenAI API key ($0) to unlock unlimited AI fixes.', 'info');
+      return;
+    }
     const replacedOverlap = unstageOverlappingFindings(f);
     f.decision = 'accepted';
     state.editingFindingId = null;
@@ -1554,6 +1749,7 @@ function handleFindingAction(action, findingId) {
     const ta = document.getElementById(`edit-fix-box-${f.id}`);
     if (ta) {
       f.replacement = ta.value;
+      f.userEdited = true;
       unstageOverlappingFindings(f);
       f.decision = 'accepted';
       state.editingFindingId = null;
@@ -1637,7 +1833,9 @@ function applyAcceptedChangesAsNewVersion() {
     .sort((a, b) => b.range.start - a.range.start); // Apply bottom-up so indices never drift!
 
   let updatedMd = v.markdown;
+  let sharedAiFixesApplied = 0;
   for (const f of accepted) {
+    if (!f.userEdited) sharedAiFixesApplied += 1;
     const safeReplacement = formatReplacementPreservingListStructure(
       updatedMd,
       f.range,
@@ -1645,6 +1843,10 @@ function applyAcceptedChangesAsNewVersion() {
     );
     updatedMd =
       updatedMd.slice(0, f.range.start) + safeReplacement + updatedMd.slice(f.range.end);
+  }
+
+  if (sharedAiFixesApplied > 0) {
+    recordSharedPilotFixUsage(sharedAiFixesApplied);
   }
 
   const nextNum = state.versions.length + 1;
@@ -1701,6 +1903,7 @@ async function runPriorKnowledgeAuditFlow() {
     state.pkAudit = {
       auditHasRun: true,
       items: data.prior_knowledge_items || [],
+      excludedItems: [],
       triage: {},
     };
     state.railTab = 'pk';
@@ -2087,9 +2290,13 @@ function bindEvents() {
   });
   bindTablistArrowNavigation(els.railTabs, activateRailTab);
 
-  // Stage All Non-Overlapping Score-Impacting Auto-Fixes
+  // Stage All Non-Overlapping Score-Impacting Auto-Fixes (respecting 20-fix shared-pilot cap!)
   els.btnStageAllFixes.addEventListener('click', () => {
+    const quotaState = getPilotFixQuotaState();
     let stagedCount = 0;
+    let stagedAiFixes = state.findings.filter(
+      (f) => f.decision === 'accepted' && !f.userEdited,
+    ).length;
     const claimedRanges = state.findings
       .filter((f) => f.decision === 'accepted' && f.range)
       .map((f) => f.range);
@@ -2099,7 +2306,8 @@ function bindEvents() {
         f.decision === 'pending' &&
         f.status !== 'minor_risk' &&
         typeof f.replacement === 'string' &&
-        f.range
+        f.range &&
+        !isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
       ) {
         const overlaps = claimedRanges.some(
           (r) => f.range.start < r.end && f.range.end > r.start,
@@ -2108,13 +2316,14 @@ function bindEvents() {
           f.decision = 'accepted';
           claimedRanges.push(f.range);
           stagedCount += 1;
+          if (!f.userEdited) stagedAiFixes += 1;
         }
       }
     });
     renderAll();
     if (stagedCount > 0) {
       showToast(
-        `Staged ${stagedCount} non-overlapping auto-fix${stagedCount === 1 ? '' : 'es'} — click "Preview Diff & Save New Version" to inspect.`,
+        `Staged ${stagedCount} available auto-fix${stagedCount === 1 ? '' : 'es'} — click "Preview Diff & Save New Version" to inspect.`,
         'success',
       );
     }
@@ -2151,7 +2360,9 @@ function bindEvents() {
 
   els.btnConnectAi.addEventListener('click', (e) => {
     const st = getConnectionStatus();
-    els.inputProxyUrl.value = st.proxyUrl || '';
+    if (st.proxyUrl) {
+      els.inputProxyUrl.value = st.proxyUrl;
+    }
     if (els.selectRamProvider) {
       els.selectRamProvider.value = st.provider || 'gemini';
       els.groupRamBaseUrl.hidden = els.selectRamProvider.value !== 'openai_compatible';
@@ -2163,8 +2374,9 @@ function bindEvents() {
     if (e.target === els.modalConn) closeModal(els.modalConn);
   });
   els.btnSaveConn.addEventListener('click', () => {
+    const proxyVal = els.inputProxyUrl?.value?.trim();
     configureConnection({
-      proxyUrl: els.inputProxyUrl.value,
+      ...(proxyVal ? { proxyUrl: proxyVal } : {}),
       provider: els.selectRamProvider?.value || 'gemini',
       model: els.inputRamModel?.value || 'gemini-2.5-flash',
       baseUrl: els.inputRamBaseUrl?.value || '',
@@ -2173,16 +2385,16 @@ function bindEvents() {
     els.inputRamKey.value = '';
     closeModal(els.modalConn);
     refreshConnectionBadge();
+    renderAll();
     const st = getConnectionStatus();
     showToast(`Connection active: ${st.label}`, 'success');
   });
   els.btnClearCreds.addEventListener('click', () => {
     clearEphemeralCredentials();
-    configureConnection({ proxyUrl: '' });
-    els.inputProxyUrl.value = '';
     els.inputRamKey.value = '';
     refreshConnectionBadge();
-    showToast('Cleared ephemeral tab API key.', 'info');
+    renderAll();
+    showToast('Cleared personal API key from browser tab RAM.', 'info');
   });
 }
 

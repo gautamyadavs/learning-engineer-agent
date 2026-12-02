@@ -1351,6 +1351,187 @@ textarea {
   flex-wrap: wrap;
 }
 
+/* Screenshot 2 UX: Numbered Rank Badge, Impact Pills, Research Evidence & Done-When */
+.findings-rank-header {
+  font-size: 11.75px;
+  font-weight: 600;
+  color: var(--ink-500);
+  margin: 0 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.finding-card__head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.finding-card__rank-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.finding-rank-num {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--brand-600);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.finding-card--blocker .finding-rank-num {
+  background: var(--unverified-ink);
+}
+
+.impact-pill {
+  font-size: 10.75px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.impact-pill--high {
+  background: #fce8e6;
+  color: #b3261e;
+}
+
+.impact-pill--medium {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.impact-pill--low {
+  background: #e8eef7;
+  color: #1e40af;
+}
+
+.finding-meta-block {
+  margin: 0 0 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.finding-done-when {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-800);
+}
+
+.finding-done-when strong {
+  color: var(--ink-900);
+}
+
+.finding-evidence {
+  margin: 0;
+  font-size: 11.75px;
+  line-height: 1.45;
+  color: var(--ink-600);
+  padding-left: 8px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.go-to-fix-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand-600);
+  cursor: pointer;
+}
+
+.go-to-fix-link:hover {
+  text-decoration: underline;
+}
+
+/* Screenshots 3 & 4 UX: Grammarly-Style 20-Fix Shared Credit Guard & Blurred Unlock Card */
+.pro-fix-box {
+  margin: 8px 0 11px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #2b313d;
+  background: var(--bg-sheet);
+}
+
+.pro-fix-header {
+  background: #1f242d;
+  color: #f9fafb;
+  padding: 6px 11px;
+  font-size: 11.25px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pro-fix-star {
+  color: #f6c453;
+  font-weight: 700;
+}
+
+.pro-fix-body {
+  padding: 9px 11px;
+}
+
+.pro-fix-blur {
+  filter: blur(4.8px);
+  user-select: none;
+  pointer-events: none;
+  opacity: 0.72;
+  font-size: 12.25px;
+  line-height: 1.5;
+  color: var(--ink-700);
+  margin-bottom: 9px;
+}
+
+.btn-unlock-zero {
+  background: #f6c453;
+  color: #1f242d;
+  border: 1px solid #d9a326;
+  font-weight: 700;
+}
+
+.btn-unlock-zero:hover {
+  background: #eab308;
+  color: #111827;
+}
+
+/* Prior Knowledge Delete / Exclude Button */
+.pk-delete-btn {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-600);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pk-delete-btn:hover {
+  background: #fce8e6;
+  border-color: #f5c2c7;
+  color: #b3261e;
+}
+
 /* KLI KC & Prior Knowledge Panels */
 .panel-box {
   background: var(--bg-sheet);

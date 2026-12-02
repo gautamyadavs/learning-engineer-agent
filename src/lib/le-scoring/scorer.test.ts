@@ -18,6 +18,16 @@ import {
   formatFixBriefMarkdown,
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
+import { getCheckGuidance } from '../../../web/check-guidance.js';
+import {
+  normalizeModelReviewPayload,
+  getConnectionStatus,
+  configureConnection,
+  clearEphemeralCredentials,
+  getPilotFixQuotaState,
+  recordSharedPilotFixUsage,
+} from '../../../web/ai-service.js';
+import { generateDeterministicPriorKnowledge } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rubricPath = resolve(__dirname, '../../../docs/rubric/rubric-v0.3.json');
@@ -25,7 +35,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.5.1');
+    assert.equal(rubric.rubric_version, '0.6.0');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -1595,6 +1605,138 @@ describe('ADR-0012 cross-team reconciliation (DG-01..04, Yue D6 exclude_from_den
     assert.ok(brief.includes('`Students will understand sampling distributions.`'));
   });
 });
+
+describe('v0.6.0 UX, zero-credit Evidence/Done-when guidance, 20-fix quota & dual-source PK Delete', () => {
+  it('provides deterministic Impact, actionable Headline, peer-reviewed Evidence & Done-when sentences across all 114 checks', () => {
+    const validImpacts = new Set(['high', 'medium', 'low']);
+    for (const chk of rubric.checks) {
+      const g = getCheckGuidance(chk.id, chk);
+      assert.ok(validImpacts.has(g.impact), `${chk.id} must have high/medium/low impact`);
+      assert.ok(g.headline.length >= 12, `${chk.id} must have an actionable headline`);
+      assert.ok(g.evidence.length >= 30, `${chk.id} must cite peer-reviewed evidence`);
+      assert.ok(g.doneWhen.length >= 20, `${chk.id} must provide a concrete Done-when completion check`);
+    }
+  });
+
+  it('strips duplicate FB-S1 bare "Correct / Incorrect" cards when question-level FB-M1 already flags bare feedback', () => {
+    const normalized = normalizeModelReviewPayload(
+      {
+        summary: 'Quiz review.',
+        results: [
+          {
+            unit: 'set-1',
+            label: 'Assessment Set',
+            met: ['S1', 'S2', 'FB-S2'],
+            findings: [
+              {
+                check: 'FB-S1',
+                status: 'revise',
+                quote: 'Feedback: Correct / Incorrect.',
+                reason: "Q1 feedback is bare 'Correct / Incorrect' without any formative explanation.",
+              },
+            ],
+          },
+          { unit: 'sec-1', label: 'Clarity', met: ['C1', 'C2', 'C3', 'C4', 'C5'], findings: [] },
+          { unit: 'p-q1', label: 'Q1 Alignment', met: ['A1', 'A2', 'A5'], findings: [{ check: 'A4', status: 'not_applicable' }] },
+        ],
+        questions: [
+          {
+            id: 'q1',
+            label: 'Question 1',
+            rawFormat: 'mcq',
+            role: 'formative',
+            met: ['S3', 'S4'],
+            findings: [
+              {
+                check: 'FB-M1',
+                status: 'revise',
+                quote: 'Feedback: Correct / Incorrect.',
+                reason: 'Feedback is uninformative and merely states Correct / Incorrect.',
+                replacement: 'Feedback: **B (Correct):** Explains the mechanism. **A (Incorrect):** Repairs the foil.',
+              },
+            ],
+          },
+        ],
+      },
+      'assessment_quiz',
+      rubric,
+      'edge_proxy',
+    );
+
+    const setUnit = normalized.results.find((r: { unit: string }) => r.unit === 'set-1')!;
+    assert.equal(
+      setUnit.findings.some((f: { check: string }) => f.check === 'FB-S1'),
+      false,
+      'Duplicate FB-S1 bare feedback card must be stripped',
+    );
+    assert.ok(setUnit.met.includes('FB-S1'), 'FB-S1 should mark met when timing is clean');
+    assert.equal(normalized.questions[0].findings[0].check, 'FB-M1');
+  });
+
+  it('enforces the 20-fix shared pilot cap on edge_proxy and unlocks unlimited fixes immediately when a RAM API key is linked', () => {
+    clearEphemeralCredentials();
+    const initial = getPilotFixQuotaState();
+    assert.equal(initial.mode, 'edge_proxy');
+    assert.equal(initial.limit, 20);
+    assert.equal(initial.unlimited, false);
+    assert.equal(initial.remaining, 20);
+
+    recordSharedPilotFixUsage(20);
+    const capped = getPilotFixQuotaState();
+    assert.equal(capped.used, 20);
+    assert.equal(capped.remaining, 0);
+
+    // Linking a personal RAM API key immediately bypasses shared proxy and unlocks unlimited fixes
+    const status = configureConnection({ sessionRamKey: 'AIzaTestPersonalSessionKeyOnly' });
+    assert.equal(status.mode, 'ephemeral_ram_key');
+    assert.equal(status.unlimitedFixes, true);
+    const unlocked = getPilotFixQuotaState();
+    assert.equal(unlocked.unlimited, true);
+    assert.equal(unlocked.remaining, Infinity);
+
+    // Cleanup back to clean 0 state
+    clearEphemeralCredentials();
+    recordSharedPilotFixUsage(-20);
+    assert.equal(getConnectionStatus().mode, 'edge_proxy');
+  });
+
+  it('extracts Prior Knowledge from BOTH Learning Objectives and Assessment Bank items and supports Delete exclusion', () => {
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'assessment_quiz',
+      linkedLoMarkdown: '- **LO1:** Interpret ordinary least squares regression diagnostics.',
+      docMarkdown:
+        '### Q1\nGiven Type I error alpha = 0.05 and power analysis target 0.80, compute the required sample size in Python script output.',
+      seededPrerequisites: [],
+    });
+
+    assert.ok(pkItems.length >= 2);
+    const sources = new Set(pkItems.map((i: { sourceType?: string }) => i.sourceType));
+    assert.ok(sources.has('objective'), 'Must surface prerequisites anchored in Target Learning Objectives');
+    assert.ok(
+      sources.has('assessment_bank'),
+      'Must surface prerequisites anchored directly inside Assessment Bank items',
+    );
+
+    // Deleting unneeded items excludes them from pkAudit.items; once remaining items are cleared (or all deleted), PK-1 earns 6/6
+    const remainingAfterDelete = pkItems.slice(0, 1);
+    const evalPending = evaluatePriorKnowledgeAudit({
+      auditHasRun: true,
+      items: remainingAfterDelete,
+      triage: {},
+    });
+    assert.equal(evalPending.pkCheckEarned, false);
+
+    const evalAllDeleted = evaluatePriorKnowledgeAudit({
+      auditHasRun: true,
+      items: [],
+      triage: {},
+    });
+    assert.equal(evalAllDeleted.pkCheckEarned, true);
+    assert.equal(evalAllDeleted.totalItems, 0);
+    assert.equal(evalAllDeleted.openGapIds.length, 0);
+  });
+});
+
 
 
 
