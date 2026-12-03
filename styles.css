@@ -2377,6 +2377,41 @@ textarea {
   align-items: center;
 }
 
+/* Annotated View Inline Media Preview Chips & Hyperlinks (v0.8.2 · P1-4) */
+.annotated-media-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  margin: 2px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-900);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+
+.annotated-media-chip--warn {
+  border-color: var(--revise-line);
+  background: var(--revise-bg);
+}
+
+.annotated-ext-link {
+  color: var(--accent-700, #175cd3);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.annotated-ext-link:hover,
+.annotated-ext-link:focus-visible {
+  color: var(--ink-900);
+  text-decoration-thickness: 2px;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .studio-workspace {

@@ -25,7 +25,7 @@ import {
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
-import { docxXmlToCleanMarkdown } from '../../../web/docx-loader.js';
+import { docxXmlToCleanMarkdown, htmlToCleanMarkdown } from '../../../web/docx-loader.js';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
@@ -56,7 +56,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.1');
+    assert.equal(rubric.rubric_version, '0.8.2');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -2747,6 +2747,274 @@ Scoring: Graded by teacher for good effort.`;
     );
   });
 });
+
+describe('Suite 14 · v0.8.2 Round-3 Deep-Workflow Retake Fixes & 114-Check Guidance Alignment', () => {
+  it('P0-1 · Persona 2 (5th-Grade Open-Ended Roundtrip): K–5 Scoring Checklist passes S3 on v2 Recheck, S3 anchors on placeholder Scoring line below stem, and S3 + FB-O1 stage together with zero range collision', () => {
+    const k5Quiz = `## Learning Objectives
+- **LO1:** Explain how sunlight warms liquid water to evaporate and cooling air forms droplets in the 5th-grade water cycle.
+
+### Question 1 (LO1 · Formative MCQ)
+Where does puddle water go on a sunny afternoon?
+- A. It disappears into nothing
+- B. Sunlight warms the liquid water into invisible water vapor gas *
+- C. It turns straight into solid rock
+- D. All of the above
+Feedback: Correct / Incorrect.
+
+### Question 2 (LO1 · Open-Ended)
+Explain in 2 sentences why tiny water droplets form on the outside of an icy cup on a humid summer day.
+Scoring: Graded by teacher for good effort.`;
+
+    const v1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: k5Quiz });
+    const q2Findings = v1.questions[1].findings;
+    const s3Finding = q2Findings.find((f: { check: string }) => f.check === 'S3');
+    const fbO1Finding = q2Findings.find((f: { check: string }) => f.check === 'FB-O1');
+
+    assert.equal(
+      s3Finding.quote,
+      'Scoring: Graded by teacher for good effort.',
+      'P0-1: S3 must anchor onto the placeholder Scoring: line at the bottom rather than the ### Question 2 heading!',
+    );
+    assert.equal(
+      fbO1Finding.quote,
+      'Explain in 2 sentences why tiny water droplets form on the outside of an icy cup on a humid summer day.',
+      'P0-1: FB-O1 must anchor onto the prompt prose line so S3 and FB-O1 have completely disjoint ranges!',
+    );
+    assert.notEqual(s3Finding.quote, fbO1Finding.quote);
+
+    const k5Directive = buildEducatorGoalsDirective(
+      { learnerLevel: 'k5_elementary', domain: '5th-Grade Water Cycle', stakes: 'formative' },
+      '',
+      k5Quiz,
+    );
+    const q1Bounds = computeUnitBlockBounds(k5Quiz, 'q1 Question 1 (LO1 · Formative MCQ)', null);
+    const q1Slice = k5Quiz.slice(q1Bounds.sliceStart, q1Bounds.sliceEnd);
+    const q2Bounds = computeUnitBlockBounds(k5Quiz, 'q2 Question 2 (LO1 · Open-Ended)', null);
+    const q2Slice = k5Quiz.slice(q2Bounds.sliceStart, q2Bounds.sliceEnd);
+
+    const iwfFix = synthesizeContextAwareFallbackFix(q1Slice, '', {
+      checkId: 'IWF-09',
+      targetQuote: '- D. All of the above',
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+    const fbM1Fix = synthesizeContextAwareFallbackFix(q1Slice, '', {
+      checkId: 'FB-M1',
+      targetQuote: 'Feedback: Correct / Incorrect.',
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+    const s3Fix = synthesizeContextAwareFallbackFix(q2Slice, '', {
+      checkId: 'S3',
+      targetQuote: s3Finding.quote,
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+    const fbO1Fix = synthesizeContextAwareFallbackFix(q2Slice, '', {
+      checkId: 'FB-O1',
+      targetQuote: fbO1Finding.quote,
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+
+    assert.equal(s3Fix.quote, 'Scoring: Graded by teacher for good effort.');
+    assert.equal(
+      fbO1Fix.quote,
+      'Explain in 2 sentences why tiny water droplets form on the outside of an icy cup on a humid summer day.',
+    );
+
+    // Apply all 4 fixes cleanly to produce v2 and verify v2 Recheck passes Ready = true (94/94 visible)!
+    const v2Quiz = k5Quiz
+      .replace(iwfFix.quote, iwfFix.replacement)
+      .replace(fbM1Fix.quote, fbM1Fix.replacement)
+      .replace(fbO1Fix.quote, fbO1Fix.replacement)
+      .replace(s3Fix.quote, s3Fix.replacement);
+
+    assert.ok(!v2Quiz.includes('Graded by teacher for good effort'));
+    assert.ok(
+      v2Quiz.indexOf('Explain in 2 sentences') < v2Quiz.indexOf('Scoring Checklist (2 pts)'),
+      'Scoring Checklist must appear BELOW the question stem, never above it!',
+    );
+
+    const v2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Quiz });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+    assert.equal(
+      v2Score.ready,
+      true,
+      `P0-1: K–5 "**Scoring Checklist (2 pts):**" must pass S3, OE-06..08 & A5 on v2 Recheck! Got displayScore=${v2Score.displayScore}`,
+    );
+    assert.equal(v2Score.displayScore, 94);
+  });
+
+  it('P0-2 · 114-Check Rubric ↔ Guidance Semantic Alignment: every check in rubric-v0.3.json has non-generic guidance aligned with NUM-01..05, CATA-01..04, TXT-01..05, ORD-01..03 & typo-free headlines', () => {
+    for (const chk of rubric.checks) {
+      const g = getCheckGuidance(chk.id, 'revise');
+      assert.ok(g.headline && !g.headline.startsWith('Strengthen '), `Missing explicit guidance entry for ${chk.id}`);
+      assert.ok(!g.headline.includes('Eliminateclang'), `Typo found in ${chk.id}: ${g.headline}`);
+    }
+
+    assert.match(getCheckGuidance('NUM-01', 'revise').headline, /target\s+quantity|units|constants/i);
+    assert.match(getCheckGuidance('NUM-02', 'revise').headline, /tolerance|rounding\s+precision/i);
+    assert.match(getCheckGuidance('NUM-05', 'revise').headline, /calculation\s+chain|multi-step/i);
+    assert.match(getCheckGuidance('CATA-02', 'revise').headline, /multi-select\s+prompt\s+cue|select\s+all/i);
+    assert.match(getCheckGuidance('CATA-03', 'revise').headline, /partial-credit|credit/i);
+    assert.match(getCheckGuidance('CATA-04', 'revise').headline, /3–7|meta-options|all\s+of\s+the\s+above/i);
+    assert.match(getCheckGuidance('TXT-01', 'revise').headline, /1–5\s+words|determinate|auto-gradable/i);
+    assert.match(getCheckGuidance('TXT-02', 'revise').headline, /direct\s+question|blank\s+at\s+or\s+near\s+the\s+end/i);
+    assert.match(getCheckGuidance('TXT-05', 'revise').headline, /grammatical|a\/an|box-length/i);
+    assert.match(getCheckGuidance('ORD-01', 'revise').headline, /sequential|causal|procedural/i);
+    assert.match(getCheckGuidance('ORD-02', 'revise').headline, /canonical\s+order|commuting/i);
+    assert.match(getCheckGuidance('ORD-03', 'revise').headline, /3–7|step\s+count|distractors/i);
+    assert.equal(getCheckGuidance('IWF-12', 'revise').headline.includes('Eliminate clang'), true);
+  });
+
+  it('P0-4 & P1-1 · Persona 1 & 4 Prior Knowledge Roundtrip: promoted LO0 (Foundational) passes O2 cleanly and Path A inserts ## Prerequisite Refresher AFTER # Title & ## Learning Objectives', () => {
+    // P0-4: Path C promoted LO0 (Foundational) with clinical verb "Convert"
+    const promotedPreview = buildPromotePrerequisiteToLoPreview({
+      loDocMarkdown: `# BSN Sepsis Module\n\n## Target Learning Objectives\n- **LO1:** Prioritize hour-1 sepsis bundle actions given triage vitals.`,
+      newLoId: 'LO0 (Foundational)',
+      proposedLoStatement:
+        'Convert patient mass (kg) and drug concentration (mg/mL) into infusion pump rate (mL/hr).',
+    });
+    const loAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: promotedPreview.afterMarkdown,
+    });
+    const o2Failures = loAudit.results.flatMap((r: { findings: Array<{ check: string }> }) =>
+      r.findings.filter((f) => f.check === 'O2'),
+    );
+    assert.equal(
+      o2Failures.length,
+      0,
+      `P0-4: Promoted "- **LO0 (Foundational):** Convert..." must pass O2 with zero garbled "(Foundational):**" errors!`,
+    );
+
+    // P1-1: Path A inline_section placement puts ## Prerequisite Refresher BELOW # Title and ## Target Learning Objectives
+    const lessonMd = `# Peer Mentor Equity Training (20-Minute Session)\n\n## Target Learning Objectives\n- **LO1:** Apply growth-mindset framing during tutoring sessions.\n\n## Section 1: Welcoming Tutees\nStart by normalizing struggle.`;
+    const placed = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'Peer Mentor Equity Training',
+      currentDocMarkdown: lessonMd,
+      remediationMarkdown: 'Quick 3-minute warm-up on active listening.',
+    });
+    const outMd = placed.updatedCurrentDocMarkdown || '';
+    const idxH1 = outMd.indexOf('# Peer Mentor Equity Training');
+    const idxLo = outMd.indexOf('- **LO1:**');
+    const idxRefresher = outMd.indexOf('## Prerequisite Refresher');
+    const idxSec1 = outMd.indexOf('## Section 1: Welcoming Tutees');
+    assert.equal(idxH1, 0, 'P1-1: # H1 Title must remain at character 0!');
+    assert.ok(
+      idxH1 < idxLo && idxLo < idxRefresher && idxRefresher < idxSec1,
+      'P1-1: ## Prerequisite Refresher must be placed cleanly AFTER # Title & Learning Objectives and BEFORE Section 1!',
+    );
+  });
+
+  it('P1-2 & P1-6 · Persona 3 & 5 Instrumentation & Handoff: DataShop CSV joins hyphenated lo-1 to LO1 coverage + classifies procedural verbs as skill, and Fix Brief lists +N linked checks', () => {
+    const mathLos = `## Target Learning Objectives\n- **LO1:** Simplify fractions to lowest terms using greatest common factors.\n- **LO2:** Compare unlike fractions by converting to common denominators.\n- **LO3:** Explain why common denominators preserve equivalent part-to-whole ratios.`;
+    const objAudit = runDeterministicAudit({ track: 'objectives_only', docMarkdown: mathLos });
+    assert.equal(objAudit.kc_candidates[0].kliType, 'skill', 'Simplify -> skill');
+    assert.equal(objAudit.kc_candidates[1].kliType, 'skill', 'Compare/convert -> skill');
+    assert.equal(objAudit.kc_candidates[2].kliType, 'principle', 'Explain why -> principle');
+
+    // Summarize Torus coverage with uppercase non-hyphenated LO tags ("LO1", "LO2") just like web/app.js
+    const torusCov = summarizeTorusLoCoverage([
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO2' },
+    ]);
+    const csv = formatKcLoInstrumentationCsv({
+      kcs: objAudit.kc_candidates,
+      kcDecisions: {},
+      torusCoverage: torusCov,
+    });
+    const rows = csv.trim().split('\n');
+    assert.match(rows[1], /,3,3,meets_3F_3S$/, `Expected LO1 row to join cleanly and report 3,3,meets_3F_3S, got: ${rows[1]}`);
+    assert.match(rows[2], /,1,0,needs_2F_3S$/, `Expected LO2 row to report 1,0,needs_2F_3S, got: ${rows[2]}`);
+    assert.match(rows[3], /,0,0,needs_3F_3S$/, `Expected uncovered LO3 row to report 0,0,needs_3F_3S instead of n/a, got: ${rows[3]}`);
+
+    // P1-6: formatFixBriefMarkdown includes "+N linked checks"
+    const score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: objAudit.expectedUnitsByType,
+      unitResults: objAudit.results,
+    });
+    const brief = formatFixBriefMarkdown({
+      docTitle: 'Clinic Huddle',
+      versionId: 'v1',
+      trackLabel: 'Learning Objectives',
+      score,
+      findings: [
+        {
+          check: 'O3',
+          unitLabel: 'LO2',
+          status: 'revise',
+          title: 'Unbundle compound objectives into focused leaf LOs',
+          reason: 'Each leaf LO targets one capability. — Evidence: LLSS2 s.43–52',
+          linkedChecks: [{ check: 'O1', title: 'Reframe objective around what the learner will do' }],
+        },
+      ],
+    });
+    assert.ok(
+      brief.includes('Also Resolves Linked Checks (+1):') && brief.includes('`O1`'),
+      'P1-6: Export Fix Brief must explicitly list co-resolved linked checks!',
+    );
+  });
+
+  it('P0-3, P1-3, P1-4, P1-5, P2-1 & P2-2 · Studio Secure-Exam FB Suppression, Reference-LO Trim, Annotated Media/Links, Per-Version Snapshots, Google Docs/.docx Rich Import & Unkeyed MCQ S3', () => {
+    // P2-1: Google Docs HTML paste preserves hyperlinks, images, and Markdown table header separators
+    const pastedMd = htmlToCleanMarkdown(
+      '<h2>Resources</h2><p>Read the <a href="https://oli.cmu.edu/guide">OLI Author Guide</a> and inspect <img alt="Water cycle diagram" src="https://example.org/water.png" />.</p><table><tr><th>Check</th><th>Target</th></tr><tr><td>O2</td><td>Observable verb</td></tr></table>',
+    );
+    assert.ok(pastedMd.includes('[OLI Author Guide](https://oli.cmu.edu/guide)'), `Expected Markdown link, got: ${pastedMd}`);
+    assert.ok(pastedMd.includes('![Water cycle diagram](https://example.org/water.png)'), `Expected Markdown image, got: ${pastedMd}`);
+    assert.ok(pastedMd.includes('| Check | Target |\n| --- | --- |\n| O2 | Observable verb |'), `Expected Markdown table separator, got: ${pastedMd}`);
+
+    // P2-1: .docx XML preserves <w:b/> inline bold runs while keeping <w:tbl> schema keys clean
+    const docxMd = docxXmlToCleanMarkdown(
+      '<w:document><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>LO1:</w:t></w:r><w:r><w:t> Interpret confidence intervals.</w:t></w:r></w:p></w:body></w:document>',
+    );
+    assert.equal(docxMd, '**LO1:** Interpret confidence intervals.');
+
+    // P2-2: Unkeyed MCQ S3 offline fallback marks candidate key option with " *" instead of a Revision Note blockquote
+    const unkeyedMcq = `### Question 1 (LO1)\nWhich step comes first?\n- A. Check patient responsiveness\n- B. Wait until shift change\n- C. All of the above`;
+    const mcqS3Fix = synthesizeContextAwareFallbackFix(unkeyedMcq, '', {
+      checkId: 'S3',
+      targetQuote: '### Question 1 (LO1)',
+    });
+    assert.equal(mcqS3Fix.quote, '- A. Check patient responsiveness');
+    assert.equal(mcqS3Fix.replacement, '- A. Check patient responsiveness *');
+
+    // P0-3, P1-3, P1-4, P1-5 static & structural checks in web/app.js
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    assert.ok(
+      appJsText.includes("suppressExamFb && /^FB-/i.test(f.check)"),
+      'P0-3: buildFlattenedFindings must suppress FB-* cards when Secure Proctored Exam stakes are active',
+    );
+    assert.ok(
+      appJsText.includes('Trimmed Out-of-Scope Reference LO') &&
+        appJsText.includes('linkedLoTrimsApplied'),
+      'P1-3: btn-stage-kc-trims must trim Reference LOs in v.linkedLoMarkdown when LOs are external',
+    );
+    assert.ok(
+      appJsText.includes('annotated-media-chip') && appJsText.includes('annotated-ext-link'),
+      'P1-4: formatInlineMarkdown must render accessible media preview chips and external links in Annotated View',
+    );
+    assert.ok(
+      appJsText.includes('savedAuditSnapshot') && appJsText.includes('stakesAtSnapshot'),
+      'P1-5: version switching must cache and restore per-version savedAuditSnapshot state',
+    );
+  });
+});
+
 
 
 

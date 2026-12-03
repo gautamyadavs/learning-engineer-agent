@@ -408,7 +408,7 @@ const CHECK_GUIDANCE_MAP = {
   },
   'IWF-12': {
     impact: 'medium',
-    headline: 'Eliminateclang / stem-to-key word echoes',
+    headline: 'Eliminate clang / stem-to-key word echoes',
     evidence: 'Haladyna et al. (2002): Repeating distinctive stem phrasing verbatim only in the keyed option cues superficial lexical matching.',
     doneWhen: 'Keyed option paraphrases the concept or shares key vocabulary equally across distractors.',
   },
@@ -459,26 +459,26 @@ const CHECK_GUIDANCE_MAP = {
   'CATA-01': {
     impact: 'high',
     headline: 'Convert introductory CATA item to single-select MCQ or Yes/No MTF matrix',
-    evidence: 'Brassil & Couch (2019) & Couch et al. (2018):Multiple-True-False (Yes/No per statement) captures the exact same multi-proposition richness with higher clarity and lower novice frustration than all-or-nothing CATA.',
+    evidence: 'Brassil & Couch (2019) & Couch et al. (2018): Multiple-True-False (Yes/No per statement) captures the exact same multi-proposition richness with higher clarity and lower novice frustration than all-or-nothing CATA.',
     doneWhen: 'CATA is reserved for authentic multi-factor evaluation or converted into a clearer Yes/No MTF matrix / focused MCQ.',
   },
   'CATA-02': {
     impact: 'medium',
-    headline: 'Make each CATA option an independently verifiable proposition',
-    evidence: 'Brassil & Couch (2019): Subset or overlapping CATA choices create double jeopardy from a single misconception.',
-    doneWhen: 'Each option can be judged true or false on its own without logical entanglement with other choices.',
+    headline: 'Include explicit "Select all that apply" multi-select instruction in stem',
+    evidence: 'Haladyna et al. (2002) & LLSS3 s.29: Without an explicit multi-select cue, learners default to single-select assumptions and under-select valid statements.',
+    doneWhen: 'The prompt explicitly instructs learners to "Select all that apply" (without leaking the exact count of keys).',
   },
   'CATA-03': {
-    impact: 'medium',
-    headline: 'Bound CATA option count (4–6 choices) and avoid fixed key-count habits',
-    evidence: 'Haladyna et al. (2002): Long 8–10 option CATA lists overload working memory.',
-    doneWhen: 'The item presents 4–6 focused options with a defensible subset of correct keys.',
+    impact: 'high',
+    headline: 'Specify non-punitive partial-credit rule instead of all-or-nothing CATA scoring',
+    evidence: 'Ripkey et al. (1996), Brassil & Couch (2019), & NCSBN (2023): All-or-nothing (0/1) CATA scoring erases partial mastery (4/5 right = 0 pts) and induces defensive under-selection.',
+    doneWhen: 'The item awards option-level partial credit (+1/k per statement, floored at 0) rather than binary all-or-nothing grading.',
   },
   'CATA-04': {
     impact: 'medium',
-    headline: 'Specify partial-credit rule instead of harsh all-or-nothing CATA scoring',
-    evidence: 'ripkey et al. (1996) & Brassil & Couch (2019): All-or-nothing CATA scoring zeroes out learners who correctly classify 4 of 5 statements.',
-    doneWhen: 'The item specifies option-level partial credit (with floor at 0) rather than all-or-nothing binary grading.',
+    headline: 'Bound CATA option count (3–7 choices) and ban "All/None of the above" meta-options',
+    evidence: 'Haladyna et al. (2002) & LLSS3 s.29: Long checkbox lists overload working memory, and "All/None of the above" creates mathematical contradictions with individual checkboxes.',
+    doneWhen: 'The item presents 3–7 independent propositions with zero "All of the above" or "None of the above" checkboxes.',
   },
 
   // --- Open-Ended Checks (OE-01..11) ---
@@ -552,15 +552,15 @@ const CHECK_GUIDANCE_MAP = {
   // --- Numeric / Math Checks (NUM-01..05) ---
   'NUM-01': {
     impact: 'high',
-    headline: 'State required units, rounding precision, and numeric tolerance band',
-    evidence: 'Sangwin (2013) Computer-Aided Assessment of Mathematics: Omitting rounding/tolerance rules causes auto-graders to mark mathematically correct work wrong (e.g., 0.091 vs. 9.09%).',
-    doneWhen: 'The prompt states expected units and decimal/significant-figure rounding, and the key defines an explicit ±tolerance band.',
+    headline: 'Specify exact target quantity, required measurement units, and constants',
+    evidence: 'Sangwin (2013) & LLSS3 s.32: Unspecified units (e.g., mL/hr vs. mcg/min) or unstated constants force knowledgeable learners to guess which unit scale the auto-grader expects.',
+    doneWhen: 'The prompt names the exact target quantity, expected measurement units, and any required physical/clinical constants.',
   },
   'NUM-02': {
-    impact: 'medium',
-    headline: 'Ensure parameter values are realistic and yield a unique real-valued answer',
-    evidence: 'Sangwin (2013): Unchecked random parameters can create division-by-zero, negative variances, or impossible probabilities > 1.',
-    doneWhen: 'Given values are domain-realistic and produce a single well-defined solution.',
+    impact: 'high',
+    headline: 'State rounding precision in prompt and define an explicit ±tolerance band',
+    evidence: 'Sangwin (2013) Computer-Aided Assessment of Mathematics & LLSS3 s.32: Omitting rounding instructions and grading tolerance windows causes auto-graders to reject mathematically sound work due to intermediate rounding.',
+    doneWhen: 'The prompt states decimal or significant-figure rounding rules, and the key defines an explicit ±tolerance band (e.g., ±0.02 or ±2%).',
   },
   'NUM-03': {
     impact: 'medium',
@@ -576,28 +576,28 @@ const CHECK_GUIDANCE_MAP = {
   },
   'NUM-05': {
     impact: 'medium',
-    headline: 'Award partial credit for valid setup or unit conversion slips when supported',
-    evidence: 'Sangwin (2013): Potential response trees preserve diagnostic signal on multi-step calculations.',
-    doneWhen: 'Key notes partial credit or carry-forward handling for common unit/rounding slips where platform-supported.',
+    headline: 'Bound multi-step calculation chain to avoid hidden single-slip cliffs',
+    evidence: 'Sweller (2011) & Sangwin (2013): Unscaffolded 6-step arithmetic chains zero out learners for one early slip; break long chains into sub-steps or carry-forward checkpoints.',
+    doneWhen: 'The calculation chain is bounded to a manageable number of steps (or split into independently credited sub-parts).',
   },
 
   // --- Short-Text / FITB Checks (TXT-01..05) ---
   'TXT-01': {
     impact: 'medium',
-    headline: 'Constrain fill-in-the-blank prompt to a determinate 1–3 word target concept',
+    headline: 'Constrain fill-in-the-blank prompt to a determinate 1–5 word target concept',
     evidence: 'Haladyna et al. (2002): Open-ended blanks ("Regression is ______") admit dozens of valid phrasings that break string-match grading.',
-    doneWhen: 'The prompt uniquely determines a specific canonical term, identifier, or short phrase.',
+    doneWhen: 'The prompt uniquely determines a specific canonical term, identifier, or short phrase (~1–5 words).',
   },
   'TXT-02': {
     impact: 'low',
-    headline: 'Place blank at the end of the sentence and remove length/article cues',
-    evidence: 'Haladyna et al. (2002): Leading blanks delay context comprehension, and "a" vs. "an" or underscore counts leak word shape.',
-    doneWhen: 'The blank sits near the end of a direct question or clause with uniform blank styling and no article giveaways.',
+    headline: 'Use a direct question or place the blank near the end of the sentence',
+    evidence: 'Haladyna et al. (2002): Leading blanks delay context comprehension and increase working-memory re-reading.',
+    doneWhen: 'The prompt asks a direct question or places the completion blank at the end of the clause.',
   },
   'TXT-03': {
     impact: 'medium',
     headline: 'Enumerate accepted synonyms, abbreviations, and hyphenation variants',
-    evidence: ' Burrows, Gurevych, & Stein (2015) Short-Answer Grading: Omitting valid aliases (e.g., "OLS", "ordinary least squares") creates false negatives.',
+    evidence: 'Burrows, Gurevych, & Stein (2015) Short-Answer Grading: Omitting valid aliases (e.g., "OLS", "ordinary least squares") creates false negatives.',
     doneWhen: 'The answer key lists accepted synonyms, acronyms, and singular/plural variants.',
   },
   'TXT-04': {
@@ -607,30 +607,30 @@ const CHECK_GUIDANCE_MAP = {
     doneWhen: 'Auto-grading trims whitespace and ignores capitalization (unless exact code identifier case is the target skill).',
   },
   'TXT-05': {
-    impact: 'medium',
-    headline: 'Convert multi-sentence explanation FITB into an open-ended rubric item',
-    evidence: 'Brookhart (2018): Exact-match string graders cannot validly score causal explanations.',
-    doneWhen: 'Auto-graded short text is used strictly for determinate terms/values, while explanations use open-ended rubrics.',
+    impact: 'low',
+    headline: 'Eliminate grammatical ("a/an") and input-box length giveaways around blanks',
+    evidence: 'Haladyna et al. (2002) & LLSS3 s.32: Preceding "an ____" or matching underscore count to answer length lets learners guess by surface grammar or word length.',
+    doneWhen: 'Surrounding articles ("a(n)") and uniform input widths reveal zero grammatical or character-length clues.',
   },
 
   // --- Ordering / Sequencing Checks (ORD-01..05) ---
   'ORD-01': {
     impact: 'medium',
-    headline: 'Ensure steps have one defensible order (or accept valid commuting steps)',
-    evidence: 'Ericson et al. (2017) Parsons Problems: Penalizing two independent variable declarations that can execute in either order creates unfair false negatives.',
-    doneWhen: 'Every step pair has a strict causal/logical order, or valid commuting permutations receive full credit.',
+    headline: 'Use ordering only for genuinely sequential, causal, or procedural constructs',
+    evidence: 'Mislevy et al. (2003) & Ericson et al. (2017): Forcing unordered categories into a rank-order widget imposes artificial sequence penalties unrelated to the LO.',
+    doneWhen: 'The target construct genuinely involves temporal, causal, mathematical, or procedural ordering.',
   },
   'ORD-02': {
-    impact: 'low',
-    headline: 'Bound ordering list to 3–7 meaningful steps',
-    evidence: 'Sweller (2011) & Ericson et al. (2017): Ordering > 8 fine-grained fragments overwhelms working memory and combinatorial search.',
-    doneWhen: 'The sequence contains 3–7 distinct, meaningful steps.',
+    impact: 'high',
+    headline: 'Ensure a unique canonical sequence (or accept valid commuting steps)',
+    evidence: 'Ericson et al. (2017) Parsons Problems: Penalizing two independent steps that validly commute creates unfair false negatives.',
+    doneWhen: 'Every step pair has one defensible order, or valid commuting permutations receive full credit.',
   },
   'ORD-03': {
     impact: 'medium',
-    headline: 'Keep optional Parsons distractor blocks to 1–2 paired misconceptions',
-    evidence: 'Harms, Chen, & Kelleher (2016) & Ericson et al. (2017): Unpaired excess distractor lines inflate cognitive load without improving transfer.',
-    doneWhen: 'Any distractor blocks are visually paired with their target step and capped at 1–2 diagnostic bugs.',
+    headline: 'Bound ordering list to 3–7 meaningful steps and discipline distractors',
+    evidence: 'Sweller (2011), Harms et al. (2016), & Ericson et al. (2017): Ordering > 7 fragments or unpaired Parsons distractors overwhelms working memory.',
+    doneWhen: 'The sequence contains 3–7 distinct steps and caps optional Parsons distractors at 1–2 paired misconceptions.',
   },
   'ORD-04': {
     impact: 'medium',

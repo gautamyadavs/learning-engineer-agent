@@ -1306,10 +1306,27 @@ export function synthesizeContextAwareFallbackFix(
         : wantsPlainLanguage
           ? `${headerPrefix}:\n- **Key Takeaway:** State the main principle or approach from this section in clear, direct language.\n- **Scenario Evidence:** Point to the specific detail or cue in the scenario that guided your response.\n- **Impact Check:** Explain how your response supports a better outcome than the alternative.`
           : `${headerPrefix}:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify boundary conditions and explain why competing alternatives fall short.`;
-    const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(anchorLine);
+    const existingFbInSlice = nonEmptyLines.find((l) =>
+      /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(l),
+    );
+    const nonScoringPromptLine = [...nonEmptyLines]
+      .reverse()
+      .find(
+        (l) =>
+          !/^#{1,6}\s+/.test(l.trim()) &&
+          !/^\s*(?:\*\*)?(?:Scoring|Grading|Rubric)\b/i.test(l),
+      );
+    const effectiveFbAnchor = existingFbInSlice
+      ? existingFbInSlice.trim()
+      : /^\s*(?:\*\*)?(?:Scoring|Grading|Rubric)\b/i.test(anchorLine) && nonScoringPromptLine
+        ? nonScoringPromptLine.trim()
+        : anchorLine;
+    const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(
+      effectiveFbAnchor,
+    );
     return {
-      quote: anchorLine,
-      replacement: isExistingFbLine ? openFb : `${anchorLine}\n\n${openFb}`,
+      quote: effectiveFbAnchor,
+      replacement: isExistingFbLine ? openFb : `${effectiveFbAnchor}\n\n${openFb}`,
     };
   }
 
@@ -1323,14 +1340,32 @@ export function synthesizeContextAwareFallbackFix(
       : wantsPlainLanguage
         ? `**Scoring Criteria (2 pts):**\n- **Full Credit (2 pts):** Clearly states the main concept, cites a specific detail from the scenario, and explains why it applies.\n- **Partial Credit (1 pt):** Names the right concept OR cites a scenario detail, but leaves the explanation incomplete.\n- **Needs Revision (0 pts):** Restates the prompt without applying the concept or citing evidence.`
         : `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
+    const placeholderScoringInSlice = nonEmptyLines.find((l) =>
+      /^\s*(?:Scoring|Grading|Rubric):\s*(?:Graded\s+by\b|TBD\b|None\b)/i.test(l),
+    );
+    const effectiveQuote = placeholderScoringInSlice ? placeholderScoringInSlice.trim() : anchorLine;
     const isPlaceholderScoring =
+      Boolean(placeholderScoringInSlice) ||
       /\b(?:Graded\s+by\s+(?:TA|teacher|instructor)|for\s+good\s+effort|rubric\s+TBD|scoring\s+guide\s*:\s*none)\b/i.test(
-        anchorLine,
+        effectiveQuote,
       );
     return {
-      quote: anchorLine,
-      replacement: isPlaceholderScoring ? rubricBlock : `${anchorLine}\n\n${rubricBlock}`,
+      quote: effectiveQuote,
+      replacement: isPlaceholderScoring ? rubricBlock : `${effectiveQuote}\n\n${rubricBlock}`,
     };
+  }
+
+  // 2a. Unkeyed MCQ S3 fallback (P2-2): mark candidate key option with * instead of emitting a blockquote note
+  if (checkId === 'S3' && parsedOpts.length >= 2 && !parsedOpts.some((o) => o.isKey)) {
+    const rawOptLines = nonEmptyLines.filter((l) => optionRe.test(l));
+    const candidateOptLine =
+      rawOptLines.find((l) => !/\b(?:all|none)\s+of\s+the\s+above\b/i.test(l)) || rawOptLines[0];
+    if (candidateOptLine) {
+      return {
+        quote: candidateOptLine.trim(),
+        replacement: `${candidateOptLine.trim()} *`,
+      };
+    }
   }
 
   // 2b. Direct Item-Writing Flaw Repairs (IWF-09, P5, IWF-03, IWF-04, CATA-02, NUM-02) — zero meta-blockquotes!

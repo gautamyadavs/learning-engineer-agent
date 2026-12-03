@@ -997,12 +997,36 @@ export function buildRemediationPlacementPreview(params: {
   currentDocMarkdown: string;
   remediationMarkdown: string;
 }): RemediationPreviewResult {
-  const cleanSection = `## Prerequisite Refresher\n\n${params.remediationMarkdown.trim()}\n\n`;
+  const cleanSection = `## Prerequisite Refresher\n\n${params.remediationMarkdown.trim()}`;
   if (params.placement === 'inline_section') {
+    const doc = String(params.currentDocMarkdown || '');
+    const loSectionRe =
+      /(?:^|\n)#{1,4}\s*[^\n]*\b(?:Learning\s+Objectives?|Objectives?|Target\s+LOs?)\b[^\n]*\n[\s\S]*?(?=\n#{1,3}\s+|\n\s*\|\s*CustomElement\s*\||\n---+\s*\n|$)/i;
+    const loMatch = loSectionRe.exec(doc);
+    let updatedCurrentDocMarkdown: string;
+    if (loMatch && loMatch.index !== undefined) {
+      const insertPos = loMatch.index + loMatch[0].length;
+      const before = doc.slice(0, insertPos).trimEnd();
+      const after = doc.slice(insertPos).trimStart();
+      updatedCurrentDocMarkdown = after
+        ? `${before}\n\n${cleanSection}\n\n${after}`
+        : `${before}\n\n${cleanSection}\n`;
+    } else {
+      const h1Match = /^\s*#\s+[^\n]+\n*/.exec(doc);
+      if (h1Match) {
+        const before = h1Match[0].trimEnd();
+        const after = doc.slice(h1Match[0].length).trimStart();
+        updatedCurrentDocMarkdown = after
+          ? `${before}\n\n${cleanSection}\n\n${after}`
+          : `${before}\n\n${cleanSection}\n`;
+      } else {
+        updatedCurrentDocMarkdown = `${cleanSection}\n\n${doc}`;
+      }
+    }
     return {
       placement: 'inline_section',
       requiresApplyConfirmation: true,
-      updatedCurrentDocMarkdown: `${cleanSection}${params.currentDocMarkdown}`,
+      updatedCurrentDocMarkdown,
     };
   }
   return {
@@ -2063,6 +2087,7 @@ export interface FixBriefFindingInput {
   reason: string;
   replacement?: string;
   patternUnitIds?: string[];
+  linkedChecks?: Array<{ check: string; title?: string }>;
 }
 
 export function formatFixBriefMarkdown(params: {
@@ -2119,6 +2144,13 @@ export function formatFixBriefMarkdown(params: {
         : '';
     lines.push(`### ${idx + 1}. ${f.title || f.check} ${baseBadge}${verifSuffix}`);
     lines.push(`- **Target Unit:** ${f.unitLabel}${patternSuffix}`);
+    if (Array.isArray(f.linkedChecks) && f.linkedChecks.length > 0) {
+      lines.push(
+        `- **Also Resolves Linked Checks (+${f.linkedChecks.length}):** ${f.linkedChecks
+          .map((lc) => `\`${lc.check}\`${lc.title ? ` (${lc.title})` : ''}`)
+          .join(', ')}`,
+      );
+    }
     if (f.quote) {
       lines.push(`- **Anchored Quote:** \`${f.quote.replace(/\s+/g, ' ').trim()}\``);
     }
@@ -2337,22 +2369,26 @@ export function formatKcLoInstrumentationCsv(params: {
   ];
   const rows: string[] = [headers.join(',')];
 
+  const normLoKey = (s: string) => String(s || '').toLowerCase().replace(/[\s_-]+/g, '');
   const covByLo = new Map(
-    (params.torusCoverage?.byLo || []).map((x) => [x.loKey.toLowerCase(), x]),
+    (params.torusCoverage?.byLo || []).map((x) => [normLoKey(x.loKey), x]),
   );
 
   for (const kc of params.kcs) {
     const decision =
       params.kcDecisions?.[kc.kcId] ||
       (kc.origin === 'author_authored' ? 'in_scope' : 'in_scope');
-    const loMatch = covByLo.get(String(kc.loUnit || '').toLowerCase());
-    const fCount = loMatch ? loMatch.formativeCount : params.torusCoverage?.totalAutoGradedFormative ?? '';
-    const sCount = loMatch ? loMatch.summativeCount : params.torusCoverage?.totalAutoGradedSummative ?? '';
+    const loMatch = covByLo.get(normLoKey(kc.loUnit || ''));
+    const hasTorusContext = Boolean(params.torusCoverage);
+    const fCount = loMatch ? loMatch.formativeCount : hasTorusContext ? 0 : '';
+    const sCount = loMatch ? loMatch.summativeCount : hasTorusContext ? 0 : '';
     const torusStatus = loMatch
       ? loMatch.meets3F3S
         ? 'meets_3F_3S'
         : `needs_${Math.max(0, 3 - loMatch.formativeCount)}F_${Math.max(0, 3 - loMatch.summativeCount)}S`
-      : 'n/a';
+      : hasTorusContext
+        ? 'needs_3F_3S'
+        : 'n/a';
 
     rows.push(
       [

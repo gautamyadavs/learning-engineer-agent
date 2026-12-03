@@ -168,7 +168,7 @@ function analyzeObjectivesTrack(docMarkdown) {
     const met = [];
     const findings = [];
     const cleanBody = b.text.replace(
-      /^\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)[.:]?\*{0,2}\s*/i,
+      /^\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)(?:\s*\([^)]*\))?[.:]?\*{0,2}\s*/i,
       '',
     );
 
@@ -204,7 +204,7 @@ function analyzeObjectivesTrack(docMarkdown) {
     // O2: Observable Bloom's action verb (flag both unobservable mental-state verbs AND verb-less topic/noun stubs!)
     const unobs = UNOBSERVABLE_VERB_MAP.find((u) => u.regex.test(cleanBody));
     const hasObservableVerb =
-      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|rewrite|configure|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b/i.test(
+      /\b(?:interpret|diagnose|classify|construct|compute|calculate|convert|simplify|recall|list|relate|separate|support|titrate|administer|initiate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|rewrite|configure|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b/i.test(
         cleanBody,
       );
     const bodyWordCount = (cleanBody.match(/[A-Za-z]{2,}/g) || []).length;
@@ -220,6 +220,10 @@ function analyzeObjectivesTrack(docMarkdown) {
         replacement: b.text.replace(cleanBody, replacedBody),
       });
     } else if (bodyWordCount < 3 || (!hasObservableVerb && !findings.some((f) => f.check === 'O1'))) {
+      const sanitizedStub = cleanBody
+        .replace(/^\([^)]*\):?\*{0,2}\s*/, '')
+        .replace(/[.]+$/, '')
+        .trim();
       findings.push({
         check: 'O2',
         status: 'revise',
@@ -227,7 +231,7 @@ function analyzeObjectivesTrack(docMarkdown) {
         principle: "O2 · Observable Bloom's action verb",
         reason:
           'Topic fragment lacks an observable Bloom action verb specifying what learners do to demonstrate mastery.',
-        replacement: `- **LO:** Analyze and apply ${cleanBody.replace(/[.]+$/, '')} in an authentic scenario.`,
+        replacement: `- **LO:** Analyze and apply ${sanitizedStub} in an authentic scenario.`,
       });
     } else {
       met.push('O2');
@@ -354,11 +358,16 @@ function analyzeObjectivesTrack(docMarkdown) {
 
     // Generate KLI KC Candidate for each leaf LO
     kcIdx += 1;
-    const kliType = /\b(?:compute|implement|build|diagnose|write)\b/i.test(cleanBody)
-      ? 'skill'
-      : /\b(?:why|assumptions|fairness|trade-?off|principle)\b/i.test(cleanBody)
-        ? 'principle'
-        : 'fact';
+    const kliType =
+      /\b(?:compute|calculate|simplify|convert|solve|implement|build|diagnose|write|rewrite|configure|redact|spot|prioritize|titrate|sequence|order|rank|classify|compare|verify|audit|trace|debug)\b/i.test(
+        cleanBody,
+      )
+        ? 'skill'
+        : /\b(?:why|explain|justify|interrelationship|assumptions|fairness|trade-?off|principle|mechanism|causal|evaluate)\b/i.test(
+              cleanBody,
+            )
+          ? 'principle'
+          : 'fact';
     kcCandidates.push({
       kcId: `kc-${kcIdx}`,
       loUnit: b.id,
@@ -1292,7 +1301,10 @@ function evaluateShortTextChunk(chunk, fallbackQuote, qMet, qFindings) {
 function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet, alignFindings) {
   qMet.push('OE-01', 'OE-02', 'OE-04', 'OE-05', 'OE-11');
 
-  const promptOnly = chunk.split(/\n(?:Feedback|Rubric|Scoring):/i)[0] || chunk;
+  const promptOnly =
+    chunk.split(
+      /\n(?:\*{0,2})(?:Feedback|Model\s+Response|Self-Check|Rubric|Analytic\s+Scoring|Scoring(?:\s+(?:Checklist|Criteria|Guide))?)\b/i,
+    )[0] || chunk;
   const ungroundedEvidencePrompt =
     /\bwhat\s+(?:evidence|data|clues|features|indicators)\s+would\s+you\s+(?:look\s+for|examine|inspect|collect)\b/i.test(
       promptOnly,
@@ -1320,7 +1332,32 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
     { check: 'OE-10', status: 'not_applicable', reason: 'Formative.' },
   );
 
-  const hasRubric = /\brubric|scoring\s+guide|criteria\b/i.test(chunk);
+  const placeholderScoringLine = chunk
+    .match(
+      /^\s*(?:\*\*)?(?:Scoring|Grading|Rubric)(?:\s+(?:Criteria|Guide|Checklist))?\*{0,2}:\s*(?:Graded\s+by\b|TBD\b|None\b)[^\n]*/im,
+    )?.[0]
+    ?.trim();
+  const existingFbLine = chunk
+    .match(/^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)[^\n]*/im)?.[0]
+    ?.trim();
+  const promptProseLines = chunk
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length > 0 &&
+        !/^#{1,6}\s+/.test(l) &&
+        !/^(?:\*\*)?(?:Scoring|Grading|Rubric|Analytic\s+Scoring|Feedback|Model\s+Response|Self-Check)\b/i.test(
+          l,
+        ),
+    );
+  const lastPromptLine = promptProseLines[promptProseLines.length - 1] || fallbackQuote;
+
+  const hasRubric =
+    !placeholderScoringLine &&
+    /\b(?:rubric|scoring\s+(?:guide|checklist|criteria)|criteria|analytic\s+scoring|full\s+credit\s*\(\d+\s*pts?\)|\d+\s*pts?\s*\(got\s+it)/i.test(
+      chunk,
+    );
   const hasCircularAdjectives = /\b(?:excellent|good|fair)\s+(?:statistical\s+)?insight\b/i.test(chunk);
 
   if (!hasRubric) {
@@ -1328,7 +1365,7 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
       {
         check: 'S3',
         status: 'unverified',
-        quote: fallbackQuote,
+        quote: placeholderScoringLine || lastPromptLine,
         principle: 'S3 · Missing open-ended scoring rubric [Ready Gate Blocker]',
         reason: 'Open-ended prompt supplies no evaluation criteria or scoring anchor. Unrubriced open tasks stay unverified (0 pts) and block Ready.',
       },
@@ -1372,11 +1409,12 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
     qMet.push('S3', 'OE-06', 'OE-07', 'OE-08');
   }
 
-  if (!/\bmodel\s+response|exemplar|sample\s+answer|feed-?forward\b/i.test(chunk)) {
+  if (!/\b(?:model\s+response|self-check|exemplar|sample\s+answer|feed-?forward)\b/i.test(chunk)) {
     qFindings.push(
       {
         check: 'FB-O1',
         status: 'revise',
+        quote: existingFbLine || lastPromptLine,
         principle: 'FB-O1 · Concise model response or self-check exemplar',
         reason:
           'Constructed-response learners need a verifiable exemplar or concrete post-submission checklist to calibrate free-text work (Sadler, 1989; Lipnevich et al., 2014).',
@@ -1931,7 +1969,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.1 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.2 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -2208,7 +2246,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.8.1 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.8.2 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,

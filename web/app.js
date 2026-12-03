@@ -498,6 +498,13 @@ async function triggerAudit(actionType = 'review') {
     state.editingFindingId = null;
     buildFlattenedFindings(v.markdown, payload);
     recomputeDeterministicScore();
+    v.savedAuditSnapshot = {
+      auditPayload: structuredClone(state.auditPayload),
+      findings: structuredClone(state.findings),
+      scoredMarkdown: v.markdown,
+      scoredLinkedLoMarkdown: v.linkedLoMarkdown,
+      stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
+    };
     state.viewMode = 'annotated';
     state.railTab = 'issues';
     renderAll();
@@ -543,11 +550,15 @@ function upstreamPriorityRank(checkId) {
 
 function buildFlattenedFindings(docMarkdown, payload) {
   const checkLookup = new Map(state.rubric.checks.map((c) => [c.id, c]));
+  const suppressExamFb = Boolean(
+    payload?.feedbackWithheldForSecureExam || state.educatorGoals?.stakes === 'high_stakes_exam',
+  );
   const rawList = [];
 
   for (const u of payload.results || []) {
     for (const f of u.findings || []) {
       if (f.status === 'not_applicable' || f.status === 'meets') continue;
+      if (suppressExamFb && /^FB-/i.test(f.check)) continue;
       rawList.push({
         unit: u.unit,
         unitLabel: u.label || u.unit,
@@ -559,6 +570,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
   for (const q of payload.questions || []) {
     for (const f of q.findings || []) {
       if (f.status === 'not_applicable' || f.status === 'meets') continue;
+      if (suppressExamFb && /^FB-/i.test(f.check)) continue;
       rawList.push({
         unit: q.id,
         unitLabel: q.label || q.id.toUpperCase(),
@@ -1195,11 +1207,12 @@ function renderAnnotatedDocument(markdown) {
     );
     const displaySpan = acceptedItem
       ? isMultiLineReplacement
-        ? `${formatInlineMarkdown(escapeHtml(spanText))} <strong>[Staged Block Rewrite ✓]</strong>`
-        : `<del style="opacity:0.7">${escapeHtml(acceptedItem.quote)}</del> → <strong>${escapeHtml(
-            acceptedItem.replacement || '[Removed]',
+        ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged Block Rewrite ✓]</strong>`
+        : `<del style="opacity:0.7">${formatInlineMarkdown(escapeHtml(acceptedItem.quote), { allowInteractiveLinks: false })}</del> → <strong>${formatInlineMarkdown(
+            escapeHtml(acceptedItem.replacement || '[Removed]'),
+            { allowInteractiveLinks: false },
           )}</strong>`
-      : formatInlineMarkdown(escapeHtml(spanText));
+      : formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false });
 
     const badgeLabel = grp.items
       .map((x) => (x.decision === 'accepted' ? `${x.check} ✓` : x.check))
@@ -1341,11 +1354,51 @@ function renderMarkdownBlocksToHtml(md) {
   return out.join('\n');
 }
 
-function formatInlineMarkdown(escaped) {
-  return escaped
+function formatInlineMarkdown(escaped, { allowInteractiveLinks = true } = {}) {
+  const codeTokens = [];
+  const mediaAndLinkTokens = [];
+  let text = String(escaped ?? '').replace(/`([^`]+)`/g, (_m, codeBody) => {
+    const idx = codeTokens.push(`<code>${codeBody}</code>`) - 1;
+    return `\x00CODE_${idx}\x00`;
+  });
+
+  // 1. Markdown images: ![alt](src) -> accessible media preview chip
+  text = text.replace(
+    /!\[\s*([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
+    (_m, rawAlt) => {
+      const cleanAlt = String(rawAlt || '').trim();
+      const chipHtml = cleanAlt
+        ? `<span class="annotated-media-chip" role="img" aria-label="Image: ${cleanAlt}">🖼 <strong>Image:</strong> ${cleanAlt}</span>`
+        : `<span class="annotated-media-chip annotated-media-chip--warn" role="img" aria-label="Image missing alt text">🖼 <strong>Image</strong> (missing alt text)</span>`;
+      const idx = mediaAndLinkTokens.push(chipHtml) - 1;
+      return `\x00MEDIA_${idx}\x00`;
+    },
+  );
+
+  // 2. Safe Markdown links: [label](https://... | mailto:... | /... | #...)
+  text = text.replace(
+    /\[([^\]]+)\]\(((?:https?:\/\/|mailto:|\/|#)[^)\s]+)\)/g,
+    (_m, rawLabel, rawHref) => {
+      const styledLabel = String(rawLabel || '')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em>$1</em>');
+      const linkHtml = allowInteractiveLinks
+        ? `<a href="${rawHref}" class="annotated-ext-link" target="_blank" rel="noopener noreferrer">${styledLabel} ↗</a>`
+        : `<span class="annotated-ext-link">${styledLabel} ↗</span>`;
+      const idx = mediaAndLinkTokens.push(linkHtml) - 1;
+      return `\x00MEDIA_${idx}\x00`;
+    },
+  );
+
+  // 3. Emphasis outside URLs/code
+  text = text
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+    .replace(/\*(.+?)\*/g, '<em>$1</em>');
+
+  // 4. Restore media/link and code tokens
+  text = text.replace(/\x00MEDIA_(\d+)\x00/g, (_m, idx) => mediaAndLinkTokens[Number(idx)] || '');
+  text = text.replace(/\x00CODE_(\d+)\x00/g, (_m, idx) => codeTokens[Number(idx)] || '');
+  return text;
 }
 
 function renderScoreCard(isStaleVersion = false) {
@@ -1441,7 +1494,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.1.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.2.';
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -2517,13 +2570,24 @@ function renderKliKcPanel() {
   });
 
   document.getElementById('btn-stage-kc-trims')?.addEventListener('click', () => {
+    syncEditorToCurrentVersion();
     const v = currentVersion();
+    if (!v) return;
     const o3Guidance = getCheckGuidance('O3', 'revise');
+    const claimedDocRanges = state.findings
+      .filter((f) => f.decision === 'accepted' && f.range)
+      .map((f) => f.range);
+    let docTrimsStaged = 0;
+    let updatedLinkedLo = v.linkedLoMarkdown || '';
+    let linkedLoTrimsApplied = 0;
+
     for (const trim of summary.loScopeTrimSuggestions) {
-      const range = findAvailableQuoteRange(v.markdown, trim.quote, []);
+      const range = findAvailableQuoteRange(v.markdown, trim.quote, claimedDocRanges);
       if (range) {
+        claimedDocRanges.push(range);
+        docTrimsStaged += 1;
         state.findings.push({
-          id: `kc-trim-${Date.now()}`,
+          id: `kc-trim-${Date.now()}-${docTrimsStaged}`,
           rank: state.findings.length + 1,
           check: 'O3',
           category: 'alignment',
@@ -2543,11 +2607,56 @@ function renderKliKcPanel() {
           range,
           decision: 'accepted',
         });
+      } else if (updatedLinkedLo.trim()) {
+        const loRange = locateBestQuoteRange(updatedLinkedLo, trim.quote);
+        if (loRange) {
+          updatedLinkedLo =
+            updatedLinkedLo.slice(0, loRange.start) +
+            trim.replacement +
+            updatedLinkedLo.slice(loRange.end);
+          linkedLoTrimsApplied += 1;
+        }
       }
     }
-    state.railTab = 'issues';
-    renderAll();
-    showToast('Staged KLI scope-trim suggestion — click Preview Diff & Save New Version.', 'success');
+
+    if (linkedLoTrimsApplied > 0) {
+      const nextNum = state.versions.length + 1;
+      const newVerId = `v${nextNum}`;
+      state.versions.push({
+        id: newVerId,
+        label: `${newVerId} · Trimmed Out-of-Scope Reference LO`,
+        title: v.title,
+        markdown: v.markdown,
+        linkedLoMarkdown: updatedLinkedLo,
+      });
+      state.currentVersionIdx = state.versions.length - 1;
+      state.awaitingRecheck = true;
+      els.loAnchorPanel.hidden = false;
+      els.linkedLoTextarea.hidden = false;
+      els.btnToggleLoTextarea.setAttribute('aria-expanded', 'true');
+      els.btnToggleLoTextarea.textContent = 'Collapse Reference LOs';
+    }
+
+    if (docTrimsStaged > 0) {
+      state.railTab = 'issues';
+      renderAll();
+      showToast(
+        `Staged ${docTrimsStaged} KLI scope-trim suggestion${docTrimsStaged === 1 ? '' : 's'} — click Preview Diff & Save New Version.`,
+        'success',
+      );
+    } else if (linkedLoTrimsApplied > 0) {
+      renderAll();
+      showToast(
+        `Trimmed ${linkedLoTrimsApplied} Out-of-Scope Reference LO${linkedLoTrimsApplied === 1 ? '' : 's'} in v${state.versions.length}. Click "Recheck Current Version" to refresh alignment.`,
+        'success',
+      );
+    } else {
+      renderAll();
+      showToast(
+        'Could not locate exact LO text to auto-trim — edit your Learning Objectives directly.',
+        'info',
+      );
+    }
   });
 }
 
@@ -2716,6 +2825,28 @@ function renderPriorKnowledgePanel() {
   });
 }
 
+function isPurePostAnchorAppend(f) {
+  return Boolean(
+    f &&
+      f.range &&
+      f.quote &&
+      typeof f.replacement === 'string' &&
+      f.replacement.startsWith(`${f.quote}\n\n`) &&
+      f.replacement.slice(f.quote.length + 2).trim().length > 0,
+  );
+}
+
+function areFindingsMutuallyCombinableOnSameRange(a, b) {
+  if (!a?.range || !b?.range) return false;
+  return (
+    a.range.start === b.range.start &&
+    a.range.end === b.range.end &&
+    a.check !== b.check &&
+    isPurePostAnchorAppend(a) &&
+    isPurePostAnchorAppend(b)
+  );
+}
+
 function unstageOverlappingFindings(targetFinding) {
   if (!targetFinding.range) return 0;
   let unstaged = 0;
@@ -2725,7 +2856,8 @@ function unstageOverlappingFindings(targetFinding) {
       other.decision === 'accepted' &&
       other.range &&
       targetFinding.range.start < other.range.end &&
-      targetFinding.range.end > other.range.start
+      targetFinding.range.end > other.range.start &&
+      !areFindingsMutuallyCombinableOnSameRange(targetFinding, other)
     ) {
       other.decision = 'pending';
       unstaged += 1;
@@ -3058,21 +3190,59 @@ function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
 
 function applyAcceptedChangesAsNewVersion() {
   const v = currentVersion();
+  // Snapshot source version's open findings (including any generated ✨ Write Fix rewrites) before dismissing
+  if (v && state.auditPayload && state.scoredVersionId === v.id) {
+    v.savedAuditSnapshot = {
+      auditPayload: structuredClone(state.auditPayload),
+      findings: structuredClone(
+        state.findings.map((item) =>
+          item.decision === 'accepted' ? { ...item, decision: 'pending' } : item,
+        ),
+      ),
+      scoredMarkdown: v.markdown,
+      scoredLinkedLoMarkdown: v.linkedLoMarkdown,
+      stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
+    };
+  }
+
   const accepted = state.findings
     .filter((f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range)
-    .sort((a, b) => b.range.start - a.range.start); // Apply bottom-up so indices never drift!
+    .sort((a, b) => b.range.start - a.range.start || a.rank - b.rank); // Apply bottom-up so indices never drift!
 
   let updatedMd = v.markdown;
   let sharedAiFixesApplied = 0;
+
+  // Group findings that share the exact same range when both are pure post-anchor appends
+  const spliceGroups = [];
   for (const f of accepted) {
     if (!f.userEdited && !f.quotaPreCharged) sharedAiFixesApplied += 1;
+    const prev = spliceGroups[spliceGroups.length - 1];
+    if (prev && areFindingsMutuallyCombinableOnSameRange(prev.items[0], f)) {
+      prev.items.push(f);
+    } else {
+      spliceGroups.push({ range: f.range, items: [f] });
+    }
+  }
+
+  for (const grp of spliceGroups) {
+    let rawCombinedReplacement = '';
+    if (grp.items.length === 1) {
+      rawCombinedReplacement = grp.items[0].replacement;
+    } else {
+      const anchorQuote = grp.items[0].quote;
+      const appendedParts = grp.items
+        .slice()
+        .sort((a, b) => a.rank - b.rank)
+        .map((item) => item.replacement.slice(item.quote.length + 2).trim());
+      rawCombinedReplacement = `${anchorQuote}\n\n${appendedParts.join('\n\n')}`;
+    }
     const safeReplacement = formatReplacementPreservingListStructure(
       updatedMd,
-      f.range,
-      f.replacement,
+      grp.range,
+      rawCombinedReplacement,
     );
     updatedMd =
-      updatedMd.slice(0, f.range.start) + safeReplacement + updatedMd.slice(f.range.end);
+      updatedMd.slice(0, grp.range.start) + safeReplacement + updatedMd.slice(grp.range.end);
   }
 
   if (sharedAiFixesApplied > 0) {
@@ -3412,7 +3582,46 @@ function bindEvents() {
   bindTablistArrowNavigation(viewTabs, activateViewTab);
 
   els.versionSelect.addEventListener('change', (e) => {
+    syncEditorToCurrentVersion();
+    const outgoingVer = currentVersion();
+    if (
+      outgoingVer &&
+      state.auditPayload &&
+      state.scoredVersionId === outgoingVer.id &&
+      !state.awaitingRecheck
+    ) {
+      outgoingVer.savedAuditSnapshot = {
+        auditPayload: structuredClone(state.auditPayload),
+        findings: structuredClone(state.findings),
+        scoredMarkdown: outgoingVer.markdown,
+        scoredLinkedLoMarkdown: outgoingVer.linkedLoMarkdown,
+        stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
+      };
+    }
+
     state.currentVersionIdx = Number(e.target.value);
+    const selectedVer = currentVersion();
+    const snap = selectedVer?.savedAuditSnapshot;
+    if (
+      snap &&
+      snap.scoredMarkdown === selectedVer.markdown &&
+      snap.scoredLinkedLoMarkdown === selectedVer.linkedLoMarkdown
+    ) {
+      state.auditPayload = structuredClone(snap.auditPayload);
+      state.scoredVersionId = selectedVer.id;
+      state.awaitingRecheck = false;
+      state.activeFindingId = null;
+      state.editingFindingId = null;
+      const currentStakes = state.educatorGoals?.stakes || 'formative';
+      if (snap.stakesAtSnapshot === currentStakes) {
+        state.findings = structuredClone(snap.findings);
+      } else {
+        buildFlattenedFindings(selectedVer.markdown, state.auditPayload);
+      }
+      recomputeDeterministicScore();
+    } else if (state.scoreOutput) {
+      state.awaitingRecheck = state.scoredVersionId !== selectedVer?.id;
+    }
     renderAll();
   });
 
@@ -3600,9 +3809,7 @@ function bindEvents() {
     let stagedAiFixes = state.findings.filter(
       (f) => f.decision === 'accepted' && !f.userEdited,
     ).length;
-    const claimedRanges = state.findings
-      .filter((f) => f.decision === 'accepted' && f.range)
-      .map((f) => f.range);
+    const acceptedFindings = state.findings.filter((f) => f.decision === 'accepted' && f.range);
 
     state.findings.forEach((f) => {
       if (
@@ -3612,12 +3819,15 @@ function bindEvents() {
         f.range &&
         !isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
       ) {
-        const overlaps = claimedRanges.some(
-          (r) => f.range.start < r.end && f.range.end > r.start,
+        const overlaps = acceptedFindings.some(
+          (other) =>
+            f.range.start < other.range.end &&
+            f.range.end > other.range.start &&
+            !areFindingsMutuallyCombinableOnSameRange(f, other),
         );
         if (!overlaps) {
           f.decision = 'accepted';
-          claimedRanges.push(f.range);
+          acceptedFindings.push(f);
           stagedCount += 1;
           if (!f.userEdited) stagedAiFixes += 1;
         }
@@ -3674,6 +3884,9 @@ function bindEvents() {
     if (els.inputGoalsDomain) els.inputGoalsDomain.value = '';
     if (els.selectGoalsStakes) els.selectGoalsStakes.value = 'formative';
     closeModal(els.modalGoals);
+    if (state.auditPayload) {
+      buildFlattenedFindings(currentVersion()?.markdown || '', state.auditPayload);
+    }
     recomputeDeterministicScore();
     renderAll();
     showToast('Reset Pedagogical Goals to Auto-Detect.', 'info');
@@ -3685,6 +3898,9 @@ function bindEvents() {
       stakes: els.selectGoalsStakes?.value || 'formative',
     };
     closeModal(els.modalGoals);
+    if (state.auditPayload) {
+      buildFlattenedFindings(currentVersion()?.markdown || '', state.auditPayload);
+    }
     recomputeDeterministicScore();
     renderAll();
     showToast('Applied Pedagogical Goals — AI rewrites and readability checks calibrated.', 'success');
