@@ -17,6 +17,9 @@ import {
   buildRemediationPlacementPreview,
   buildPromotePrerequisiteToLoPreview,
   formatFixBriefMarkdown,
+  parseOliTokamakQuestions,
+  summarizeTorusLoCoverage,
+  formatKcLoInstrumentationCsv,
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
@@ -32,7 +35,10 @@ import {
   getPilotFixQuotaState,
   recordSharedPilotFixUsage,
 } from '../../../web/ai-service.js';
-import { generateDeterministicPriorKnowledge } from '../../../web/heuristic-analyzer.js';
+import {
+  runDeterministicAudit,
+  generateDeterministicPriorKnowledge,
+} from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rubricPath = resolve(__dirname, '../../../docs/rubric/rubric-v0.3.json');
@@ -40,7 +46,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.6.0');
+    assert.equal(rubric.rubric_version, '0.7.0');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -1904,6 +1910,191 @@ describe('Extreme & degenerate input sufficiency gate ("lo", "module", gibberish
     }
   });
 });
+
+describe('v0.7.0 LE Group Ecosystem Alignment: OLI Tokamak tables, Torus 3F+3S, DataShop KC-LO CSV & Yue T5.2 verificationState', () => {
+  const sampleTokamakAssessment = `## Module Learning Objectives
+- **LO1:** Diagnose heteroscedasticity in linear regression residual plots and select valid inference remedies.
+
+| CustomElement | YouTube |
+| --- | --- |
+| URL | https://youtube.com/watch?v=example |
+
+| CustomElement | MCQ |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | A residual-vs-fitted plot fans outward as fitted values increase. Which ordinary least squares (OLS) assumption is violated? |
+| Choice1 | Constant error variance (homoscedasticity) |
+| Feedback1 | Correct! Increasing vertical spread across fitted values directly violates constant error variance, biasing standard errors. |
+| Choice2 | Zero conditional mean of predictors |
+| Feedback2 | Not quite — fan-shaped spread reflects changing variance rather than predictor shift; inspect the vertical spread of residuals. |
+| Choice3 | Exact collinearity among predictors |
+| Feedback3 | Collinearity inflates predictor variance without causing a funnel pattern in residuals vs. fitted values. |
+| Correct | Choice1 |
+| Hint1 | Compare the vertical dispersion of residuals on the left versus the right side of the fitted-values axis. |
+
+| CustomElement | Dropdown |
+| --- | --- |
+| Purpose | Summative |
+| LO | LO1 |
+| Stem | When heteroscedasticity is present in large samples, [dropdown1] standard errors preserve valid confidence intervals. |
+| dropdown1-Choice1 | Huber-White robust |
+| dropdown1-Feedback1 | Correct — heteroscedasticity-consistent (HC) robust standard errors remain asymptotically valid under non-constant variance. |
+| dropdown1-Choice2 | Unadjusted homoscedastic OLS |
+| dropdown1-Feedback2 | Unadjusted OLS standard errors assume constant variance and misstate coverage under fan-shaped residuals. |
+| dropdown1-Correct | dropdown1-Choice1 |
+
+| CustomElement | Notebook |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | Given the housing-price regression output (Breusch-Pagan chi2 = 18.4, p = 0.0001; OLS SE = 0.12; HC3 SE = 0.31), justify whether the policy slope remains statistically distinguishable from zero at alpha = 0.05. |
+| Correct_Feedback | Model Exemplar & Rubric (4 pts): (1) Cite Breusch-Pagan p = 0.0001 rejecting homoscedasticity (2 pts); (2) Use HC3 SE = 0.31 rather than OLS SE = 0.12 to compute t and state conclusion (2 pts). |
+`;
+
+  it('parses CMU OLI Tokamak CustomElement tables (MCQ, Dropdown, CATA, Matching, Notebook), skips YouTube embeds, and runs end-to-end deterministic audit', () => {
+    assert.equal(normalizeQuestionFormat('notebook'), 'open_ended');
+    assert.equal(normalizeQuestionFormat('matching'), 'multi_input');
+    assert.equal(normalizeQuestionFormat('oli_dropdown'), 'multi_input');
+
+    const gate = checkInputSufficiencyGate({
+      track: 'assessment_quiz',
+      docMarkdown: sampleTokamakAssessment,
+    });
+    assert.equal(gate.sufficient, true, 'OLI Tokamak CustomElement doc must pass sufficiency gate');
+
+    const parsed = parseOliTokamakQuestions(sampleTokamakAssessment);
+    assert.equal(parsed.length, 3, 'Must parse 3 assessment items and skip YouTube CustomElement');
+    assert.equal(parsed[0].normalizedFormat, 'mcq');
+    assert.equal(parsed[0].purpose, 'formative');
+    assert.equal(parsed[0].countsTowardTorus3F3S, true);
+    assert.equal(parsed[0].choices.length, 3);
+    assert.equal(parsed[1].normalizedFormat, 'multi_input');
+    assert.equal(parsed[1].purpose, 'summative');
+    assert.equal(parsed[1].countsTowardTorus3F3S, true);
+    assert.equal(parsed[2].normalizedFormat, 'open_ended');
+    assert.equal(parsed[2].countsTowardTorus3F3S, false, 'Notebook must not count toward auto-graded Torus 3F+3S');
+
+    const audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: sampleTokamakAssessment,
+    });
+    assert.equal(audit.questions.length, 3);
+    const score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: audit.expectedUnitsByType,
+      unitResults: audit.results,
+      questions: audit.questions,
+    });
+    assert.ok(score.displayScore >= 75, `Well-formed OLI Tokamak quiz should score strongly (${score.displayScore})`);
+  });
+
+  it('summarizes CMU OLI Torus 3 Formative + 3 Summative auto-graded coverage per LO while excluding Notebook synthesis items', () => {
+    const covPartial = summarizeTorusLoCoverage([
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'oli_dropdown', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'notebook', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+    ]);
+    assert.equal(covPartial.totalAutoGradedFormative, 2);
+    assert.equal(covPartial.totalAutoGradedSummative, 1);
+    assert.equal(covPartial.ungradedSynthesisCount, 1);
+    assert.equal(covPartial.byLo[0].meets3F3S, false);
+
+    const covComplete = summarizeTorusLoCoverage([
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'matching', role: 'formative', loTag: 'LO1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'numeric_math', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'short_text', role: 'summative', loTag: 'LO1' },
+      { rawFormat: 'notebook', role: 'summative', loTag: 'LO1' },
+    ]);
+    assert.equal(covComplete.totalAutoGradedFormative, 3);
+    assert.equal(covComplete.totalAutoGradedSummative, 3);
+    assert.equal(covComplete.ungradedSynthesisCount, 1);
+    assert.equal(covComplete.byLo[0].meets3F3S, true);
+  });
+
+  it('exports PSLC DataShop / Torus KC–LO Q-Matrix CSV with proper escaping and 3F+3S status columns', () => {
+    const cov = summarizeTorusLoCoverage([
+      { rawFormat: 'mcq', role: 'formative', loTag: 'lo-1' },
+      { rawFormat: 'mcq', role: 'formative', loTag: 'lo-1' },
+      { rawFormat: 'mcq', role: 'summative', loTag: 'lo-1' },
+    ]);
+    const csv = formatKcLoInstrumentationCsv({
+      kcs: [
+        {
+          kcId: 'kc-1',
+          loUnit: 'lo-1',
+          kliType: 'principle',
+          origin: 'author_authored',
+          statement: 'Diagnose heteroscedasticity, fan spread, and "robust" SE selection',
+        },
+      ],
+      kcDecisions: { 'kc-1': 'in_scope' },
+      torusCoverage: cov,
+    });
+    const lines = csv.trim().split('\n');
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith('kc_id,parent_lo_unit,kli_type,scope_decision,origin,kc_statement'));
+    assert.ok(lines[1].includes('"Diagnose heteroscedasticity, fan spread, and ""robust"" SE selection"'));
+    assert.ok(lines[1].endsWith(',2,1,needs_1F_2S'));
+  });
+
+  it('preserves Yue T5.2 / NOVEL-02 distinction between user_marked_resolved_unverified, staged_unverified, and verified_resolved in Fix Brief', () => {
+    const dummyScore = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: { objective: ['lo-1'], objective_set: ['set-1'], section: ['sec-1'] },
+      unitResults: [
+        {
+          unit: 'lo-1',
+          label: 'LO 1',
+          met: ['O1', 'O3', 'O4', 'O5', 'O6'],
+          findings: [{ check: 'O2', status: 'revise', reason: 'Replace understand with classify.' }],
+        },
+        { unit: 'set-1', label: 'Set', met: [], findings: [{ check: 'O7', status: 'not_applicable', reason: '1 LO' }] },
+        { unit: 'sec-1', label: 'Clarity', met: ['C1', 'C2', 'C3', 'C4'], findings: [{ check: 'C5', status: 'not_applicable', reason: 'N/A' }] },
+      ],
+      questions: [],
+    });
+
+    const brief = formatFixBriefMarkdown({
+      docTitle: 'Draft LOs',
+      versionId: 'v1',
+      trackLabel: 'Track 1: Learning Objectives',
+      score: dummyScore,
+      findings: [
+        {
+          check: 'O2',
+          title: 'Use an observable action verb',
+          status: 'revise',
+          unitLabel: 'LO 1',
+          quote: 'Students will understand regression.',
+          reason: 'Done when: Starts with observable Bloom verb.',
+          verificationState: 'user_marked_resolved_unverified',
+        },
+        {
+          check: 'C1',
+          title: 'Add explicit LO identifier',
+          status: 'revise',
+          unitLabel: 'Document Clarity',
+          reason: 'Done when: Tagged with LO1.',
+          replacement: '- **LO1:** Classify regression assumptions.',
+          verificationState: 'staged_unverified',
+        },
+      ],
+    });
+
+    assert.ok(brief.includes('[USER MARKED RESOLVED — UNVERIFIED UNTIL RECHECK]'));
+    assert.ok(brief.includes('[STAGED — UNVERIFIED UNTIL SAVE & RECHECK]'));
+  });
+});
+
 
 
 

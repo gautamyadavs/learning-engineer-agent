@@ -17,6 +17,8 @@ import {
   buildRemediationPlacementPreview,
   buildPromotePrerequisiteToLoPreview,
   formatFixBriefMarkdown,
+  summarizeTorusLoCoverage,
+  formatKcLoInstrumentationCsv,
 } from './scorer.js';
 import { SAMPLE_DOCUMENTS } from './samples.js';
 import { extractMarkdownFromFile, htmlToCleanMarkdown } from './docx-loader.js';
@@ -1035,7 +1037,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.6.0.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.7.0.';
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -1326,14 +1328,16 @@ function renderRailContent() {
             : '';
     const statusText =
       f.decision === 'accepted'
-        ? `${f.check} · Staged ✓`
-        : f.decision === 'dismissed'
-          ? `${f.check} · Dismissed`
-          : f.status === 'minor_risk'
-            ? `${f.check} · Advisory`
-            : f.status === 'unverified'
-              ? `${f.check} · Unverified`
-              : f.check;
+        ? `${f.check} · Staged (Unverified)`
+        : f.decision === 'resolved_unverified'
+          ? `${f.check} · User Marked (Unverified)`
+          : f.decision === 'dismissed'
+            ? `${f.check} · Dismissed`
+            : f.status === 'minor_risk'
+              ? `${f.check} · Advisory`
+              : f.status === 'unverified'
+                ? `${f.check} · Unverified`
+                : f.check;
 
     const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
     const quotaLocked = hasFix
@@ -1459,6 +1463,11 @@ function renderRailContent() {
                   ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}">Go to quote →</button>`
                   : ''
               }
+              ${
+                f.decision === 'resolved_unverified'
+                  ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Reopen</button>`
+                  : `<button type="button" class="btn btn-xs" title="Mark resolved in draft (remains unverified until you click Recheck)" data-action="mark-resolved-unverified" data-id="${f.id}">Mark Resolved</button>`
+              }
               <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}">Dismiss</button>
             `
         }
@@ -1466,7 +1475,7 @@ function renderRailContent() {
     </article>`;
   };
 
-  // Dismissed tab renders flat list; active views show Top 3 Highest-Impact first + expandable High/Medium/Low drawers
+  // Dismissed tab renders flat list; active views show Top 3 Highest-Impact first + expandable High/Medium/Low + Supported Strengths drawers
   if (state.findingFilter === 'dismissed') {
     els.railContent.innerHTML = `<div class="findings-list">${visibleFindings
       .map(renderSingleCard)
@@ -1558,9 +1567,48 @@ function renderRailContent() {
       })
       .join('');
 
+    // Yue Architecture T2.1 5th Non-Ordinal Finding Kind: Supported Strengths (0 extra LLM tokens!)
+    const earnedChecks = (state.scoreOutput?.checkBreakdowns || []).filter(
+      (c) => c.status === 'earned' && c.dimension !== 'prior_knowledge',
+    );
+    const strengthsOpen = state.expandedImpactTiers.has('strengths');
+    const strengthsDrawerHtml =
+      earnedChecks.length > 0
+        ? `<section class="impact-tier-drawer ${strengthsOpen ? 'is-open' : ''}">
+            <button
+              type="button"
+              class="impact-tier-toggle"
+              data-tier-toggle="strengths"
+              aria-expanded="${String(strengthsOpen)}"
+            >
+              <span class="impact-tier-toggle__left">
+                <span class="impact-tier-chevron" aria-hidden="true">${strengthsOpen ? '▾' : '▸'}</span>
+                <span class="check-pill check-pill--accepted">✓ Strengths</span>
+                <span class="impact-tier-toggle__title">Supported Strengths (${earnedChecks.length} checks met)</span>
+              </span>
+              <span class="impact-tier-count">${strengthsOpen ? 'Hide' : 'View'}</span>
+            </button>
+            ${
+              strengthsOpen
+                ? `<div class="impact-tier-body">${earnedChecks
+                    .map(
+                      (c) => `<div class="kc-item">
+                        <div class="kc-item__head">
+                          <span class="check-pill check-pill--accepted">${escapeHtml(c.checkId)}</span>
+                          <span class="unit-tag">+${c.pointsEarned.toFixed(1)} pts (${c.unitsMeeting}/${c.unitsApplicable} units)</span>
+                        </div>
+                        <div style="font-size:12.5px;font-weight:600">${escapeHtml(c.label)}</div>
+                      </div>`,
+                    )
+                    .join('')}</div>`
+                : ''
+            }
+          </section>`
+        : '';
+
     els.railContent.innerHTML = `${focusBannerHtml}<div class="findings-list">${topThree
       .map(renderSingleCard)
-      .join('')}</div>${drawersHtml}`;
+      .join('')}</div>${drawersHtml}${strengthsDrawerHtml}`;
   }
 
   els.railContent.querySelectorAll('button[data-tier-toggle]').forEach((btn) => {
@@ -1574,7 +1622,9 @@ function renderRailContent() {
         );
         const everyOpen = nonEmptyKeys.every((k) => state.expandedImpactTiers.has(k));
         if (everyOpen) {
-          state.expandedImpactTiers.clear();
+          state.expandedImpactTiers.delete('high');
+          state.expandedImpactTiers.delete('medium');
+          state.expandedImpactTiers.delete('low');
         } else {
           nonEmptyKeys.forEach((k) => state.expandedImpactTiers.add(k));
         }
@@ -1605,6 +1655,37 @@ function renderRubricBreakdownPanel() {
     els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit first to inspect per-check and unit-level math.</div>`;
     return;
   }
+
+  const rawQuestions = state.auditPayload?.questions || [];
+  const torusSummary =
+    rawQuestions.length > 0
+      ? summarizeTorusLoCoverage(
+          rawQuestions.map((q) => {
+            const loMatch = /\b(LO[-_\s]?\d+)\b/i.exec(`${q.label || ''} ${q.id || ''}`);
+            return {
+              rawFormat: q.rawFormat || 'mcq',
+              role: q.role,
+              loTag: loMatch ? loMatch[1].toUpperCase().replace(/\s+/g, '') : 'Unassigned_LO',
+            };
+          }),
+        )
+      : null;
+
+  const torusBannerHtml = torusSummary
+    ? `<div class="kc-item" style="background:rgba(67,56,202,0.05);border-color:rgba(67,56,202,0.2)">
+        <div class="kc-item__head">
+          <strong>CMU OLI Torus Analytics Check (Advisory · 0 Score Penalty)</strong>
+          <span class="unit-tag">${torusSummary.totalAutoGradedFormative}F · ${torusSummary.totalAutoGradedSummative}S auto-graded</span>
+        </div>
+        <div style="font-size:12px;color:var(--ink-700)">
+          OLI Torus mastery analytics expect <strong>3 Formative + 3 Summative</strong> auto-graded items per LO${
+            torusSummary.ungradedSynthesisCount > 0
+              ? ` (${torusSummary.ungradedSynthesisCount} open-ended/Notebook synthesis item(s) tracked separately)`
+              : ''
+          }.
+        </div>
+      </div>`
+    : '';
 
   const qRows = state.scoreOutput.questionBreakdowns
     .map(
@@ -1644,10 +1725,11 @@ function renderRubricBreakdownPanel() {
     .join('');
 
   els.railContent.innerHTML = `<div class="panel-box">
-    <h3>Deterministic Rubric Breakdown (v0.6.0)</h3>
+    <h3>Deterministic Rubric Breakdown</h3>
     <p>100% proportional unit credit across active checks${
       qRows ? ' + equal 1/N per-question distribution' : ''
     }.</p>
+    ${torusBannerHtml}
     ${qRows ? `<h4 style="margin:8px 0 4px;font-size:12.5px">Per-Question 1/N Share</h4>${qRows}` : ''}
     <h4 style="margin:12px 0 4px;font-size:12.5px">Active Rubric Checks</h4>
     ${cRows}
@@ -1664,7 +1746,10 @@ function renderKliKcPanel() {
   const summary = reconcileKliKcScope(candidates, state.kcDecisions);
 
   els.railContent.innerHTML = `<div class="panel-box">
-    <h3>KLI Knowledge Component Scope Check (0 Score Impact)</h3>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+      <h3 style="margin:0">KLI Knowledge Component Scope Check (0 Score Impact)</h3>
+      <button type="button" id="btn-export-kc-csv" class="btn btn-xs" title="Export KC–LO Q-Matrix CSV for CMU OLI Torus / PSLC DataShop instrumentation">Export KC–LO CSV</button>
+    </div>
     <p>Confirm whether each inferred Knowledge Component is taught in scope, an assumed prerequisite (piped automatically into <em>Audit Prior Knowledge</em>), or out of scope.</p>
     ${candidates
       .map((kc) => {
@@ -1709,6 +1794,38 @@ function renderKliKcPanel() {
       state.kcDecisions[btn.dataset.kcId] = btn.dataset.kcChoice;
       renderKliKcPanel();
     });
+  });
+
+  document.getElementById('btn-export-kc-csv')?.addEventListener('click', () => {
+    const v = currentVersion();
+    const rawQuestions = state.auditPayload?.questions || [];
+    const torusCoverage =
+      rawQuestions.length > 0
+        ? summarizeTorusLoCoverage(
+            rawQuestions.map((q) => {
+              const loMatch = /\b(LO[-_\s]?\d+)\b/i.exec(`${q.label || ''} ${q.id || ''}`);
+              return {
+                rawFormat: q.rawFormat || 'mcq',
+                role: q.role,
+                loTag: loMatch ? loMatch[1].toUpperCase().replace(/\s+/g, '') : 'LO1',
+              };
+            }),
+          )
+        : undefined;
+    const csv = formatKcLoInstrumentationCsv({
+      kcs: candidates,
+      kcDecisions: state.kcDecisions,
+      torusCoverage,
+    });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const filename = `${(v?.title || 'module').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-kc-lo-qmatrix.csv`;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported DataShop/Torus KC–LO Q-Matrix (${filename})`, 'success');
   });
 
   document.getElementById('btn-stage-kc-trims')?.addEventListener('click', () => {
@@ -2193,6 +2310,10 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
     }
   } else if (action === 'unaccept') {
     f.decision = 'pending';
+  } else if (action === 'mark-resolved-unverified') {
+    f.decision = 'resolved_unverified';
+    state.editingFindingId = null;
+    showToast(`Marked ${f.check} resolved in draft (remains unverified until you click Recheck).`, 'info');
   } else if (action === 'dismiss') {
     f.decision = 'dismissed';
     state.editingFindingId = null;
@@ -2629,7 +2750,17 @@ function bindEvents() {
       }
       const v = currentVersion();
       const trackLabel = state.rubric?.tracks?.[state.track]?.label || state.track;
-      const activeFindings = state.findings.filter((f) => f.decision !== 'dismissed');
+      const activeFindings = state.findings
+        .filter((f) => f.decision !== 'dismissed')
+        .map((f) => ({
+          ...f,
+          verificationState:
+            f.decision === 'resolved_unverified'
+              ? 'user_marked_resolved_unverified'
+              : f.decision === 'accepted'
+                ? 'staged_unverified'
+                : 'open',
+        }));
       const briefMd = formatFixBriefMarkdown({
         docTitle: v.title,
         versionId: v.id,

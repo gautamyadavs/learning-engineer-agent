@@ -9,10 +9,11 @@
  * non-mandatory checkpoint renormalization engine, unscored Design Goals
  * (DG-01..04 per Yue Dev Decisions D9), dual unverified denominator modes +
  * completeness telemetry (D6/D7), Export Fix Brief formatter, KLI Knowledge
- * Component scope check, and Prior Knowledge Audit + 3-path Gap Resolution
- * engine for the Learning Engineer (LE) Agent (v0.6.0).
+ * Component scope check, OLI Tokamak / Torus 3F+3S / DataShop KC–LO Q-Matrix
+ * helpers, and Prior Knowledge Audit + 3-path Gap Resolution engine for the
+ * Learning Engineer (LE) Agent (v0.7.0).
  *
- * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0012, and
+ * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0012, ADR-0013, and
  * docs/rubric/rubric-v0.3.json while preserving ADR-0001..0004.
  */
 
@@ -147,6 +148,8 @@ const FORMAT_ALIAS_MAP                                   = {
   paragraph: 'open_ended',
   constructed_response: 'open_ended',
   case_analysis: 'open_ended',
+  notebook: 'open_ended',
+  oli_notebook: 'open_ended',
   cata: 'cata',
   sata: 'cata',
   multiple_select: 'cata',
@@ -170,7 +173,10 @@ const FORMAT_ALIAS_MAP                                   = {
   parsons: 'ordering',
   multi_input: 'multi_input',
   dropdown: 'multi_input',
+  oli_dropdown: 'multi_input',
   dropdown_cloze: 'multi_input',
+  matching: 'multi_input',
+  oli_matching: 'multi_input',
   mtf: 'multi_input',
   multiple_true_false: 'multi_input',
   lbd_taf: 'multi_input',
@@ -336,7 +342,7 @@ const TRACK1_CAPABILITY_SIGNAL_REGEX =
   /\b(?:LO[-_\s]*\d|objective|goal|competenc|outcome|skill|learners?|students?|participants?|able\s+to|upon\s+completion|by\s+the\s+end|understand|know|learn|appreciate|explain|analyze|analyse|identify|classify|compute|calculate|design|evaluate|compare|contrast|apply|describe|write|solve|interpret|diagnose|justify|construct|build|derive|implement|distinguish|formulate|assess|predict|demonstrate|define|summarize|critique|synthesize|model|select|verify|trace|debug|cover|teach|introduce)\b/i;
 
 const TRACK2_QUESTION_SIGNAL_REGEX =
-  /(?:\?|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*\/\s*false|rubric|points?\b|answer\s*:)\b)/i;
+  /(?:\?|\|\s*CustomElement\s*\|\s*(?:MCQ|Dropdown|CATA|Matching|Notebook)\b|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*\/\s*false|rubric|points?\b|answer\s*:)\b)/i;
 
 export function checkInputSufficiencyGate(
   input                       ,
@@ -2054,6 +2060,7 @@ export function computeTrackScore(params
                  
                         
                       
+                                                                                       
                     
                  
                  
@@ -2096,18 +2103,24 @@ export function formatFixBriefMarkdown(params
   }
 
   findings.forEach((f, idx) => {
-    const badge = f.isBlocker
+    const baseBadge = f.isBlocker
       ? '[READY BLOCKER]'
       : f.status === 'unverified'
         ? '[UNVERIFIED — NOT YET]'
         : f.status === 'minor_risk'
           ? '[OPTIONAL / MINOR RISK]'
           : '[REVISION NEEDED]';
+    const verifSuffix =
+      f.verificationState === 'user_marked_resolved_unverified'
+        ? ' · [USER MARKED RESOLVED — UNVERIFIED UNTIL RECHECK]'
+        : f.verificationState === 'staged_unverified'
+          ? ' · [STAGED — UNVERIFIED UNTIL SAVE & RECHECK]'
+          : '';
     const patternSuffix =
       f.patternUnitIds && f.patternUnitIds.length > 1
         ? ` (Pattern across: ${f.patternUnitIds.join(', ')})`
         : '';
-    lines.push(`### ${idx + 1}. ${f.title || f.check} ${badge}`);
+    lines.push(`### ${idx + 1}. ${f.title || f.check} ${baseBadge}${verifSuffix}`);
     lines.push(`- **Target Unit:** ${f.unitLabel}${patternSuffix}`);
     if (f.quote) {
       lines.push(`- **Anchored Quote:** \`${f.quote.replace(/\s+/g, ' ').trim()}\``);
@@ -2124,3 +2137,241 @@ export function formatFixBriefMarkdown(params
 
   return lines.join('\n');
 }
+
+// --- 9. CMU OLI Tokamak Table Parser, Torus 3F+3S Coverage & DataShop KC–LO Q-Matrix Exporter (ADR-0013) ---
+
+                                        
+             
+                            
+                                     
+                                     
+                 
+               
+                                                                   
+                     
+                           
+                             
+                
+                           
+                                 
+ 
+
+export function parseOliTokamakQuestions(docMarkdown        )                          {
+  const lines = String(docMarkdown || '').split('\n');
+  const out                          = [];
+  let idx = 0;
+
+  while (idx < lines.length) {
+    const headerMatch = /^\s*\|\s*CustomElement\s*\|\s*([A-Za-z_]+)\s*\|\s*$/i.exec(lines[idx]);
+    if (!headerMatch) {
+      idx += 1;
+      continue;
+    }
+
+    const elemType = headerMatch[1].trim();
+    const tableLines           = [lines[idx]];
+    idx += 1;
+    while (idx < lines.length && /^\s*\|.*\|\s*$/.test(lines[idx])) {
+      tableLines.push(lines[idx]);
+      idx += 1;
+    }
+
+    if (/^youtube$/i.test(elemType)) {
+      continue;
+    }
+
+    const kv                         = {};
+    const orderedPairs                          = [];
+    for (let r = 1; r < tableLines.length; r++) {
+      const row = tableLines[r].trim();
+      if (/^\|\s*:?-+/.test(row)) continue;
+      const cells = row
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((c) => c.trim());
+      if (cells.length >= 2) {
+        const k = cells[0].replace(/\\_/g, '_');
+        const v = cells.slice(1).join(' | ').trim();
+        kv[k.toLowerCase()] = v;
+        orderedPairs.push([k, v]);
+      }
+    }
+
+    let mappedFormat                   = 'mcq';
+    try {
+      mappedFormat = normalizeQuestionFormat(elemType);
+    } catch {
+      mappedFormat = 'mcq';
+    }
+
+    const choices                                                          = [];
+    for (const [k, v] of orderedPairs) {
+      const choiceMatch = /^(?:dropdown\d+-)?choice(\d+)$/i.exec(k);
+      if (choiceMatch && v) {
+        const prefix = k.toLowerCase().startsWith('dropdown')
+          ? k.slice(0, k.toLowerCase().indexOf('choice'))
+          : '';
+        const fbKey = `${prefix}feedback${choiceMatch[1]}`.toLowerCase();
+        choices.push({
+          key: k,
+          text: v,
+          feedback: kv[fbKey] || undefined,
+        });
+      }
+    }
+
+    const rawPurpose = (kv['purpose'] || 'formative').toLowerCase();
+    const purpose                            = rawPurpose.includes('summative')
+      ? 'summative'
+      : 'formative';
+    const isNotebook = /^notebook$/i.test(elemType) || mappedFormat === 'open_ended';
+
+    out.push({
+      id: `q${out.length + 1}`,
+      customElementType: elemType,
+      normalizedFormat: mappedFormat,
+      purpose,
+      loText: kv['lo'] || '',
+      stem: kv['stem'] || '',
+      choices,
+      correctRaw: kv['correct'] || kv['dropdown1-correct'] || '',
+      correctFeedback: kv['correct_feedback'] || undefined,
+      incorrectFeedback: kv['incorrect_feedback'] || undefined,
+      hint: kv['hint1'] || kv['dropdown1-hint1'] || undefined,
+      rawTableMarkdown: tableLines.join('\n'),
+      // Per OLI Tokamak Question Types spec: Notebook (open_ended) does not auto-grade and does not count toward 3F + 3S
+      countsTowardTorus3F3S: !isNotebook,
+    });
+  }
+
+  return out;
+}
+
+                                         
+                                   
+                                   
+                                 
+               
+                  
+                           
+                           
+                       
+     
+ 
+
+export function summarizeTorusLoCoverage(
+  items         
+                      
+                                     
+                   
+    ,
+)                         {
+  let totalAutoGradedFormative = 0;
+  let totalAutoGradedSummative = 0;
+  let ungradedSynthesisCount = 0;
+  const loMap = new Map                                                            ();
+
+  for (const item of items) {
+    let fmt                   = 'mcq';
+    try {
+      fmt = normalizeQuestionFormat(item.rawFormat);
+    } catch {
+      fmt = 'mcq';
+    }
+    const isNotebookOrOpen = fmt === 'open_ended' || /^notebook$/i.test(item.rawFormat);
+    if (isNotebookOrOpen) {
+      ungradedSynthesisCount += 1;
+      continue;
+    }
+
+    const role = item.role === 'summative' ? 'summative' : 'formative';
+    if (role === 'summative') totalAutoGradedSummative += 1;
+    else totalAutoGradedFormative += 1;
+
+    const loKey = (item.loTag || 'Unassigned_LO').trim() || 'Unassigned_LO';
+    const entry = loMap.get(loKey) || { formativeCount: 0, summativeCount: 0 };
+    if (role === 'summative') entry.summativeCount += 1;
+    else entry.formativeCount += 1;
+    loMap.set(loKey, entry);
+  }
+
+  const byLo = Array.from(loMap.entries()).map(([loKey, counts]) => ({
+    loKey,
+    formativeCount: counts.formativeCount,
+    summativeCount: counts.summativeCount,
+    meets3F3S: counts.formativeCount >= 3 && counts.summativeCount >= 3,
+  }));
+
+  return {
+    totalAutoGradedFormative,
+    totalAutoGradedSummative,
+    ungradedSynthesisCount,
+    byLo,
+  };
+}
+
+export function formatKcLoInstrumentationCsv(params   
+              
+                 
+                      
+                    
+                   
+                    
+     
+                                       
+                                         
+ )         {
+  const esc = (v                           ) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+
+  const headers = [
+    'kc_id',
+    'parent_lo_unit',
+    'kli_type',
+    'scope_decision',
+    'origin',
+    'kc_statement',
+    'auto_graded_formative_items',
+    'auto_graded_summative_items',
+    'torus_3f_3s_status',
+  ];
+  const rows           = [headers.join(',')];
+
+  const covByLo = new Map(
+    (params.torusCoverage?.byLo || []).map((x) => [x.loKey.toLowerCase(), x]),
+  );
+
+  for (const kc of params.kcs) {
+    const decision =
+      params.kcDecisions?.[kc.kcId] ||
+      (kc.origin === 'author_authored' ? 'in_scope' : 'in_scope');
+    const loMatch = covByLo.get(String(kc.loUnit || '').toLowerCase());
+    const fCount = loMatch ? loMatch.formativeCount : params.torusCoverage?.totalAutoGradedFormative ?? '';
+    const sCount = loMatch ? loMatch.summativeCount : params.torusCoverage?.totalAutoGradedSummative ?? '';
+    const torusStatus = loMatch
+      ? loMatch.meets3F3S
+        ? 'meets_3F_3S'
+        : `needs_${Math.max(0, 3 - loMatch.formativeCount)}F_${Math.max(0, 3 - loMatch.summativeCount)}S`
+      : 'n/a';
+
+    rows.push(
+      [
+        esc(kc.kcId),
+        esc(kc.loUnit || 'LO1'),
+        esc(kc.kliType || 'skill'),
+        esc(decision),
+        esc(kc.origin || 'inferred'),
+        esc(kc.statement),
+        esc(fCount),
+        esc(sCount),
+        esc(torusStatus),
+      ].join(','),
+    );
+  }
+
+  return rows.join('\n') + '\n';
+}
+

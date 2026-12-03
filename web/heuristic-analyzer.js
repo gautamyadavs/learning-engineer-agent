@@ -9,7 +9,11 @@
  * key) is connected, Gemini 2.5 Flash enriches this with deep semantic & domain solving.
  */
 
-import { segmentObjectiveBlocks, normalizeQuestionFormat } from './scorer.js';
+import {
+  segmentObjectiveBlocks,
+  normalizeQuestionFormat,
+  parseOliTokamakQuestions,
+} from './scorer.js';
 
 const UNOBSERVABLE_VERB_MAP = [
   { regex: /\bunderstand(?:ing)?\b/i, verb: 'Understand', suggest: 'Diagnose and explain' },
@@ -328,13 +332,53 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     /(?:^|\n)(?=#{2,4}\s*(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+)|(?:\*\*Q(?:uestion)?\s*\d+|\*\*OE\s*\d+))/gi;
   const rawChunks = docMarkdown.split(qHeaderRegex).filter((c) => /\b(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+)\b/i.test(c));
 
-  // Fallback if simple numbered list 1. 2. 3.
-  const chunks =
+  // Fallback if simple numbered list 1. 2. 3., or CMU OLI Tokamak | CustomElement | ... | tables
+  let chunks =
     rawChunks.length > 0
       ? rawChunks
       : docMarkdown
           .split(/\n(?=\d+[.)]\s+[A-Z])/)
           .filter((c) => /^\d+[.)]\s+/.test(c.trim()));
+
+  const tokamakParsed = chunks.length === 0 ? parseOliTokamakQuestions(docMarkdown) : [];
+  if (tokamakParsed.length > 0) {
+    chunks = tokamakParsed.map((tq, i) => {
+      const loBadge = tq.loText ? ` (LO${i + 1}: ${tq.loText})` : '';
+      const roleBadge = tq.purpose === 'summative' ? 'Summative' : 'Formative';
+      const fmtHeader =
+        tq.normalizedFormat === 'cata'
+          ? 'Check All That Apply'
+          : tq.normalizedFormat === 'open_ended'
+            ? 'Open-Ended'
+            : tq.normalizedFormat === 'multi_input'
+              ? 'Dropdown / Multi-Input'
+              : 'MCQ';
+      const optLines = tq.choices.map((c, ci) => {
+        const letter = String.fromCharCode(65 + ci);
+        const isCorrect =
+          tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
+          tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
+        return `- ${letter}. ${c.text}${isCorrect ? ' *' : ''}`;
+      });
+      const fbCombined = [
+        ...tq.choices.map((c) => c.feedback).filter(Boolean),
+        tq.correctFeedback,
+        tq.incorrectFeedback,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return [
+        `### Q${i + 1}${loBadge} · ${roleBadge} ${fmtHeader}`,
+        tq.stem,
+        ...optLines,
+        fbCombined ? `Feedback: ${fbCombined}` : '',
+        tq.hint ? `Hint: ${tq.hint}` : '',
+        tq.rawTableMarkdown,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    });
+  }
 
   const questions = [];
   const alignmentPairs = [];

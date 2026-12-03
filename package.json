@@ -1,9 +1,9 @@
 {
   "name": "learning-engineer-agent",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
-  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.6.0 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), impact-ranked Evidence/Done-when guidance, 20-fix pilot quota + personal RAM API key unlock, deterministic scoring engine, Fix Brief exporter, KLI KC scope check, and Prior Knowledge Audit",
+  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.7.0 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), OLI Tokamak CustomElement & Torus 3F+3S alignment, DataShop KC–LO Q-Matrix CSV exporter, zero-credit Evidence/Done-when guidance, 20-fix pilot quota + personal RAM API key unlock, and Prior Knowledge Audit",
   "scripts": {
     "sync:web": "node scripts/sync-browser-scorer.mjs",
     "set-passcode": "node scripts/set-passcode.mjs",
