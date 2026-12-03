@@ -1262,6 +1262,7 @@ export function computeTrackScore(params: {
       unitJudgments.set(unitId, new Map());
     }
     const perCheck = unitJudgments.get(unitId)!;
+    const explicitMetIds = new Set<string>();
 
     for (const metId of metList ?? []) {
       const canonical = checkById.get(metId);
@@ -1271,15 +1272,19 @@ export function computeTrackScore(params: {
       if (perCheck.has(canonical.id)) {
         throw new Error(`Duplicate judgment for check "${canonical.id}" on unit "${unitId}"`);
       }
+      explicitMetIds.add(canonical.id);
       perCheck.set(canonical.id, 'meets');
     }
+
+    const rankSeverity = (st: FindingStatus): number =>
+      st === 'unverified' ? 3 : st === 'revise' ? 2 : st === 'not_applicable' ? 1 : 0;
 
     for (const f of findingsList ?? []) {
       const canonical = checkById.get(f.check);
       if (!canonical) {
         throw new Error(`Unknown check ID "${f.check}" in findings on unit "${unitId}"`);
       }
-      if (perCheck.has(canonical.id)) {
+      if (explicitMetIds.has(canonical.id)) {
         throw new Error(
           `Conflicting/duplicate judgment for check "${canonical.id}" on unit "${unitId}"`,
         );
@@ -1291,9 +1296,14 @@ export function computeTrackScore(params: {
           reason: f.reason,
           quote: f.quote,
         });
-        perCheck.set(canonical.id, 'meets');
+        if (!perCheck.has(canonical.id)) {
+          perCheck.set(canonical.id, 'meets');
+        }
       } else {
-        perCheck.set(canonical.id, f.status);
+        const existing = perCheck.get(canonical.id);
+        if (!existing || rankSeverity(f.status) > rankSeverity(existing)) {
+          perCheck.set(canonical.id, f.status);
+        }
       }
     }
   };

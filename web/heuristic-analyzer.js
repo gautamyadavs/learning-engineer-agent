@@ -219,7 +219,10 @@ function analyzeObjectivesTrack(docMarkdown) {
         reason: `"${unobs.verb}" is an internal, unobservable state rather than an inspectable action (LLSS-LO-2, EdDesign Step 2). Specify the cognitive action learners perform to demonstrate mastery.`,
         replacement: b.text.replace(cleanBody, replacedBody),
       });
-    } else if (bodyWordCount < 3 || (!hasObservableVerb && !findings.some((f) => f.check === 'O1'))) {
+    } else if (
+      bodyWordCount < 2 ||
+      (!hasObservableVerb && !findings.some((f) => f.check === 'O1'))
+    ) {
       const sanitizedStub = cleanBody
         .replace(/^\([^)]*\):?\*{0,2}\s*/, '')
         .replace(/[.]+$/, '')
@@ -237,14 +240,24 @@ function analyzeObjectivesTrack(docMarkdown) {
       met.push('O2');
     }
 
-    // O3: Specific content & single-target granularity
-    const matchedVerbs = cleanBody.match(ACTION_VERBS_FOR_COMPOUND) || [];
-    const commaCount = (cleanBody.match(/,/g) || []).length;
-    const isUdlOr = /\bimplement\s+or\s+trace\b/i.test(cleanBody);
-    const isCoupledPair = /\b(?:select|identify|evaluate)\s+and\s+(?:justify|explain)\b/i.test(cleanBody);
+    // O3: Specific content & single-target granularity (strip leading Given/Using performance conditions first!)
+    const conditionPrefixMatch = cleanBody.match(
+      /^(?:Given|Using|Provided\s+with|Based\s+on|When\s+given)\b[\s\S]*?,\s*(?=(?:interpret|diagnose|classify|construct|compute|calculate|convert|simplify|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|rewrite|configure|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b)/i,
+    );
+    const conditionPrefix = conditionPrefixMatch ? conditionPrefixMatch[0] : '';
+    const coreActionClause = conditionPrefix
+      ? cleanBody.slice(conditionPrefix.length).trim()
+      : cleanBody;
+
+    const matchedVerbs = coreActionClause.match(ACTION_VERBS_FOR_COMPOUND) || [];
+    const commaCount = (coreActionClause.match(/,/g) || []).length;
+    const isUdlOr = /\bimplement\s+or\s+trace\b/i.test(coreActionClause);
+    const isCoupledPair = /\b(?:select|identify|evaluate)\s+and\s+(?:justify|explain)\b/i.test(
+      coreActionClause,
+    );
 
     if (!isUdlOr && !isCoupledPair && (matchedVerbs.length >= 3 || commaCount >= 3)) {
-      let baseForSplit = cleanBody
+      let baseForSplit = coreActionClause
         .replace(
           /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review)(?:\s+how\s+to)?|this\s+(?:course|module|workshop|training)\s+(?:covers?|introduces?|teaches?)(?:\s+how\s+to)?|cover\s+how\s+to|teach\s+(?:students|learners|staff)(?:\s+how\s+to)?)\s*/i,
           '',
@@ -274,20 +287,22 @@ function analyzeObjectivesTrack(docMarkdown) {
         const useBold = loPrefixMatch ? loPrefixMatch[1].startsWith('**') : true;
         multiSplitReplacement = rawClauses
           .map((cl, ci) => {
-            const capClause = cl.charAt(0).toUpperCase() + cl.slice(1);
+            const fullClause = conditionPrefix
+              ? `${conditionPrefix}${cl.charAt(0).toLowerCase()}${cl.slice(1)}`
+              : `${cl.charAt(0).toUpperCase()}${cl.slice(1)}`;
             const suffix = String.fromCharCode(97 + ci);
             const tagStr = useBold
               ? `**${baseTag}${suffix}${punct}**`
               : `${baseTag}${suffix}${punct}`;
             if (ci === 0) {
-              return `${tagStr} ${capClause}.`;
+              return `${tagStr} ${fullClause}.`;
             }
-            return `${hasBulletInRaw ? '- ' : ''}${tagStr} ${capClause}.`;
+            return `${hasBulletInRaw ? '- ' : ''}${tagStr} ${fullClause}.`;
           })
           .join('\n');
       } else {
         const capFirst = baseForSplit.charAt(0).toUpperCase() + baseForSplit.slice(1);
-        multiSplitReplacement = b.text.replace(cleanBody, `${capFirst}.`);
+        multiSplitReplacement = b.text.replace(cleanBody, `${conditionPrefix}${capFirst}.`);
       }
 
       findings.push({
@@ -539,8 +554,11 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
   const questions = [];
   const alignmentPairs = [];
   const results = [];
-  let untaggedCount = 0;
-  let firstUntaggedQuote = '';
+  const untaggedItems = [];
+  const distinctLoMatches = Array.from(
+    new Set((combinedLoText.match(/\bLO[-_\s]?\d+\b/gi) || []).map((t) => t.toUpperCase().replace(/[\s_-]+/g, ''))),
+  );
+  const detectedLoCount = Math.max(1, distinctLoMatches.length);
 
   chunks.forEach((chunk, idx) => {
     const qId = `q${idx + 1}`;
@@ -551,10 +569,11 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     const role = /\bsummative|exam|final|graded\b/i.test(chunk) ? 'summative' : 'formative';
     const hasLoTag = tkAnchor ? tkAnchor.hasLo : /\bLO[-_\s]?\d+\b/i.test(firstLine);
     if (!hasLoTag) {
-      untaggedCount += 1;
-      if (!firstUntaggedQuote) {
-        firstUntaggedQuote = tkAnchor ? tkAnchor.loRow : firstLine;
-      }
+      untaggedItems.push({
+        qNum: idx + 1,
+        isTokamak: Boolean(tkAnchor),
+        quote: tkAnchor ? tkAnchor.loRow : firstLine,
+      });
     }
 
     const qMet = ['S4'];
@@ -611,7 +630,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
         if (/^FB-/.test(qf.check) && qf.quote && !docMarkdown.includes(qf.quote)) {
           qf.quote = tkAnchor.fbRow;
           delete qf.replacement;
-        } else if (qf.check === 'OE-03' && qf.quote && !docMarkdown.includes(qf.quote)) {
+        } else if (qf.check === 'OE-03' && tkAnchor.stemRow) {
           qf.quote = tkAnchor.stemRow;
         } else if (qf.check === 'CATA-01' && qf.quote === tkAnchor.headerRow) {
           if (tkAnchor.tq?.rawTableMarkdown && docMarkdown.includes(tkAnchor.tq.rawTableMarkdown)) {
@@ -686,14 +705,19 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
   const secFindings = [
     { check: 'C5', status: 'not_applicable', reason: 'Self-contained quiz items.' },
   ];
-  if (untaggedCount > 0 && questions.length > 0) {
-    secFindings.push({
-      check: 'C1',
-      status: 'revise',
-      quote: firstUntaggedQuote || questions[0].label,
-      principle: 'C1 · Explicit Question-to-LO instrumentation tags',
-      reason: `${untaggedCount} of ${questions.length} questions omit an explicit target LO tag (e.g., "(LO1)"), limiting alignment traceability and PSLC DataShop / OLI Torus KC models (LLSS3 s.6–8).`,
-    });
+  if (untaggedItems.length > 0 && questions.length > 0) {
+    for (const u of untaggedItems) {
+      const targetLoNum = ((u.qNum - 1) % detectedLoCount) + 1;
+      const qQuote = u.quote || questions[0].label;
+      secFindings.push({
+        check: 'C1',
+        status: 'revise',
+        quote: qQuote,
+        principle: 'C1 · Explicit Question-to-LO instrumentation tags',
+        reason: `Question ${u.qNum} omits an explicit target LO tag (e.g., "(LO${targetLoNum})"), limiting alignment traceability and PSLC DataShop / OLI Torus KC models (LLSS3 s.6–8).`,
+        replacement: u.isTokamak ? `| LO | LO${targetLoNum} |` : `${qQuote} (LO${targetLoNum})`,
+      });
+    }
   } else {
     secMet.push('C1');
   }
@@ -802,8 +826,10 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
     );
 
   if (swapsKli) {
-    const swapQuote =
-      chunk.match(/Skills?\s+involves?[^\n]+/i)?.[0] || keyLine || fallbackQuote;
+    const optSwapBlock = chunk.match(
+      /^[-*]\s*B[.:)]\s*Skill\s*\*\s*\n[-*]\s*C[.:)]\s*Principle\b[^\n]*/im,
+    )?.[0];
+    const swapQuote = optSwapBlock || keyLine || fallbackQuote;
     qFindings.push({
       check: 'S3',
       status: 'revise',
@@ -811,17 +837,16 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'S3 · Substantively defensible answer key [Ready Gate Blocker]',
       reason:
         'Marked key B ("Skill") swaps KLI definitions: in Koedinger, Corbett, & Perfetti (2012), Skills are procedural how-to rules while Principles capture causal/conceptual interrelationships. Any wrong S3 key blocks the Ready badge.',
-      replacement:
-        'Skills involve executing procedural rules across variable inputs; Principle (Option C) is the defensible key for explaining causal interrelationships.',
+      replacement: optSwapBlock
+        ? '- B. Skill\n- C. Principle *'
+        : `${(keyLine || '- B. Skill *').replace(/\s*\*\s*$/, '')}\n- C. Principle *`,
     });
     failed.add('IWF-18');
     qFindings.push({
       check: 'IWF-18',
       status: 'revise',
-      quote: keyLine || fallbackQuote,
       principle: 'IWF-18 · Single substantively defensible answer',
       reason: 'Move the correct-answer marker (*) from Option B (Skill) to Option C (Principle).',
-      replacement: (keyLine || '- B. Skill *').replace(/\s*\*\s*$/, ''),
     });
   } else if (swapsCommitBoundaryKey) {
     const optionBLine = optionLines.find((l) => /^[-*]\s*B[.:)]/i.test(l));
@@ -1026,12 +1051,18 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       reason: 'Explain the specific misconception behind each wrong option rather than repeating "Incorrect."',
     });
   } else if (swapsKli) {
+    const swappedFbBlock =
+      chunk.match(/^-\s*B:\s*Correct\.[^\n]*\n-\s*C:\s*Incorrect\.[^\n]*/im)?.[0] ||
+      chunk.match(/Skills?\s+involves?[^\n]+/i)?.[0];
     qMet.push('FB-M1');
     qFindings.push({
       check: 'FB-M2',
       status: 'revise',
+      quote: swappedFbBlock?.trim(),
       principle: 'FB-M2 · Substantively accurate key explanation',
       reason: 'Feedback teaches an inverted KLI definition; update alongside S3.',
+      replacement:
+        '- B: Incorrect. Skills involve executing step-by-step procedural rules across variable inputs.\n- C: Correct. Principles capture causal or conceptual interrelationships among elements within a system.',
     });
     qFindings.push({
       check: 'FB-M3',
@@ -1239,12 +1270,20 @@ function evaluateOrderingChunk(chunk, fallbackQuote, qMet, qFindings) {
     qMet.push('ORD-04');
   }
 
-  const hasTransitionLeak = /\b(?:First,|Finally,)\b/.test(chunk);
+  const numberedStepBlock = chunk.match(/(?:^\d+[.)]\s+[^\n]+(?:\n|$))+/m)?.[0]?.trim();
+  const hasTransitionLeak = /\b(?:First|Finally),\s*/i.test(numberedStepBlock || chunk);
   const isDragOnly = /\bDrag\s+cards\s+with\s+mouse\b/i.test(chunk);
   if (hasTransitionLeak || isDragOnly) {
-    const leakQuote = chunk.match(/1\.\s*First,[^\n]+/)?.[0] || fallbackQuote;
-    const isSamplePowerOrd = /\beffect\s+size|power\s+analysis\b/i.test(chunk);
-    const cleanedOrdLine = leakQuote.replace(/\b(?:First|Finally),\s*/i, '');
+    const leakQuote = numberedStepBlock || chunk.match(/1\.\s*First,[^\n]+/)?.[0] || fallbackQuote;
+    const cleanedSteps = leakQuote
+      .split('\n')
+      .map((line) =>
+        line.replace(
+          /^(\s*\d+[.)]\s+)(?:First|Second|Third|Next|Then|Finally|Lastly),\s*([a-zA-Z])?/i,
+          (_m, prefix, ch) => `${prefix}${ch ? ch.toUpperCase() : ''}`,
+        ),
+      )
+      .join('\n');
     qFindings.push({
       check: 'ORD-05',
       status: 'revise',
@@ -1252,50 +1291,113 @@ function evaluateOrderingChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'ORD-05 · Remove discourse giveaways & add WCAG 2.2 SC 2.5.7 non-drag controls',
       reason:
         'Discourse markers ("First,", "Finally,") give away positions by surface grammar alone, and mouse-only drag-and-drop violates WCAG 2.2 Level AA SC 2.5.7 (Dragging Movements) and LLSS3 s.30.',
-      replacement: isSamplePowerOrd
-        ? '1. Specify the minimum practically meaningful effect size (delta) based on domain context.'
-        : cleanedOrdLine !== leakQuote
-          ? `${cleanedOrdLine.charAt(0).toUpperCase()}${cleanedOrdLine.slice(1)}`
-          : undefined,
+      ...(cleanedSteps !== leakQuote ? { replacement: cleanedSteps } : {}),
     });
   } else {
     qMet.push('ORD-05');
   }
 
-  qFindings.push({
-    check: 'FB-R1',
-    status: 'revise',
-    principle: 'FB-R1 · Precondition rationale for sequence',
-    reason: 'Explain why earlier steps establish required preconditions before downstream steps rather than printing bare order numbers.',
-  });
-  qFindings.push({
-    check: 'FB-R2',
-    status: 'revise',
-    principle: 'FB-R2 · Violated-dependency diagnosis',
-    reason: 'Diagnose out-of-order preconditions rather than returning a binary order check.',
-  });
+  const ordFbLine = chunk.match(/^\s*(?:\*\*)?Feedback:[\s\S]*$/im)?.[0]?.trim();
+  const hasPreconditionFb =
+    Boolean(ordFbLine) &&
+    !/^Feedback:\s*(?:Correct\s+order\s+is\s+[\d,\s]+|Correct\s*\/?\s*Incorrect\.?|Try\s+again!?)\.?\s*$/im.test(
+      ordFbLine,
+    ) &&
+    /\b(?:before|precondition|enables|must\s+happen|must\s+precede|sets\s+up|establishes|upstream|dependency)\b/i.test(
+      ordFbLine,
+    );
+
+  if (!hasPreconditionFb) {
+    const stepLabels = (numberedStepBlock || '')
+      .split('\n')
+      .map((l) =>
+        l
+          .replace(/^\s*\d+[.)]\s+(?:(?:First|Second|Third|Finally|Lastly),\s*)?/i, '')
+          .replace(/[.]+$/, '')
+          .trim(),
+      )
+      .filter(Boolean);
+    const sFirst = stepLabels[0] || 'the initial setup step';
+    const sSecond = stepLabels[1] || 'the next intermediate step';
+    const sFinal = stepLabels[stepLabels.length - 1] || 'the final outcome';
+    const ordReplacement = `Feedback: **Precondition Rationale:** Step 1 (*${sFirst}*) establishes the required precondition before Step 2 (*${sSecond}*), building sequentially toward *${sFinal}*. If steps are out of order, verify which upstream input or condition must happen first.`;
+    qFindings.push({
+      check: 'FB-R1',
+      status: 'revise',
+      quote: ordFbLine || fallbackQuote,
+      principle: 'FB-R1 · Precondition rationale for sequence',
+      reason: 'Explain why earlier steps establish required preconditions before downstream steps rather than printing bare order numbers.',
+      replacement: ordFbLine ? ordReplacement : `${fallbackQuote}\n\n${ordReplacement}`,
+    });
+    qFindings.push({
+      check: 'FB-R2',
+      status: 'revise',
+      principle: 'FB-R2 · Violated-dependency diagnosis',
+      reason: 'Diagnose out-of-order preconditions rather than returning a binary order check.',
+    });
+  } else {
+    qMet.push('FB-R1', 'FB-R2');
+  }
   qFindings.push({ check: 'FB-R3', status: 'not_applicable', reason: 'Hints optional.' });
 }
 
 function evaluateShortTextChunk(chunk, fallbackQuote, qMet, qFindings) {
-  qMet.push('S3', 'TXT-01', 'TXT-02', 'TXT-05', 'FB-T1');
-  qFindings.push(
-    {
+  qMet.push('S3', 'TXT-01', 'TXT-02', 'TXT-04', 'TXT-05', 'FB-T1');
+
+  const ansLine = chunk.match(/^\s*Answer:[^\n]*/im)?.[0]?.trim();
+  const hasNormalization =
+    /\b(?:accepted\s+variants?|synonyms?|case-insensitive|ignore\s+case|also\s+accept|variants?:)\b/i.test(
+      chunk,
+    );
+  if (!hasNormalization) {
+    const rawTerm =
+      (ansLine || '')
+        .replace(/^\s*Answer:\s*/i, '')
+        .replace(/\s*\(.*$/, '')
+        .trim() || 'target term';
+    qFindings.push({
       check: 'TXT-03',
       status: 'revise',
-      quote: fallbackQuote,
+      quote: ansLine || fallbackQuote,
       principle: 'TXT-03 · Synonym, acronym & case normalization',
-      reason: 'Specify accepted synonyms, hyphenation, and case-insensitive variants (Jordan & Mitchell, 2009; LLSS3 s.32).',
-    },
-    { check: 'TXT-04', status: 'meets', reason: 'Standard tolerance.' },
-    {
+      reason:
+        'Specify accepted synonyms, hyphenation, and case-insensitive variants (Jordan & Mitchell, 2009; LLSS3 s.32).',
+      replacement: ansLine
+        ? `${ansLine} (Accepted variants: ${rawTerm.toLowerCase()}, ${rawTerm.toUpperCase()} — case-insensitive & minor inflection/hyphen variants)`
+        : `${fallbackQuote}\nAccepted variants: case-insensitive, standard abbreviations, and singular/plural inflections.`,
+    });
+  } else {
+    qMet.push('TXT-03');
+  }
+
+  const txtFbLine = chunk.match(/^\s*(?:\*\*)?Feedback:[\s\S]*$/im)?.[0]?.trim();
+  const hasContrastiveTxtFb =
+    Boolean(txtFbLine) &&
+    !/^Feedback:\s*(?:Correct\s*\/?\s*Incorrect\.?|The\s+answer\s+is\s+[^\n]+|Try\s+again!?)\s*$/im.test(
+      txtFbLine,
+    ) &&
+    /\b(?:near-miss|confus|contrast|whereas|unlike|common\s+slip|opposite)\b/i.test(txtFbLine);
+
+  if (!hasContrastiveTxtFb) {
+    const rawTerm =
+      (ansLine || '')
+        .replace(/^\s*Answer:\s*/i, '')
+        .replace(/\s*\(.*$/, '')
+        .trim() || 'the target term';
+    const txtFbReplacement = `Feedback: **Target concept (${rawTerm}):** Directly satisfies the governing condition in the prompt. **Near-miss contrast:** Distinguish *${rawTerm}* from confusable sibling terms that reverse or omit a required condition.`;
+    qFindings.push({
       check: 'FB-T2',
       status: 'revise',
+      quote: txtFbLine || fallbackQuote,
       principle: 'FB-T2 · Near-miss foil branches',
       reason: 'Add contrastive feedback for predictable confusable terms.',
-    },
-    { check: 'FB-T3', status: 'not_applicable', reason: 'No hints.' },
-  );
+      replacement: txtFbLine ? txtFbReplacement : `${fallbackQuote}\n\n${txtFbReplacement}`,
+    });
+  } else {
+    qMet.push('FB-T2');
+  }
+
+  qFindings.push({ check: 'FB-T3', status: 'not_applicable', reason: 'No hints.' });
 }
 
 function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet, alignFindings) {
@@ -1377,19 +1479,37 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
     if (idxA5 !== -1) alignMet.splice(idxA5, 1);
     alignFindings.push({ check: 'A5', status: 'unverified', reason: 'Cannot verify scoring alignment without rubric.' });
   } else if (hasCircularAdjectives) {
-    const circQuote = chunk.match(/\|\s*4\s*-\s*Excellent[^\n]+/i)?.[0] || fallbackQuote;
+    const circTableBlock =
+      chunk.match(/\|\s*4\s*-\s*Excellent[\s\S]*?\|\s*1\s*-\s*Poor[^\n]*\|/i)?.[0] ||
+      chunk.match(/\|\s*4\s*-\s*Excellent[^\n]+/i)?.[0] ||
+      fallbackQuote;
     const isSampleResidualOe = /\bresidual|heteroscedastic\b/i.test(chunk);
+    const fullTableReplacement = circTableBlock.includes('\n')
+      ? isSampleResidualOe
+        ? [
+            '| 4 - Complete | Accurately names the residual pattern (e.g., funnel heteroscedasticity), links it to non-constant error variance, and justifies a matching remedy (log transform or robust SEs). |',
+            '| 3 - Proficient | Identifies the residual pattern and violated OLS assumption accurately, with minor imprecision in justifying the remedy. |',
+            '| 2 - Developing | Names either the visual residual feature OR a plausible remedy without connecting them to the violated assumption. |',
+            '| 1 - Beginning | Restates prompt wording without citing an observable plot pattern or valid statistical remedy. |',
+          ].join('\n')
+        : [
+            '| 4 - Complete | States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies. |',
+            '| 3 - Proficient | States an accurate claim and cites stimulus evidence, with minor gaps in causal justification. |',
+            '| 2 - Developing | Identifies a relevant concept or detail without connecting claim to evidence. |',
+            '| 1 - Beginning | Restates prompt surface features without inspectable domain evidence. |',
+          ].join('\n')
+      : isSampleResidualOe
+        ? '| 4 - Complete | Accurately names the residual pattern (e.g., funnel heteroscedasticity), links it to non-constant error variance, and justifies a matching remedy (log transform or robust SEs). |'
+        : '| 4 - Complete | States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies. |';
     qFindings.push(
       {
         check: 'S3',
         status: 'revise',
-        quote: circQuote,
+        quote: circTableBlock,
         principle: 'S3 / OE-06 · Replace circular evaluative adjectives with inspectable criteria',
         reason:
           'Describing Level 4 as "excellent insight" and Level 3 as "good insight" gives graders and learners zero observable features to inspect (Brookhart, 2018; AS-04).',
-        replacement: isSampleResidualOe
-          ? '| 4 - Complete | Accurately names the residual pattern (e.g., funnel heteroscedasticity), links it to non-constant error variance, and justifies a matching remedy (log transform or robust SEs). |'
-          : '| 4 - Complete | States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies. |',
+        replacement: fullTableReplacement,
       },
       {
         check: 'OE-06',
@@ -1883,16 +2003,17 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     secMet.push('M1');
   }
 
-  // M2: Inspectable accessibility & UDL representation
+  // M2: Inspectable accessibility & UDL representation (check image/link AND uncaptioned media independently so zero whack-a-mole on v2!)
   const a11yImageClickHereLine = docMarkdown.match(
     /^!\[(?:image[_a-z0-9.]*|img[_a-z0-9.]*|screenshot[_a-z0-9.]*|)\]\([^)]+\)[^\n]*/im,
   )?.[0];
-  const uncaptionedMediaOnly =
-    !a11yImageClickHereLine &&
-    !contiguitySplitLine &&
-    docMarkdown.match(/[^\n]*\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b[^\n]*/i)?.[0];
+  const uncaptionedMediaLines = (
+    docMarkdown.match(/[^\n]*\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b[^\n]*/gi) || []
+  ).filter((line) => !contiguitySplitLine || line.trim() !== contiguitySplitLine.trim());
 
+  let m2Flagged = false;
   if (a11yImageClickHereLine) {
+    m2Flagged = true;
     const isTelemetryDiagram = /telemetry-pipeline/i.test(a11yImageClickHereLine);
     const isFrequencyTreeDiagram = /frequency-tree/i.test(a11yImageClickHereLine);
     const actualImgUrl =
@@ -1915,16 +2036,28 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
                 : ''
             }`,
     });
-  } else if (uncaptionedMediaOnly) {
+  }
+
+  for (const mediaLine of uncaptionedMediaLines) {
+    m2Flagged = true;
+    const cleanMediaLine = mediaLine.trim();
+    const captionedReplacement = cleanMediaLine.replace(
+      /\b(?:audio\s+narration\s+only(?:\s*[—\-–,]\s*no\s+captions\s+or\s+transcript)?|no\s+captions\s+or\s+transcript)\b/i,
+      'with synchronized closed captions & text transcript',
+    );
     secFindings.push({
       check: 'M2',
       status: 'revise',
-      quote: uncaptionedMediaOnly.trim(),
+      quote: cleanMediaLine,
       principle: 'M2 · Inspectable accessibility & UDL representation (WCAG 2.2 / CP-07)',
       reason:
         'Audio/video walkthrough omits synchronized captions and a text transcript (WCAG 2.2 SC 1.2.2, CP-07).',
+      ...(captionedReplacement !== cleanMediaLine ? { replacement: captionedReplacement } : {}),
     });
-  } else if (blankImgSource) {
+  }
+
+  if (!m2Flagged && blankImgSource) {
+    m2Flagged = true;
     secFindings.push({
       check: 'M2',
       status: 'revise',
@@ -1933,7 +2066,9 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       reason:
         'Missing geometric diagram and descriptive alt text prevent non-visual and visual access to the referenced problem stimulus (CP-07).',
     });
-  } else {
+  }
+
+  if (!m2Flagged) {
     secMet.push('M2');
   }
 
@@ -1969,7 +2104,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.2 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.3 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -2246,7 +2381,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.8.2 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.8.3 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -2360,6 +2495,21 @@ export function generateDeterministicPriorKnowledge({
       unit: track === 'objectives_only' ? 'LO2' : 'Assessment Q2',
       whyNeeded: 'Sequencing a statistical power analysis presupposes foundational null-hypothesis testing concepts.',
     },
+    {
+      test: /\b(?:HIPAA|PHI|PII|FERPA|de-identif|redact|medical\s+record|patient\s+privacy|compliance\s+SOP)\b/i,
+      pkId: 'pk-privacy-compliance',
+      statement:
+        'Distinguish protected direct identifiers (e.g., names, MRNs, birth dates, account IDs) from non-identifying operational context',
+      kliMapped: 'fact',
+      unit:
+        track === 'objectives_only'
+          ? 'LO1'
+          : track === 'assessment_quiz'
+            ? 'Assessment Q1'
+            : 'Lesson/Activity',
+      whyNeeded:
+        'Applying redaction and safe-handling workflows presupposes recognizing which fields constitute protected identifiers under policy.',
+    },
   ];
 
   for (const r of rules) {
@@ -2389,21 +2539,36 @@ export function generateDeterministicPriorKnowledge({
   }
 
   if (candidates.length < 3) {
+    const fallbackSourceType =
+      track === 'assessment_quiz'
+        ? 'assessment_bank'
+        : track === 'lesson_activity' || track === 'full_module'
+          ? 'lesson_activity'
+          : 'objective';
+    const fallbackUnitLabel =
+      track === 'assessment_quiz'
+        ? 'Assessment Bank'
+        : track === 'lesson_activity'
+          ? 'Lesson/Activity'
+          : track === 'full_module'
+            ? 'Module Content'
+            : 'Objectives';
+
     candidates.push(
       {
         pkId: 'pk-domain-vocab',
-        statement: 'Interpret foundational terminology and notation introduced in prior course modules',
+        statement: 'Interpret foundational terminology and notation introduced in prior modules or onboarding materials',
         kliType: 'fact',
-        sourceType: track === 'assessment_quiz' ? 'assessment_bank' : 'objective',
-        requiredBy: [{ unit: track === 'assessment_quiz' ? 'Assessment Bank' : 'Objectives' }],
-        whyNeeded: 'Uploaded tasks use domain vocabulary without inline glossary definitions.',
+        sourceType: fallbackSourceType,
+        requiredBy: [{ unit: fallbackUnitLabel }],
+        whyNeeded: 'Tasks use domain vocabulary and role conventions without inline glossary definitions.',
       },
       {
         pkId: 'pk-evidence-warrant',
         statement: 'Support evaluative claims by citing specific evidence from a provided scenario or stimulus',
         kliType: 'skill',
-        sourceType: track === 'assessment_quiz' ? 'assessment_bank' : 'objective',
-        requiredBy: [{ unit: track === 'assessment_quiz' ? 'Assessment Bank' : 'Objectives' }],
+        sourceType: fallbackSourceType,
+        requiredBy: [{ unit: fallbackUnitLabel }],
         whyNeeded: 'Tasks expect learners to connect judgments to explicit textual or quantitative evidence.',
       },
     );
@@ -2413,7 +2578,7 @@ export function generateDeterministicPriorKnowledge({
 }
 
 /**
- * Co-Resolved Satellite Card Folding (`v0.8.1` · P1-5):
+ * Co-Resolved Satellite Card Folding (`v0.8.1` · P1-5, expanded in `v0.8.3`):
  * Consolidates redundant satellite checks onto the single primary card whose rewrite
  * resolves all of them together, preventing card overload and duplicate credit spend
  * while leaving `auditPayload` and `computeTrackScore()` 100% untouched.
@@ -2451,6 +2616,11 @@ export function foldCoResolvedFindings(builtFindings = []) {
           !c.replacement &&
           (!c.quote || c.quote === f.quote),
       );
+    } else if (f.check === 'FB-M2') {
+      tryAbsorb(
+        f,
+        (c) => c.unit === f.unit && c.check === 'FB-M3' && !c.replacement && !c.quote,
+      );
     } else if (f.check === 'FB-N1') {
       tryAbsorb(
         f,
@@ -2465,7 +2635,7 @@ export function foldCoResolvedFindings(builtFindings = []) {
         f,
         (c) =>
           !c.replacement &&
-          ((c.unit === f.unit && /^OE-0[678]$/.test(c.check)) ||
+          ((c.unit === f.unit && (/^OE-0[678]$/.test(c.check) || (!c.quote && c.check === 'IWF-18'))) ||
             (c.unit === `p-${f.unit}` && c.check === 'A5' && c.status === 'unverified' && !c.quote)),
       );
     } else if (f.check === 'FB-O1') {
@@ -2483,13 +2653,19 @@ export function foldCoResolvedFindings(builtFindings = []) {
         (c) => c.unit === f.unit && c.check === 'FB-R2' && !c.replacement && !c.quote,
       );
     } else if (f.check === 'CATA-01') {
+      const replacesWholeCataBlock =
+        typeof f.replacement === 'string' &&
+        /\|\s*CustomElement\s*\|\s*Dropdown\s*\||\|\s*Statement\s*\|\s*Applies\?/i.test(f.replacement);
       tryAbsorb(
         f,
         (c) =>
           c.unit === f.unit &&
-          c.check === 'CATA-02' &&
-          !c.replacement &&
-          (!c.quote || c.quote === f.quote || Boolean(f.quote && f.quote.includes(c.quote))),
+          ((c.check === 'CATA-02' &&
+            !c.replacement &&
+            (!c.quote || c.quote === f.quote || Boolean(f.quote && f.quote.includes(c.quote)))) ||
+            (replacesWholeCataBlock &&
+              /^(?:CATA-0[234]|FB-C1)$/.test(c.check) &&
+              (!c.quote || Boolean(f.quote && f.quote.includes(c.quote))))),
       );
     } else if (f.check === 'O3' && f.replacement) {
       tryAbsorb(
@@ -2633,7 +2809,9 @@ export function computeUnitBlockBounds(docMarkdown = '', unitRaw = '', range = n
     } else {
       const tokamakRe =
         /\|\s*CustomElement\s*\|[\s\S]*?(?=\n\s*\n\s*\|\s*CustomElement\s*\||\n#{1,4}\s|$)/gi;
-      const tables = Array.from(text.matchAll(tokamakRe));
+      const tables = Array.from(text.matchAll(tokamakRe)).filter(
+        (m) => !/^\|\s*CustomElement\s*\|\s*(?:YouTube|Video|Audio|Image|Webpage|Iframe)\b/i.test(m[0]),
+      );
       const chosenTbl = tables[Math.max(0, qNum - 1)];
       if (chosenTbl && typeof chosenTbl.index === 'number') {
         blockStart = chosenTbl.index;

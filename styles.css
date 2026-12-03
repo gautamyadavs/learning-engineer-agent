@@ -2310,7 +2310,9 @@ textarea {
 .inline-hl-popover {
   position: absolute;
   z-index: 45;
-  width: min(390px, calc(100% - 32px));
+  box-sizing: border-box;
+  width: min(390px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
   background: var(--bg-sheet);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);

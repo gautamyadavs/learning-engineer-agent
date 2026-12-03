@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.3.1 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.8.3 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -319,6 +319,29 @@ function syncEditorToCurrentVersion() {
   v.linkedLoMarkdown = els.linkedLoTextarea.value;
 }
 
+function isCurrentVersionModifiedSinceAudit(v = currentVersion()) {
+  if (!v || !state.scoreOutput || state.scoredVersionId !== v.id) return false;
+  const snap = v.savedAuditSnapshot;
+  if (!snap) return false;
+  return (
+    snap.scoredMarkdown !== v.markdown ||
+    snap.scoredLinkedLoMarkdown !== v.linkedLoMarkdown
+  );
+}
+
+function reanchorFindingsForMarkdown(markdown) {
+  for (const f of state.findings) {
+    if (!f.quote) {
+      f.range = null;
+      continue;
+    }
+    if (f.range && markdown.slice(f.range.start, f.range.end) === f.quote) {
+      continue;
+    }
+    f.range = locateBestQuoteRange(markdown, f.quote);
+  }
+}
+
 function isUnmodifiedBuiltInSample() {
   if (state.versions.length !== 1) return false;
   const v = state.versions[0];
@@ -329,6 +352,15 @@ function isUnmodifiedBuiltInSample() {
 
 function loadSampleById(sampleId) {
   const sample = SAMPLE_DOCUMENTS.find((s) => s.id === sampleId) || SAMPLE_DOCUMENTS[0];
+  const hadCustomGoals = Boolean(
+    state.educatorGoals &&
+      (state.educatorGoals.learnerLevel !== 'auto' ||
+        state.educatorGoals.domain?.trim() ||
+        state.educatorGoals.stakes !== 'formative'),
+  );
+  if (hadCustomGoals) {
+    state.educatorGoals = { learnerLevel: 'auto', domain: '', stakes: 'formative' };
+  }
   state.track = sample.track;
   els.samplePicker.value = sample.id;
   state.versions = [
@@ -344,6 +376,9 @@ function loadSampleById(sampleId) {
   state.currentVersionIdx = 0;
   resetAuditStateForNewDoc();
   renderAll();
+  if (hadCustomGoals) {
+    showToast('Reset Pedagogical Goals to Auto-Detect · Formative for built-in sample.', 'info');
+  }
 }
 
 function resetAuditStateForNewDoc() {
@@ -750,8 +785,16 @@ function hydrateFindingPointGains() {
     return checkPoints > 0 ? checkPoints : 0;
   };
 
+  const unitCheckCounts = new Map();
   for (const f of state.findings) {
-    let total = singleGain(f.check, f.unit, f.status, f.checkPoints);
+    if (f.decision === 'dismissed') continue;
+    const key = `${f.unit}::${f.check}`;
+    unitCheckCounts.set(key, (unitCheckCounts.get(key) || 0) + 1);
+  }
+
+  for (const f of state.findings) {
+    const shareDivisor = Math.max(1, unitCheckCounts.get(`${f.unit}::${f.check}`) || 1);
+    let total = singleGain(f.check, f.unit, f.status, f.checkPoints) / shareDivisor;
     for (const lc of f.linkedChecks || []) {
       total += singleGain(lc.check, lc.unit, lc.status, lc.checkPoints || 0);
     }
@@ -1060,12 +1103,14 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
 
   els.inlineHlPopover.hidden = false;
 
-  // Position cleanly below the clicked <mark> inside .paper-sheet
+  // Position cleanly below the clicked <mark> inside .paper-sheet (clamped on 390px mobile screens!)
   const sheetRect = els.paperDropzone.getBoundingClientRect();
   const markRect = markEl.getBoundingClientRect();
+  const popWidth =
+    els.inlineHlPopover.offsetWidth || Math.min(390, Math.max(220, sheetRect.width - 24));
   const topPx = Math.max(54, markRect.bottom - sheetRect.top + 8);
-  const maxLeft = Math.max(16, sheetRect.width - 406);
-  const leftPx = Math.max(16, Math.min(maxLeft, markRect.left - sheetRect.left));
+  const maxLeft = Math.max(12, sheetRect.width - popWidth - 12);
+  const leftPx = Math.max(12, Math.min(maxLeft, markRect.left - sheetRect.left));
   els.inlineHlPopover.style.top = `${topPx}px`;
   els.inlineHlPopover.style.left = `${leftPx}px`;
 
@@ -1118,6 +1163,10 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
 function renderAnnotatedDocument(markdown) {
   const canAnchorCurrentVersion =
     !state.scoredVersionId || state.scoredVersionId === currentVersion()?.id;
+
+  if (canAnchorCurrentVersion && isCurrentVersionModifiedSinceAudit()) {
+    reanchorFindingsForMarkdown(markdown);
+  }
 
   const anchored = canAnchorCurrentVersion
     ? state.findings
@@ -1494,7 +1543,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.2.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.3.';
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -3061,7 +3110,8 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
   } else if (action === 'mark-resolved-unverified') {
     f.decision = 'resolved_unverified';
     state.editingFindingId = null;
-    showToast(`Marked ${f.check} resolved in draft (remains unverified until you click Recheck).`, 'info');
+    state.awaitingRecheck = true;
+    showToast(`Marked ${f.check} resolved in draft — click "Recheck Current Version" to verify.`, 'info');
   } else if (action === 'dismiss') {
     f.decision = 'dismissed';
     state.editingFindingId = null;
@@ -3701,9 +3751,26 @@ function bindEvents() {
     if (file) await ingestUploadedFile(file);
   });
 
-  // Live readability & scope metrics update while editing
+  // Persist document title edits immediately even while in Annotated View (P1-3)
+  els.docTitleInput?.addEventListener('input', () => {
+    syncEditorToCurrentVersion();
+  });
+
+  const refreshInPlaceStaleState = () => {
+    if (!state.scoreOutput) return;
+    const modified = isCurrentVersionModifiedSinceAudit();
+    if (modified !== state.awaitingRecheck) {
+      state.awaitingRecheck = modified;
+      els.recheckBar.hidden = !state.awaitingRecheck;
+      els.staleVersionBanner.hidden = !state.awaitingRecheck;
+      renderScoreCard(state.awaitingRecheck);
+    }
+  };
+
+  // Live readability, scope metrics & in-place stale detection while editing
   els.markdownEditor.addEventListener('input', () => {
     syncEditorToCurrentVersion();
+    refreshInPlaceStaleState();
     renderGoalsPillAndDocMetrics(els.markdownEditor.value);
   });
 
@@ -3719,6 +3786,7 @@ function bindEvents() {
       const val = els.markdownEditor.value;
       els.markdownEditor.value = val.slice(0, start) + converted + val.slice(end);
       syncEditorToCurrentVersion();
+      refreshInPlaceStaleState();
       renderGoalsPillAndDocMetrics(els.markdownEditor.value);
       showToast('Converted rich Google Docs / Word formatting cleanly to Markdown.', 'success');
     }
@@ -3737,6 +3805,7 @@ function bindEvents() {
   });
   els.linkedLoTextarea.addEventListener('input', () => {
     syncEditorToCurrentVersion();
+    refreshInPlaceStaleState();
     els.btnRunAuditFromLo.hidden = !(!state.scoreOutput && els.linkedLoTextarea.value.trim());
     renderGoalsPillAndDocMetrics(els.markdownEditor.value);
   });

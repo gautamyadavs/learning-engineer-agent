@@ -56,7 +56,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.2');
+    assert.equal(rubric.rubric_version, '0.8.3');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3014,6 +3014,513 @@ Scoring: Graded by teacher for good effort.`;
     );
   });
 });
+
+describe('Suite 15 · v0.8.3 Round-4 All-Sample, Multi-Format (Ordering & Short-Text) & Stateful UX Roundtrip Verification', () => {
+  type SimFinding = {
+    id: string;
+    check: string;
+    status: string;
+    unit: string;
+    unitLabel: string;
+    quote: string;
+    replacement?: string;
+    repairAction?: string;
+    impactRank: number;
+    isBlocker: boolean;
+    checkPoints: number;
+    range?: { start: number; end: number } | null;
+    linkedChecks?: Array<{ check: string }>;
+  };
+
+  function locateNonOverlappingRange(
+    text: string,
+    quote: string,
+    occupied: Array<{ start: number; end: number }>,
+  ): { start: number; end: number } | null {
+    const clean = String(quote || '').trim();
+    if (!clean) return null;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(clean, from);
+      if (idx === -1) break;
+      const end = idx + clean.length;
+      if (!occupied.some((r) => idx < r.end && end > r.start)) {
+        return { start: idx, end };
+      }
+      from = idx + 1;
+    }
+    return null;
+  }
+
+  function simulateStudioRoundtrip(params: {
+    track: 'objectives_only' | 'assessment_quiz' | 'lesson_activity' | 'full_module';
+    docMarkdown: string;
+    linkedLoMarkdown?: string;
+    educatorGoals?: { learnerLevel: string; domain: string; stakes: string };
+  }) {
+    const {
+      track,
+      docMarkdown,
+      linkedLoMarkdown = '',
+      educatorGoals = { learnerLevel: 'auto', domain: '', stakes: 'formative' },
+    } = params;
+
+    const v1 = runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown, educatorGoals });
+    const v1Score = computeTrackScore({
+      rubric,
+      track,
+      loContextSatisfied: true,
+      expectedUnitsByType: v1.expectedUnitsByType,
+      unitResults: v1.results,
+      questions: v1.questions,
+    });
+
+    const rawItems: Array<{
+      unit: string;
+      unitLabel: string;
+      check: string;
+      status: string;
+      quote?: string;
+      replacement?: string;
+      repairAction?: string;
+    }> = [];
+
+    for (const u of v1.results || []) {
+      for (const f of u.findings || []) {
+        if (f.status === 'not_applicable' || f.status === 'meets') continue;
+        rawItems.push({ unit: u.unit, unitLabel: u.label || u.unit, ...f });
+      }
+    }
+    for (const q of v1.questions || []) {
+      for (const f of q.findings || []) {
+        if (f.status === 'not_applicable' || f.status === 'meets') continue;
+        rawItems.push({ unit: q.id, unitLabel: q.label || q.id.toUpperCase(), ...f });
+      }
+    }
+
+    const rawFindings: SimFinding[] = [];
+    let seq = 0;
+
+    for (const item of rawItems) {
+      seq += 1;
+      const guidance = getCheckGuidance(item.check, item.status);
+      const spec = rubric.checks.find((c) => c.id === item.check);
+      const range = locateNonOverlappingRange(docMarkdown, item.quote || '', []);
+      rawFindings.push({
+        id: `f-${seq}`,
+        check: item.check,
+        status: item.status,
+        unit: item.unit,
+        unitLabel: item.unitLabel,
+        quote: range ? docMarkdown.slice(range.start, range.end) : item.quote || '',
+        replacement: item.replacement,
+        repairAction: item.repairAction,
+        impactRank: guidance.impactRank,
+        isBlocker:
+          (item.check === 'S3' || item.check === 'I1') &&
+          (item.status === 'revise' || item.status === 'unverified'),
+        checkPoints: Number(spec?.points_by_track?.[track] || 0),
+        range,
+      });
+    }
+
+    const consolidated: SimFinding[] = foldCoResolvedFindings(rawFindings);
+    const directive = buildEducatorGoalsDirective(educatorGoals, linkedLoMarkdown, docMarkdown);
+
+    for (const f of consolidated) {
+      if (typeof f.replacement !== 'string') {
+        const bounds = computeUnitBlockBounds(docMarkdown, `${f.unit} ${f.unitLabel}`, f.range || null);
+        const unitSlice = docMarkdown.slice(bounds.sliceStart, bounds.sliceEnd);
+        const synth = synthesizeContextAwareFallbackFix(unitSlice, linkedLoMarkdown, {
+          checkId: f.check,
+          targetQuote: f.quote,
+          EDUCATOR_GOALS_DIRECTIVE: directive,
+        });
+        if (synth?.quote && typeof synth.replacement === 'string') {
+          f.quote = synth.quote;
+          f.replacement = synth.replacement;
+        }
+      }
+    }
+
+    // Sort High -> Medium -> Low just like buildFlattenedFindings
+    consolidated.sort((a, b) => {
+      if (a.impactRank !== b.impactRank) return a.impactRank - b.impactRank;
+      const blockerDiff = Number(b.isBlocker) - Number(a.isBlocker);
+      if (blockerDiff !== 0) return blockerDiff;
+      return b.checkPoints - a.checkPoints;
+    });
+
+    // Resolve final non-overlapping ranges (or combine pure-append same-range replacements)
+    const placed: Array<{ range: { start: number; end: number }; quote: string; replacements: string[] }> = [];
+    for (const f of consolidated) {
+      if (typeof f.replacement !== 'string' || !f.quote) continue;
+      const isPureAppend =
+        f.replacement.startsWith(`${f.quote}\n\n`) && f.replacement.length > f.quote.length + 2;
+      const existingSameQuote = placed.find(
+        (p) =>
+          docMarkdown.slice(p.range.start, p.range.end) === f.quote &&
+          p.replacements.every((r) => r.startsWith(`${p.quote}\n\n`)),
+      );
+      if (isPureAppend && existingSameQuote) {
+        existingSameQuote.replacements.push(f.replacement);
+        continue;
+      }
+      const nextRange = locateNonOverlappingRange(
+        docMarkdown,
+        f.quote,
+        placed.map((p) => p.range),
+      );
+      if (nextRange) {
+        placed.push({ range: nextRange, quote: f.quote, replacements: [f.replacement] });
+      }
+    }
+
+    placed.sort((a, b) => b.range.start - a.range.start);
+    let v2Markdown = docMarkdown;
+    for (const grp of placed) {
+      const combined =
+        grp.replacements.length === 1
+          ? grp.replacements[0]
+          : `${grp.quote}\n\n${grp.replacements
+              .map((r) => r.slice(grp.quote.length + 2).trim())
+              .join('\n\n')}`;
+      v2Markdown =
+        v2Markdown.slice(0, grp.range.start) + combined + v2Markdown.slice(grp.range.end);
+    }
+    v2Markdown = v2Markdown.replace(/\n{3,}/g, '\n\n');
+
+    const v2 = runDeterministicAudit({
+      track,
+      docMarkdown: v2Markdown,
+      linkedLoMarkdown,
+      educatorGoals,
+    });
+    const v2Score = computeTrackScore({
+      rubric,
+      track,
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+
+    return { v1, v1Score, consolidated, v2Markdown, v2, v2Score };
+  }
+
+  function listRemainingIssues(auditRes: {
+    results?: Array<{ unit: string; findings?: Array<{ check: string; status: string }> }>;
+    questions?: Array<{ id: string; findings?: Array<{ check: string; status: string }> }>;
+  }) {
+    const out: string[] = [];
+    for (const u of auditRes.results || []) {
+      for (const f of u.findings || []) {
+        if (f.status !== 'not_applicable' && f.status !== 'meets') {
+          out.push(`${u.unit}:${f.check}:${f.status}`);
+        }
+      }
+    }
+    for (const q of auditRes.questions || []) {
+      for (const f of q.findings || []) {
+        if (f.status !== 'not_applicable' && f.status !== 'meets') {
+          out.push(`${q.id}:${f.check}:${f.status}`);
+        }
+      }
+    }
+    return out;
+  }
+
+  it('P0-1, P0-3, P0-4 & P1-2 · All 6 Built-In Calibration Samples pass end-to-end v1 -> Write Fix / Stage All -> v2 Recheck with Ready = true', async () => {
+    configureConnection({ proxyUrl: '' });
+
+    for (const sample of SAMPLE_DOCUMENTS) {
+      let linkedLoMarkdown = sample.linkedLoMarkdown || '';
+      if (sample.id === 'sample-quiz-missing-los') {
+        const gate = checkMissingLoGate({
+          track: sample.track,
+          docMarkdown: sample.markdown,
+          linkedLoMarkdown,
+        });
+        assert.equal(gate.readyToReview, false, 'Sample 5 must trigger Missing-LO gate before drafting LOs');
+        const drafted = await executeAuditAction({
+          action: 'draft_los',
+          track: sample.track,
+          docMarkdown: sample.markdown,
+          linkedLoMarkdown: '',
+          rubric,
+        });
+        linkedLoMarkdown = drafted.candidateLosMarkdown;
+        assert.match(linkedLoMarkdown, /\*\*LO1:\*\*/);
+        assert.match(linkedLoMarkdown, /\*\*LO2:\*\*/);
+      }
+
+      const rt = simulateStudioRoundtrip({
+        track: sample.track as 'objectives_only' | 'assessment_quiz' | 'lesson_activity' | 'full_module',
+        docMarkdown: sample.markdown,
+        linkedLoMarkdown,
+      });
+
+      assert.equal(
+        rt.v2Score.ready,
+        true,
+        `Sample ${sample.id} must reach Ready = true on v2 Recheck! Got displayScore=${rt.v2Score.displayScore}, ready=${rt.v2Score.ready}, remaining=${JSON.stringify(
+          listRemainingIssues(rt.v2),
+        )}`,
+      );
+      assert.ok(
+        rt.v2Score.displayScore >= 85,
+        `Sample ${sample.id} v2 displayScore must be >= 85, got ${rt.v2Score.displayScore} (remaining=${JSON.stringify(listRemainingIssues(rt.v2))})`,
+      );
+
+      if (sample.id === 'sample-lo-regression-ai') {
+        // P0-3: LO5 single-verb "Given A, B, and C, evaluate..." must stay intact (not split into LO5a..c!)
+        assert.ok(
+          rt.v2Markdown.includes('Given a student data-analysis paragraph, an analytic rubric, and an AI-generated critique, evaluate whether'),
+          'P0-3: Sample 1 LO5 Given-clause condition list must NOT be chopped into LO5a..LO5c fragments!',
+        );
+        assert.ok(!rt.v2Markdown.includes('LO5a'), 'P0-3: LO5 must not be split into LO5a');
+        // And 2-word LO3b ("Diagnose heteroscedasticity.") must pass O2 on v2!
+        assert.ok(rt.v2Markdown.includes('Diagnose heteroscedasticity'));
+        const v2O2Failures = rt.v2.results.flatMap(
+          (u: { findings?: Array<{ check: string }> }) => (u.findings || []).filter((f) => f.check === 'O2'),
+        );
+        assert.equal(v2O2Failures.length, 0, 'P0-3: 2-word observable LO3b must pass O2 on v2!');
+      }
+
+      if (sample.id === 'sample-quiz-mixed-formats') {
+        // P0-4: Q3 moves key to "- C. Principle *" and Q6 replaces all circular rubric rows
+        assert.ok(
+          rt.v2Markdown.includes('- C. Principle *') && !rt.v2Markdown.includes('- B. Skill *'),
+          'P0-4: Sample 2 Q3 must move the answer key star to "- C. Principle *"',
+        );
+        assert.ok(
+          !rt.v2Markdown.includes('Demonstrates good insight'),
+          'P0-4: Sample 2 Q6 must replace all circular adjective rubric rows including 3 - Good!',
+        );
+      }
+
+      if (sample.id === 'sample-quiz-missing-los') {
+        // P1-2: Both Question 1 and Question 2 receive (LO1)/(LO2) tags in 1 pass
+        assert.match(rt.v2Markdown, /### Question 1\b[^\n]*LO1/);
+        assert.match(rt.v2Markdown, /### Question 2\b[^\n]*LO2/);
+      }
+
+      if (sample.id === 'sample-oli-tokamak-torus') {
+        // P0-1: q4 Notebook preserves its 4-pt rubric AND adds Model Response & Self-Check, passing S3 & FB-O1!
+        assert.ok(
+          rt.v2Markdown.includes('Rubric (4 pts):') &&
+            rt.v2Markdown.includes('Model Response & Self-Check:'),
+          'P0-1: Sample 6 q4 Notebook must preserve its 4-pt rubric when appending Model Response & Self-Check!',
+        );
+        const cata01Card = rt.consolidated.find((f) => f.check === 'CATA-01');
+        assert.ok(
+          cata01Card?.linkedChecks?.some((lc) => lc.check === 'FB-C1'),
+          'P0-1: Sample 6 CATA-01 whole-table conversion must fold FB-C1 into linkedChecks!',
+        );
+      }
+    }
+  });
+
+  it('P0-2 & P1-2 · Persona 2 Ordering + Fill-in-the-Blank Short-Text Quiz reaches 94/94 Ready = true on v2 Recheck (ORD-04, ORD-05, FB-R1/R2, TXT-03, FB-T2 & S1)', () => {
+    const p2WaterCycleQuiz = `# 5th-Grade Water Cycle Quiz
+
+## Learning Objectives
+- **LO1:** Sequence the physical stages of the water cycle driven by solar heating and gravity.
+- **LO2:** Identify the phase-change process when cooling water vapor forms liquid cloud droplets.
+
+### Question 1 (LO1 · Ordering)
+Drag and drop the stages of the water cycle into order from start to finish:
+1. First, warm sunlight heats liquid surface water in oceans and lakes.
+2. Liquid water evaporates into invisible water vapor that rises into cool air.
+3. Cooling water vapor condenses around tiny dust particles to form clouds.
+4. Finally, heavy water droplets fall back to Earth as precipitation.
+
+Grading: All-or-nothing exact match. Drag with mouse.
+Feedback: Correct order is 1, 2, 3, 4.
+
+### Question 2 (LO2 · Fill in the Blank)
+Fill in the blank with one science term: When rising water vapor cools high in the sky and turns into tiny liquid cloud droplets, this phase change is called ______.
+Answer: condensation
+Feedback: Correct / Incorrect.`;
+
+    const rt = simulateStudioRoundtrip({
+      track: 'assessment_quiz',
+      docMarkdown: p2WaterCycleQuiz,
+      educatorGoals: {
+        learnerLevel: 'k5_elementary',
+        domain: '5th-Grade Science Water Cycle',
+        stakes: 'formative',
+      },
+    });
+
+    // P1-2: S1 inserts clean Purpose line instead of "> **Revision Note (S1):**"
+    assert.ok(
+      /Purpose:\s+(?:Low-stakes\s+)?formative\s+practice\s+quiz/i.test(rt.v2Markdown) &&
+        !rt.v2Markdown.includes('Revision Note (S1)'),
+      'P1-2: Quiz S1 fix must insert a clean Purpose: header line rather than a Revision Note blockquote!',
+    );
+
+    // P0-2: ORD-05 capitalizes step 1 ("1. Warm...") AND strips "Finally," on step 4 ("4. Heavy...")
+    assert.ok(
+      rt.v2Markdown.includes('1. Warm sunlight heats') &&
+        rt.v2Markdown.includes('4. Heavy water droplets'),
+      `P0-2: ORD-05 must capitalize step 1 and strip "Finally," on step 4! Got:\n${rt.v2Markdown}`,
+    );
+
+    // P0-2: TXT-03 adds Accepted variants & case-insensitive normalization without Revision Note blockquote
+    assert.ok(
+      /Accepted variants:.*case-insensitive/i.test(rt.v2Markdown) &&
+        !rt.v2Markdown.includes('Revision Note (TXT-03)'),
+      'P0-2: TXT-03 must add Accepted variants & case-insensitive matching directly onto Answer:!',
+    );
+
+    // P0-2: Ordering FB-R1 & Short-Text TXT-03/FB-T2 must PASS v2 Recheck (94/94 visible Ready = true!)
+    assert.equal(
+      rt.v2Score.displayScore,
+      94,
+      `P0-2: Ordering + Short-Text quiz must hit 94/94 visible score on v2 Recheck! Got ${rt.v2Score.displayScore}, remaining=${JSON.stringify(
+        listRemainingIssues(rt.v2),
+      )}`,
+    );
+    assert.equal(rt.v2Score.ready, true);
+  });
+
+  it('P1-1 & scorer.ts Multi-Finding Unit Support · Track 4 Full Module surfaces BOTH image/click-here AND uncaptioned audio M2 findings on v1 without throwing, and M2 steer fixes [click here]', () => {
+    const mariaModule = `# PLUS Peer-Tutoring Equity Module
+
+## Target Learning Objectives
+- **LO1:** Diagnose inequitable turn-taking patterns in small-group peer tutoring sessions and select evidence-based facilitation moves.
+
+## 1.1 Diagnosing Turn-Taking Equity & Worked Facilitation Walkthrough
+In a 4-student algebra group, one student answers 5 prompts in a row while two peers have not spoken:
+- **Step 1 (Subgoal — Pause & Observe):** Count turn distribution across the first 3 minutes before intervening because premature hints mask participation gaps.
+- **Step 2 (Subgoal — Structured Round-Robin):** Invite each silent peer to explain one step on the shared whiteboard so every learner constructs reasoning.
+
+![image_01.png](diagrams/equity-turns.png) Read our facilitation guide [click here](https://plus.tutoring.org/handbook).
+[Audio Walkthrough: Facilitator reflection clip — 3m 20s, no captions or transcript]
+
+## Learn by Doing 1 (LO1 · Inline Practice)
+Diagnose the turn-taking imbalance in Transcript B and draft one round-robin facilitation prompt that invites quieter peers without putting them on the spot.
+Self-Check Criteria: Verify that your facilitation prompt names a concrete turn-sharing routine and explains why wait time supports equitable participation.
+
+## Module Checkpoint Quiz
+Purpose: Formative checkpoint quiz (1 question).
+
+### Q1 (LO1 · MCQ)
+During a 4-person peer tutoring session, Student A answers four consecutive questions while Students C and D remain silent. Which facilitator move best restores equitable participation?
+- A. Introduce a structured round-robin board pass with 10 seconds of think time before anyone speaks *
+- B. Praise Student A for carrying the group and move to the next worksheet
+- C. Answer the remaining problems yourself to save time
+
+Feedback:
+- A: Correct! Structured turn-sharing plus wait time distributes cognitive work equitably across all peers.
+- B: Incorrect. Reinforcing one-student dominance prevents quieter peers from practicing target skills.
+- C: Incorrect. Instructor takeover removes active student sense-making.`;
+
+    const v1 = runDeterministicAudit({ track: 'full_module', docMarkdown: mariaModule });
+    const sec1 = v1.results.find((u: { unit: string }) => u.unit === 'sec-1');
+    const sec1M2 = (sec1?.findings || []).filter((f: { check: string }) => f.check === 'M2');
+    assert.equal(
+      sec1M2.length,
+      2,
+      'P1-1: v1 must surface BOTH the raw-filename/click-here M2 finding AND the uncaptioned audio M2 finding upfront on sec-1!',
+    );
+
+    // scorer.ts registerUnitResult must cleanly score multiple non-conflicting M2 findings on sec-1 without throwing!
+    const v1Score = computeTrackScore({
+      rubric,
+      track: 'full_module',
+      loContextSatisfied: true,
+      expectedUnitsByType: v1.expectedUnitsByType,
+      unitResults: v1.results,
+      questions: v1.questions,
+    });
+    assert.ok(v1Score.displayScore > 0);
+
+    // P1-1: Steering M2 ("Simpler for Learners") must fix BOTH ![image_01.png] AND [click here](url)!
+    const steeredM2 = synthesizeContextAwareFallbackFix(mariaModule, '', {
+      checkId: 'M2',
+      targetQuote:
+        '![image_01.png](diagrams/equity-turns.png) Read our facilitation guide [click here](https://plus.tutoring.org/handbook).',
+      STEER_DIRECTIVE: 'Simplify vocabulary and sentence structure for learners.',
+    });
+    assert.ok(
+      !steeredM2.replacement.includes('[click here]') &&
+        !steeredM2.replacement.includes('image_01.png'),
+      `P1-1: M2 steer must fix BOTH raw filename alt text AND [click here]! Got: ${steeredM2.replacement}`,
+    );
+
+    // Full v1 -> v2 roundtrip resolves BOTH M2 findings cleanly in 1 pass (94/94 Ready = true)!
+    const rt = simulateStudioRoundtrip({ track: 'full_module', docMarkdown: mariaModule });
+    assert.equal(rt.v2Score.displayScore, 94);
+    assert.equal(rt.v2Score.ready, true);
+  });
+
+  it('P1-3..P1-6 & P2-1..P2-2 · HIPAA/SOP Prior Knowledge Domain Rules, Dynamic Rubric v0.8.3 Summary & Stateful Studio UX Guards', () => {
+    // P2-2: Custom HIPAA/SOP Lesson Page generates privacy/compliance PK prerequisite + Lesson/Activity sourceType
+    const hipaaLesson = `# Clinic HIPAA AI Triage SOP
+## Target Learning Objectives
+- **LO1:** Redact Protected Health Information (PHI) before submitting clinic triage notes to approved hospital AI tools under HIPAA SOPs.`;
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'lesson_activity',
+      docMarkdown: hipaaLesson,
+      linkedLoMarkdown: '',
+      seedKcs: [],
+    });
+    assert.ok(
+      pkItems.some(
+        (item: { pkId: string; statement: string }) =>
+          item.pkId === 'pk-privacy-compliance' && /protected\s+direct\s+identifiers/i.test(item.statement),
+      ),
+      `P2-2: HIPAA/PHI SOP lesson must extract privacy/PHI compliance prior knowledge! Got: ${JSON.stringify(pkItems)}`,
+    );
+    assert.ok(
+      pkItems.every(
+        (item: { sourceType: string; requiredBy?: Array<{ unit: string }> }) =>
+          item.sourceType === 'lesson_activity' &&
+          (item.requiredBy || []).every((r) => r.unit === 'Lesson/Activity'),
+      ),
+      'P2-2: Lesson PK items must label sourceType as lesson_activity and unit as Lesson/Activity',
+    );
+
+    // P2-1: normalizeModelReviewPayload uses dynamic Rubric v0.8.3 (zero residual v0.7.0 strings)
+    const normTrack3 = normalizeModelReviewPayload(
+      { results: [] },
+      'lesson_activity',
+      rubric,
+      'Live LLM',
+    );
+    assert.match(normTrack3.summary, /Rubric v0\.8\.3/);
+    assert.ok(!normTrack3.summary.includes('v0.7.0'));
+
+    // P1-3..P1-6 static verification in web/app.js & styles.css
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+
+    assert.ok(
+      appJsText.includes('els.docTitleInput?.addEventListener') &&
+        appJsText.includes('isCurrentVersionModifiedSinceAudit') &&
+        appJsText.includes('reanchorFindingsForMarkdown'),
+      'P1-3: web/app.js must persist #doc-title-input edits and detect/re-anchor in-place markdown mutations',
+    );
+    assert.ok(
+      appJsText.includes("f.decision = 'resolved_unverified'") &&
+        appJsText.includes('state.awaitingRecheck = true;\n    showToast(`Marked ${f.check} resolved'),
+      'P1-4: Mark Resolved must immediately reveal #recheck-bar by setting state.awaitingRecheck = true',
+    );
+    assert.ok(
+      appJsText.includes('hadCustomGoals') &&
+        appJsText.includes('Reset Pedagogical Goals to Auto-Detect'),
+      'P1-5: loadSampleById must reset custom Secure Exam / learnerLevel goals back to Auto-Detect · Formative',
+    );
+    assert.ok(
+      stylesText.includes('max-width: calc(100% - 24px)') &&
+        appJsText.includes('Math.max(12, sheetRect.width - popWidth - 12)'),
+      'P1-6: .inline-hl-popover must clamp width and left offset cleanly on 390px mobile screens',
+    );
+  });
+});
+
 
 
 

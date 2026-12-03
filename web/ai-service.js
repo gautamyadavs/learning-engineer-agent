@@ -840,7 +840,8 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     return {
       mode: modeLabel,
       summary: String(
-        raw?.summary || 'Completed Lesson & Active Learning Page audit (Rubric v0.7.0).',
+        raw?.summary ||
+          `Completed Lesson & Active Learning Page audit (Rubric v${LE_CONFIG.RUBRIC_VERSION}).`,
       ),
       referenceOnlyResource: Boolean(raw?.referenceOnlyResource),
       expectedUnitsByType: {
@@ -972,7 +973,9 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
 
     return {
       mode: modeLabel,
-      summary: String(raw?.summary || 'Completed Full Module audit (Rubric v0.7.0).'),
+      summary: String(
+        raw?.summary || `Completed Full Module audit (Rubric v${LE_CONFIG.RUBRIC_VERSION}).`,
+      ),
       feedbackWithheldForSecureExam: Boolean(raw?.feedbackWithheldForSecureExam),
       referenceOnlyResource: Boolean(raw?.referenceOnlyResource),
       omittedClaimedAssessment: Boolean(raw?.omittedClaimedAssessment),
@@ -1247,13 +1250,29 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-T1, FB-R1, FB-I1, P4)
+  // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-T1..T2, FB-R1..R2, FB-I1, P4)
   if (/^(?:FB-|P4$)/.test(checkId)) {
     const isTokamakFbRow = /^\s*\|\s*(?:Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
       anchorLine,
     );
     if (isTokamakFbRow) {
       const rowKey = anchorLine.match(/^\s*\|\s*([^|]+?)\s*\|/)?.[1] || 'Feedback1';
+      const innerCell = anchorLine
+        .replace(/^\s*\|\s*[^|]+?\s*\|\s*/, '')
+        .replace(/\s*\|\s*$/, '')
+        .trim();
+      const holdsRubric = /\b(?:Rubric|Scoring|pts?)\b/i.test(innerCell);
+      if (holdsRubric || /^FB-O/.test(checkId)) {
+        const modelSuffix = isElementaryAudience
+          ? '**Model Response & Self-Check:** State the main idea in your own words and point to a clue from the question.'
+          : wantsPlainLanguage
+            ? '**Model Response & Self-Check:** State a clear claim, cite specific numbers or details from the prompt, and explain your decision.'
+            : '**Model Response & Self-Check:** State an explicit conclusion, cite specific values from the prompt output, and explain how the decision criterion applies.';
+        return {
+          quote: anchorLine,
+          replacement: `| ${rowKey} | ${innerCell ? `${innerCell} — ${modelSuffix}` : modelSuffix} |`,
+        };
+      }
       return {
         quote: anchorLine,
         replacement: `| ${rowKey} | ${
@@ -1263,6 +1282,53 @@ export function synthesizeContextAwareFallbackFix(
               ? 'Check how this choice fits the scenario details and why competing choices miss a required step.'
               : 'Diagnostic check: Verify how this option aligns with the target rule and identify which constraint in the stem rules out competing choices.'
         } |`,
+      };
+    }
+
+    // Ordering sequence precondition feedback (FB-R1 / FB-R2)
+    if (/^FB-R/.test(checkId)) {
+      const stepLines = nonEmptyLines
+        .filter((l) => /^\s*\d+[.)]\s+/.test(l))
+        .map((l) =>
+          l
+            .replace(/^\s*\d+[.)]\s+(?:(?:First|Second|Third|Finally|Lastly),\s*)?/i, '')
+            .replace(/[.]+$/, '')
+            .trim(),
+        );
+      const s1 = stepLines[0] || 'the initial step';
+      const s2 = stepLines[1] || 'the intermediate step';
+      const sLast = stepLines[stepLines.length - 1] || 'the final outcome';
+      const ordFb = isElementaryAudience
+        ? `Feedback: **Sequence Why It Works:** Step 1 (*${s1}*) must happen before Step 2 (*${s2}*) so each stage sets up the next one leading to *${sLast}*. If two steps are swapped, check what has to warm up, cool down, or start first!`
+        : wantsPlainLanguage
+          ? `Feedback: **Sequence Rationale:** *${s1}* establishes the precondition required before *${s2}*, building step-by-step toward *${sLast}*. Re-check which input must be defined first if your order differed.`
+          : `Feedback: **Precondition & Dependency Rationale:** *${s1}* establishes the required precondition before *${s2}*, which in turn enables *${sLast}*. Out-of-order steps violate upstream dependencies.`;
+      const existingFbInSlice = nonEmptyLines.find((l) => /^\s*(?:\*\*)?Feedback\b/i.test(l));
+      const targetAnchor = existingFbInSlice ? existingFbInSlice.trim() : anchorLine;
+      const isExistingFb = /^\s*(?:\*\*)?Feedback\b/i.test(targetAnchor);
+      return {
+        quote: targetAnchor,
+        replacement: isExistingFb ? ordFb : `${targetAnchor}\n\n${ordFb}`,
+      };
+    }
+
+    // Short-text / Fill-in-the-blank contrastive near-miss feedback (FB-T1 / FB-T2)
+    if (/^FB-T/.test(checkId)) {
+      const parsedAns =
+        String(docMarkdown || '')
+          .match(/^\s*Answer:[ \t]*([^\n(]+)/im)?.[1]
+          ?.trim() || 'the target term';
+      const txtFb = isElementaryAudience
+        ? `Feedback: **Right idea — ${parsedAns}!** *${parsedAns}* matches the clue in the sentence. **Common slip (near-miss contrast):** Don't confuse *${parsedAns}* with the opposite step—re-read whether things are heating up or cooling down!`
+        : wantsPlainLanguage
+          ? `Feedback: **Target term — ${parsedAns}:** Directly satisfies the condition described in the prompt. **Near-miss contrast:** Distinguish *${parsedAns}* from closely related terms that apply under opposite or adjacent conditions.`
+          : `Feedback: **Target concept (${parsedAns}):** Satisfies the exact mechanism specified in the prompt. **Near-miss foil contrast:** Contrast *${parsedAns}* against confusable sibling terms that omit or reverse a required boundary condition.`;
+      const existingFbInSlice = nonEmptyLines.find((l) => /^\s*(?:\*\*)?Feedback\b/i.test(l));
+      const targetAnchor = existingFbInSlice ? existingFbInSlice.trim() : anchorLine;
+      const isExistingFb = /^\s*(?:\*\*)?Feedback\b/i.test(targetAnchor);
+      return {
+        quote: targetAnchor,
+        replacement: isExistingFb ? txtFb : `${targetAnchor}\n\n${txtFb}`,
       };
     }
 
@@ -1513,23 +1579,84 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
+  // 3a. Short-text normalization variants (TXT-03) & Assessment Purpose header (S1)
+  if (checkId === 'TXT-03') {
+    const ansLineInSlice = nonEmptyLines.find((l) => /^\s*Answer:/i.test(l));
+    const effectiveAns = ansLineInSlice ? ansLineInSlice.trim() : anchorLine;
+    const rawTerm =
+      effectiveAns
+        .replace(/^\s*Answer:\s*/i, '')
+        .replace(/\s*\(.*$/, '')
+        .trim() || 'target term';
+    if (/^\s*Answer:/i.test(effectiveAns)) {
+      return {
+        quote: effectiveAns,
+        replacement: `${effectiveAns} (Accepted variants: ${rawTerm.toLowerCase()}, ${rawTerm.toUpperCase()} — case-insensitive & minor inflection/hyphen variants)`,
+      };
+    }
+    return {
+      quote: effectiveAns,
+      replacement: `${effectiveAns}\nAccepted variants: case-insensitive, standard abbreviations, and singular/plural inflections.`,
+    };
+  }
+
+  if (checkId === 'S1' && anchorLine) {
+    const purposeLine = /\b(?:high-stakes|secure|credentialing)\b/i.test(goalsDirective)
+      ? 'Purpose: Summative proctored mastery assessment.'
+      : /\bcheckpoint\b/i.test(goalsDirective)
+        ? 'Purpose: Graded end-of-module checkpoint quiz.'
+        : 'Purpose: Low-stakes formative practice quiz with diagnostic feedback.';
+    if (/^#{1,3}\s+Learning\s+Objectives\b/i.test(anchorLine)) {
+      return {
+        quote: anchorLine,
+        replacement: `${purposeLine}\n\n${anchorLine}`,
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine}\n\n${purposeLine}`,
+    };
+  }
+
   // 3b. Question-to-LO explicit tagging (C1)
   if (checkId === 'C1' && anchorLine) {
     if (/^\s*\|\s*LO\s*\|/i.test(anchorLine)) {
       return { quote: anchorLine, replacement: '| LO | LO1 |' };
     }
-    if (/^(?:#{2,4}\s*)?Q(?:uestion)?\s*\d+/i.test(anchorLine) && !/\bLO\d+\b/i.test(anchorLine)) {
+    if (/^(?:#{2,4}\s*)?Q(?:uestion)?\s*\d+/i.test(anchorLine) && !/\bLO[-_\s]?\d+\b/i.test(anchorLine)) {
       return { quote: anchorLine, replacement: `${anchorLine} (LO1)` };
     }
   }
 
-  // 4. Accessibility alt-text check (M2)
-  if (checkId === 'M2' && /!\[[^\]]*\]\([^)]+\)/.test(anchorLine)) {
-    const fixedAlt = anchorLine.replace(
-      /!\[[^\]]*\]\(([^)]+)\)/,
-      '![Diagram illustrating the key variables, directional relationships, and comparison thresholds referenced in the surrounding section]($1)',
-    );
-    return { quote: anchorLine, replacement: fixedAlt };
+  // 4. Accessibility alt-text, link-text & captions check (M2)
+  if (checkId === 'M2' && anchorLine) {
+    let fixedM2 = anchorLine;
+    if (/!\[[^\]]*\]\([^)]+\)/.test(fixedM2)) {
+      fixedM2 = fixedM2.replace(
+        /!\[[^\]]*\]\(([^)]+)\)/,
+        isElementaryAudience || wantsPlainLanguage
+          ? '![Diagram showing the main steps and labels explained in this section]($1)'
+          : '![Diagram illustrating the key variables, directional relationships, and comparison thresholds referenced in the surrounding section]($1)',
+      );
+    }
+    if (/\[(?:click\s+here|here|link)\]\(([^)]+)\)/i.test(fixedM2)) {
+      fixedM2 = fixedM2.replace(
+        /(?:for\s+([^,\n]+),\s*)?\[(?:click\s+here|here|link)\]\(([^)]+)\)/gi,
+        (_m, contextPhrase, url) =>
+          contextPhrase
+            ? `consult [${contextPhrase.trim().replace(/^the\s+/i, 'The ')}](${url})`
+            : `[Lesson Reference Resource](${url})`,
+      );
+    }
+    if (/\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b/i.test(fixedM2)) {
+      fixedM2 = fixedM2.replace(
+        /\b(?:audio\s+narration\s+only(?:\s*[—\-–,]\s*no\s+captions\s+or\s+transcript)?|no\s+captions\s+or\s+transcript)\b/i,
+        'with synchronized closed captions & text transcript',
+      );
+    }
+    if (fixedM2 !== anchorLine) {
+      return { quote: anchorLine, replacement: fixedM2 };
+    }
   }
 
   // Generic concrete fallback preserving anchor line + clean asterisk-free LO hint
