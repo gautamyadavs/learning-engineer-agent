@@ -19,6 +19,7 @@ import {
   runDeterministicAudit,
   generateDeterministicPriorKnowledge,
   convertTokamakCataTableToDropdown,
+  convertMarkdownCataChunkToMtf,
 } from './heuristic-analyzer.js';
 import { parseOliTokamakQuestions } from './scorer.js';
 
@@ -526,23 +527,27 @@ async function callDirectLlmWithRamKey({
 }
 
 function buildDirectSystemPrompt(action, track) {
+  const rv = LE_CONFIG.RUBRIC_VERSION || '0.8.4';
   if (action === 'generate_fix') {
-    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.7.0).
-Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT, and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
+    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v${rv}).
+Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT (including any EDUCATOR_GOALS_DIRECTIVE audience reading level / domain / stakes and any 'steerInstruction'), and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
 RULES:
 1. 'quote' MUST be an EXACT verbatim line or contiguous substring copied character-for-character from UPLOADED DOCUMENT MARKDOWN that your fix replaces (or appends after, by quoting that exact anchor line and returning the anchor line + '\\n\\n' + new Markdown block in 'replacement').
-2. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course (preserving OLI Tokamak '| CustomElement | ... |' table formatting when the excerpt uses CustomElement tables):
-   - For feedback checks (FB-M1, FB-M3, FB-C1, FB-N1, FB-O1, P4): write complete option-specific or step-by-step formative feedback explaining why the correct answer works AND diagnosing why each distractor fails.
-   - For missing/weak rubric checks (OE-01..08, S3 on open-ended): write a concrete 3-level analytic rubric (Full Credit / Partial Credit / Needs Revision) with observable performance indicators.
-   - For evidence-based justification or scenario prompts (OE-03, A2, S4 — Test Log I-03 rule): ALWAYS include or supply an inspectable scenario, data snippet, or source excerpt directly in the prompt rather than asking what evidence students 'would look for' without a supplied source.
-   - For answer-key or worked-step accuracy checks (S3, I1, IWF-18): fix the marked key or math step accurately.
-   - For Learning Objective checks (O1..O6): write clean student-centered bulleted LOs starting with observable Bloom action verbs.
+2. Honor EDUCATOR_GOALS_DIRECTIVE strictly (for Elementary K–5 use student-friendly '**Scoring Checklist (2 pts):**' instead of graduate jargon; never inject unrelated statistics terms into clinical, K–12, or workforce prompts) and honor any 'steerInstruction'.
+3. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course:
+   - OLI TOKAMAK TABLE SAFETY: When quoting ANY '| Key | Value |' row in a '| CustomElement |' table, keep 'replacement' strictly SINGLE-LINE inside '| Key | ... |' (NEVER insert raw newlines or blockquotes inside '| Stem | ... |'), and when updating '| Correct_Feedback |' on FB-O1, PRESERVE any existing 'Rubric (X pts): ...' text and append ' — **Model Response & Self-Check:** ...'!
+   - CATA-01: Convert OLI Tokamak '| CustomElement | CATA |' tables to '| CustomElement | Dropdown |' Yes/No MTF tables; convert Markdown checkbox CATA blocks completely to a 'Multiple True–False (Yes/No Matrix · LBD_TAF)' '| Statement | Applies? (Yes / No) | Diagnostic Feedback |' table (omitting 'All/None of the above' rows) with independent per-part partial credit.
+   - Feedback checks: FB-M1..M3 / FB-C1 / P4 -> option-specific feedback explaining why the key holds and why each distractor fails; FB-N1..N2 -> step-by-step worked setup + buggy-value check; FB-O1..O3 -> concise '**Model Response & Self-Check:**' exemplar; FB-R1..R2 (Ordering) -> precondition & dependency rationale explaining why earlier steps must happen BEFORE downstream steps; FB-T1..T2 (Short-Text) -> target concept verification + '**Near-miss contrast:**' distinguishing confusable terms; FB-I1 (Multi-Input/Matching/Dropdown) -> part-level diagnostic feedback per pair/blank.
+   - Short-Text TXT-03: append '(Accepted variants: ... — case-insensitive & minor inflection/hyphen variants)' to 'Answer: ...'. Multi-Input MI-04 / Ordering ORD-04: specify independent per-part or pairwise relative-order partial credit instead of all-or-nothing.
+   - Missing/weak rubric checks (OE-01..08, S3 on open-ended): write a concrete 3-level analytic rubric (or K–5 Scoring Checklist) with observable indicators.
+   - Evidence-based scenario prompts (OE-03, A2, C5 — Test Log I-03): embed a concrete inspectable scenario, dataset, or excerpt directly in the prompt.
+   - Answer-key / worked-step accuracy (S3, I1, IWF-18): fix the marked key or math step accurately. Learning Objectives (O1..O6): write clean learner-centered bullets starting with observable Bloom verbs (preserving valid 'Given ..., ' condition clauses).
    - Never output placeholders like '...', '[insert here]', or 'TBD'.
 Return strict JSON: { "quote": "Exact verbatim substring from UPLOADED DOCUMENT MARKDOWN", "replacement": "Complete drop-in Markdown replacement" }`;
   }
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v0.7.0).
-Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, domain terms, datasets, and tools) to identify 5 to 8 concrete unstated prerequisites (fact | skill | principle).
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (Rubric v${rv}).
+Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, clinical/compliance SOP terms, datasets, and tools) to identify 5 to 8 concrete unstated prerequisites (fact | skill | principle).
 Exclude any items in suppressedOutOfScope. Tag sourceType as 'objective', 'assessment_bank', 'lesson_activity', or 'lo_and_bank'.
 Return strict JSON:
 { "prior_knowledge_items": [{ "pkId": "pk-1", "statement": "...", "kliType": "fact"|"skill"|"principle", "sourceType": "assessment_bank", "requiredBy": [{ "unit": "Q3 or LO1", "quote": "Exact verbatim substring" }], "whyNeeded": "..." }] }`;
@@ -556,34 +561,34 @@ Return strict JSON:
   const tokenRule = `TOKEN & ACTIONABILITY RULE: Do NOT generate verbose 'principle' or generic 'reason' prose (the Studio renders canonical peer-reviewed Evidence and 'Done when:' guidance automatically!). Include a short 1-line 'note' ONLY when reporting a specific math/key calculation error (e.g., S3 or I1). Always provide a concrete, drop-in 'replacement' rewrite for every 'revise' finding.`;
 
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 1: Objectives Only).
-Evaluate each leaf Learning Objective on O1, O2, O3, O4 (do not double-deduct O4 when O1/O2 already fails), O5, O6; evaluate unit 'set-1' on O7; evaluate unit 'sec-1' on C1 (flag non-LO orientation notes mixed into Objectives), C2, C3, C4, C5 (mark C5 not_applicable on pure LO lists).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v${rv} — Track 1: Objectives Only).
+Evaluate each leaf Learning Objective (ignoring any '## Prerequisite Refresher' bridge section) on O1, O2 (2+ word observable verb+object passes), O3 (strip leading 'Given ..., ' conditions before checking compound verbs), O4 (do not double-deduct O4 when O1/O2 already fails), O5, O6; evaluate unit 'set-1' on O7; evaluate unit 'sec-1' on C1 (flag non-LO orientation notes mixed into Objectives), C2, C3, C4, C5 (mark C5 not_applicable on pure LO lists).
 Every finding 'quote' MUST be an EXACT verbatim substring from the document, and 'replacement' a clean drop-in rewrite preserving bullet formatting.
 ${tokenRule}
 Also propose 3-6 KLI Knowledge Components in kc_candidates.
 Return strict JSON: { "summary": "...", "results": [...], "kc_candidates": [...] }`;
   }
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 3: Lesson / Activity Page).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v${rv} — Track 3: Lesson / Activity Page).
 1. Independently solve every worked example, math/code step, domain claim, and inline activity key BEFORE trusting marked answers. Flag any error under I1 ('revise' — Ready Blocker) quoting the exact erroneous line!
-2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria; flag C5/A2 if an open prompt asks what evidence students 'would look for' without supplying a scenario/excerpt per Test Log I-03); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1).
+2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria; flag C5/A2 if an open prompt asks what evidence students 'would look for' without supplying a scenario/excerpt per Test Log I-03); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1; surface all M2 image/link/caption issues upfront).
 3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a concrete drop-in 'replacement'. Also extract 3-6 KLI Knowledge Components in kc_candidates.
 ${tokenRule}
 Return strict JSON: { "summary": "...", "referenceOnlyResource": false, "results": [...], "kc_candidates": [...] }`;
   }
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 4: Full Module).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v${rv} — Track 4: Full Module).
 1. DUAL ACCURACY GATES: Independently solve every worked example/inline key ('I1' Ready Blocker on 'inst-*') AND every separate checkpoint quiz question ('S3' Ready Blocker on 'questions[]') before trusting marked answers!
 2. ZERO-OVERLAP, NON-MANDATORY CHECKPOINT QUIZ & OLI TOKAMAK TABLES: Route inline formative practice (including OLI Tokamak '| CustomElement |' Formative tables) EXCLUSIVELY to 'act-*' ([P1..P5]). Route separate end-of-module Quiz/Checkpoint items (including '| CustomElement |' Summative tables; map Dropdown/Matching -> 'multi_input', Notebook -> 'open_ended', skip YouTube, include LO tags in 'label') EXCLUSIVELY to 'questions[]' (+ 'quiz-set-1' on [S1,S2,S5,FB-S1,FB-S2]). Do NOT flag FB-S1 for bare 'Correct/Incorrect' wording! If the module has NO separate checkpoint quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' & A5 so 70 -> 94 renormalization applies!
 3. Evaluate leaf LOs ('lo-1', ...) on [O1..O6] + 'obj-set-1' on [O7] + kc_candidates; Triadic Alignment ('pair-1', ...) on [A1..A4] (+ A5 if questions[] non-empty); Instructional Sections ('inst-*') on [I1..I4]; Activities ('act-*') on [P1..P5]; and Module IA/Sequence/Media/A11y ('sec-1') on ALL SEVEN [C1..C5,M1,M2]. Flag OE-03/C5 on prompts asking what evidence students 'would look for' without a supplied source (I-03).
 ${tokenRule}
 Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "referenceOnlyResource": false, "omittedClaimedAssessment": false, "results": [...], "questions": [...], "kc_candidates": [...] }`;
   }
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 2: Assessment / Quiz).
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v${rv} — Track 2: Assessment / Quiz).
 1. Independently solve every question BEFORE checking any marked key ('*', '[x]', 'Answer:', 'Correct | Choice1'). Flag wrong keys as S3 'revise' quoting the wrong option/row; flag missing rubrics ('Graded by TA') as S3, OE-01, OE-03 'unverified'; flag ungrounded 'what evidence would you look for' prompts without supplied data/scenarios as OE-03 'revise' (Test Log I-03).
-2. CMU OLI TOKAMAK & DATASHOP SUPPORT: Treat each '| CustomElement | MCQ / Dropdown / CATA / Matching / Notebook |' table as one question (skip YouTube; map Dropdown/Matching -> 'multi_input', Notebook -> 'open_ended'; include '| LO | ... |' in question 'label' like 'Q1 (LO1 · MCQ)' and '| Purpose |' in 'role'; flag blank '| LO | |' cells under C1 on 'sec-1'; preserve '| Key | Value |' row syntax in 'replacement').
-3. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4, A5; 'set-1' on S1, S2, S5, FB-S1, FB-S2 (NEVER flag FB-S1 for bare 'Correct/Incorrect' wording, which belongs solely to FB-M1/FB-O1/FB-N1 on the question!); 'sec-1' on C1..C5.
-4. Evaluate each question on S3, S4, format checks (mcq: SAQUET IWF-01..19 including stem cues IWF-05/06, convergence IWF-07, key length IWF-08, All/None IWF-12/13, K-type IWF-15 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2). Also extract 3-6 KLI Knowledge Components in kc_candidates.
+2. CMU OLI TOKAMAK & DATASHOP SUPPORT: Treat each '| CustomElement | MCQ / Dropdown / CATA / Matching / Notebook |' table as one question (skip YouTube; map Dropdown/Matching/Multiple True-False -> 'multi_input', Notebook -> 'open_ended'; include '| LO | ... |' in question 'label' like 'Q1 (LO1 · MCQ)' and '| Purpose |' in 'role'; flag every blank '| LO | |' or untagged question under C1 on 'sec-1'; keep '| Key | Value |' replacements strictly single-line).
+3. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4, A5; 'set-1' on S1, S2, S5, FB-S1, FB-S2 (NEVER flag FB-S1 for bare 'Correct/Incorrect' wording!); 'sec-1' on C1..C5.
+4. Evaluate each question on S3, S4, format checks (mcq: IWF-01..19 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2). Also extract 3-6 KLI Knowledge Components in kc_candidates.
 ${tokenRule}
 Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "results": [...], "questions": [...], "kc_candidates": [...] }`;
 }
@@ -1167,29 +1172,12 @@ export function synthesizeContextAwareFallbackFix(
         replacement: convertTokamakCataTableToDropdown(cataItem),
       };
     }
-    const cataBoxes = Array.from(
-      String(docMarkdown || '').matchAll(/^\s*[-*]\s*\[([xX\s])\]\s*(.+)$/gm),
-    ).map((m) => ({
-      isYes: m[1].toLowerCase() === 'x',
-      text: m[2].trim(),
-    }));
-    if (cataBoxes.length >= 2) {
-      const mtfRows = [
-        '| Statement | Applies? (Yes / No) | Diagnostic Feedback |',
-        '| --- | --- | --- |',
-        ...cataBoxes.map(
-          (b) =>
-            `| ${b.text} | **${b.isYes ? 'Yes' : 'No'}** | ${
-              b.isYes
-                ? 'Yes — satisfies the target criterion in the prompt.'
-                : 'No — omits or contradicts a required condition.'
-            } |`,
-        ),
-      ].join('\n');
-      return {
-        quote: anchorLine,
-        replacement: `${anchorLine.replace(/Check\s+All\s+That\s+Apply/i, 'Multiple True–False (Yes / No per statement)')}\n\n${mtfRows}`,
-      };
+    const qBlocks = String(docMarkdown || '').split(/\n(?=#{2,4}\s+)/);
+    const targetCataBlock =
+      qBlocks.find((b) => /^\s*[-*]\s*\[[xX\s]\]/m.test(b)) || docMarkdown;
+    const mtfConverted = convertMarkdownCataChunkToMtf(targetCataBlock);
+    if (mtfConverted) {
+      return mtfConverted;
     }
   }
 
@@ -1332,28 +1320,54 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
 
+    // Multi-input / Matching / Dropdown part-level diagnostic feedback (FB-I1)
+    if (/^FB-I/.test(checkId)) {
+      const pairLines = Array.from(
+        String(docMarkdown || '').matchAll(/^\s*[-*]\s*([^-\n]+?)\s*(?:->|→|↔)\s*(.+)$/gm),
+      ).map((m) => ({ left: m[1].trim(), right: m[2].trim() }));
+      const miFb =
+        pairLines.length > 0
+          ? [
+              'Feedback (per part):',
+              ...pairLines.map(
+                (p) =>
+                  `- **${p.left} → ${p.right}:** Verifies why *${p.left}* maps to *${p.right}* under the governing rule.`,
+              ),
+            ].join('\n')
+          : 'Feedback (per part): Explain for each part or dropdown why the correct selection satisfies the prompt condition and clarify any mismatched pair.';
+      const existingFbInSlice = nonEmptyLines.find((l) => /^\s*(?:\*\*)?Feedback\b/i.test(l));
+      const targetAnchor = existingFbInSlice ? existingFbInSlice.trim() : anchorLine;
+      const isExistingFb = /^\s*(?:\*\*)?Feedback\b/i.test(targetAnchor);
+      return {
+        quote: targetAnchor,
+        replacement: isExistingFb ? miFb : `${targetAnchor}\n\n${miFb}`,
+      };
+    }
+
     const allowsMcqOptionFeedback =
       /^FB-M/.test(checkId) ||
       (checkId === 'P4' && !/^Self-Check\s+Guidance:/i.test(anchorLine));
 
     if (allowsMcqOptionFeedback && parsedOpts.length >= 2) {
       const keyOpt = parsedOpts.find((o) => o.isKey) || parsedOpts[0];
+      const safeLabel = (o) =>
+        /\b(?:all|none)\s+of\s+the\s+above\b/i.test(o.text) ? `Option ${o.letter}` : `*${o.text}*`;
       const parts = parsedOpts.map((o) =>
         o === keyOpt
           ? isElementaryAudience
-            ? `**${o.letter} (Right!):** *${o.text}* matches the clue in the problem.`
+            ? `**${o.letter} (Right!):** ${safeLabel(o)} matches the clue in the problem.`
             : wantsConcise
-              ? `**${o.letter} (Correct):** *${o.text}* satisfies the target condition.`
+              ? `**${o.letter} (Correct):** ${safeLabel(o)} satisfies the target condition.`
               : wantsPlainLanguage
-                ? `**${o.letter} (Correct):** *${o.text}* directly fits the key condition in the scenario.`
-                : `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
+                ? `**${o.letter} (Correct):** ${safeLabel(o)} directly fits the key condition in the scenario.`
+                : `**${o.letter} (Correct):** ${safeLabel(o)} directly satisfies the governing principle and problem conditions.`
           : isElementaryAudience
-            ? `**${o.letter} (Not quite):** *${o.text}* misses an important step—check the clue in the question again.`
+            ? `**${o.letter} (Not quite):** ${safeLabel(o)} misses an important step—check the clue in the question again.`
             : wantsConcise
-              ? `**${o.letter} (Incorrect):** *${o.text}* misses a required stem constraint.`
+              ? `**${o.letter} (Incorrect):** ${safeLabel(o)} misses a required stem constraint.`
               : wantsPlainLanguage
-                ? `**${o.letter} (Incorrect):** *${o.text}* leaves out a key detail from the scenario—re-check the stated conditions before choosing.`
-                : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
+                ? `**${o.letter} (Incorrect):** ${safeLabel(o)} leaves out a key detail from the scenario—re-check the stated conditions before choosing.`
+                : `**${o.letter} (Incorrect):** ${safeLabel(o)} overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
       );
       const fbBlock = `Feedback: ${parts.join(' ')}`;
       const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(anchorLine);
@@ -1597,6 +1611,19 @@ export function synthesizeContextAwareFallbackFix(
     return {
       quote: effectiveAns,
       replacement: `${effectiveAns}\nAccepted variants: case-insensitive, standard abbreviations, and singular/plural inflections.`,
+    };
+  }
+
+  if (checkId === 'MI-04') {
+    const gradingLine = nonEmptyLines.find((l) => /^\s*(?:Grading|Scoring):/i.test(l));
+    const targetAnchor = gradingLine ? gradingLine.trim() : anchorLine;
+    const partialLine =
+      'Grading: Independent per-part partial credit (+1/k per accurately matched or selected part).';
+    return {
+      quote: targetAnchor,
+      replacement: /^\s*(?:Grading|Scoring):/i.test(targetAnchor)
+        ? partialLine
+        : `${targetAnchor}\n${partialLine}`,
     };
   }
 

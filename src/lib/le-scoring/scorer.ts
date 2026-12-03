@@ -617,6 +617,8 @@ export interface SegmentedObjectiveBlocks {
 const AUTHOR_KC_PREFIX_REGEX = /^\s*(?:\*|_|\*\*)*\s*KC\s*\d+(?:[.\-]\d+)*\s*[:.)]/i;
 const ORIENTATION_NOTE_REGEX =
   /^\s*(?:note|preview|mechanism\s+preview|background|context|overview)\b[^:]*:/i;
+const REFRESHER_SCAFFOLD_LINE_REGEX =
+  /^\s*(?:\*|_|\*\*)*\s*(?:Core\s+Idea|Worked\s+Micro-Example|Worked\s+Example|Self-Check|Quick\s+Bridge)\b[^:]*[:*]/i;
 
 export function segmentObjectiveBlocks(blocks: RawObjectiveBlock[]): SegmentedObjectiveBlocks {
   const parentIdsWithChildren = new Set<string>();
@@ -632,6 +634,10 @@ export function segmentObjectiveBlocks(blocks: RawObjectiveBlock[]): SegmentedOb
   const orientationNoteBlocks: RawObjectiveBlock[] = [];
 
   for (const b of blocks) {
+    if (REFRESHER_SCAFFOLD_LINE_REGEX.test(b.text)) {
+      continue;
+    }
+
     if (AUTHOR_KC_PREFIX_REGEX.test(b.text)) {
       authorKcBlocks.push(b);
       continue;
@@ -2106,15 +2112,38 @@ export function formatFixBriefMarkdown(params: {
   trackLabel: string;
   score: TrackScoreOutput;
   findings: FixBriefFindingInput[];
+  awaitingRecheck?: boolean;
+  scoredVersionId?: string;
 }): string {
-  const { docTitle, versionId, trackLabel, score, findings } = params;
+  const {
+    docTitle,
+    versionId,
+    trackLabel,
+    score,
+    findings,
+    awaitingRecheck = false,
+    scoredVersionId,
+  } = params;
+  const staleOrigin =
+    scoredVersionId && scoredVersionId !== versionId ? scoredVersionId : 'prior audit snapshot';
   const lines: string[] = [
     `# Learning Engineer Agent — Exported Fix Brief`,
     ``,
     `- **Document:** ${docTitle} (${versionId})`,
     `- **Track:** ${trackLabel} · Rubric v${score.rubricVersion}`,
-    `- **Score:** ${score.displayScore}/100 (${score.ready ? 'Ready' : 'Revision / Verification Needed'}) · Visible ${score.visiblePointsEarned.toFixed(1)}/${score.visiblePointsAvailable.toFixed(0)} · PK-1 ${score.priorKnowledgePointsEarned.toFixed(0)}/${score.priorKnowledgePointsAvailable.toFixed(0)}`,
+    `- **Score${awaitingRecheck ? ` (Stale — from ${staleOrigin})` : ''}:** ${score.displayScore}/100 (${
+      awaitingRecheck
+        ? `Awaiting Recheck on ${versionId}`
+        : score.ready
+          ? 'Ready'
+          : 'Revision / Verification Needed'
+    }) · Visible ${score.visiblePointsEarned.toFixed(1)}/${score.visiblePointsAvailable.toFixed(0)} · PK-1 ${score.priorKnowledgePointsEarned.toFixed(0)}/${score.priorKnowledgePointsAvailable.toFixed(0)}`,
     `- **Completeness:** ${score.completeness.checksCounted} verified unit-checks · ${score.completeness.checksUnverified} unverified`,
+    ...(awaitingRecheck
+      ? [
+          `- **Verification Notice:** Unverified draft — score above reflects **${staleOrigin}**. Click **"Recheck Current Version"** on **${versionId}** to verify your updated score and remaining findings.`,
+        ]
+      : []),
     ``,
   ];
 
@@ -2130,7 +2159,11 @@ export function formatFixBriefMarkdown(params: {
   lines.push(``);
 
   if (findings.length === 0) {
-    lines.push(`No open revision or verification findings remain on this version.`);
+    lines.push(
+      awaitingRecheck
+        ? `No open findings are currently listed because **${versionId}** has not been rechecked yet. Click **"Recheck Current Version"** in the Studio to verify **${versionId}**.`
+        : `No open revision or verification findings remain on this version.`,
+    );
     return lines.join('\n') + '\n';
   }
 

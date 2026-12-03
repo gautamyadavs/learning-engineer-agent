@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.8.3 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.8.4 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -38,6 +38,7 @@ import {
   foldCoResolvedFindings,
   extractAuthorableProseForMetrics,
   computeUnitBlockBounds,
+  resolveUnitScopedQuoteRange,
 } from './heuristic-analyzer.js';
 import {
   isGateEnabled,
@@ -81,6 +82,7 @@ const state = {
     triage: {},
   },
   awaitingRecheck: false,
+  loPanelUserExpanded: false,
   isBusy: false,
 };
 
@@ -330,15 +332,31 @@ function isCurrentVersionModifiedSinceAudit(v = currentVersion()) {
 }
 
 function reanchorFindingsForMarkdown(markdown) {
+  const occupiedByUnitCheck = new Map();
   for (const f of state.findings) {
     if (!f.quote) {
       f.range = null;
+      if (f.decision === 'accepted') f.decision = 'pending';
       continue;
     }
-    if (f.range && markdown.slice(f.range.start, f.range.end) === f.quote) {
+    const key = `${f.unit}::${f.check}`;
+    const occupied = occupiedByUnitCheck.get(key) || [];
+    if (
+      f.range &&
+      markdown.slice(f.range.start, f.range.end) === f.quote &&
+      !occupied.some((r) => f.range.start < r.end && f.range.end > r.start)
+    ) {
+      occupied.push(f.range);
+      occupiedByUnitCheck.set(key, occupied);
       continue;
     }
-    f.range = locateBestQuoteRange(markdown, f.quote);
+    f.range = resolveUnitScopedQuoteRange(markdown, f.unit, f.unitLabel, f.quote, occupied);
+    if (f.range) {
+      occupied.push(f.range);
+      occupiedByUnitCheck.set(key, occupied);
+    } else if (f.decision === 'accepted') {
+      f.decision = 'pending';
+    }
   }
 }
 
@@ -395,6 +413,7 @@ function resetAuditStateForNewDoc() {
   state.practiceMinutesOverride = null;
   state.pkAudit = { auditHasRun: false, items: [], excludedItems: [], triage: {} };
   state.awaitingRecheck = false;
+  state.loPanelUserExpanded = false;
   state.viewMode = 'edit';
   els.missingLoBanner.hidden = true;
 }
@@ -614,11 +633,20 @@ function buildFlattenedFindings(docMarkdown, payload) {
     }
   }
 
-  // Anchor every quote independently & hydrate canonical Evidence + Done-When + Impact (0 LLM tokens!)
+  // Anchor every quote inside its own unit bounds first (with per-check occupied spans) & hydrate canonical Evidence + Done-When + Impact (0 LLM tokens!)
+  const occupiedByUnitCheck = new Map();
   const built = rawList.map((item, idx) => {
     const spec = checkLookup.get(item.check);
     const guidance = getCheckGuidance(item.check, item.status);
-    const range = item.quote ? locateBestQuoteRange(docMarkdown, item.quote) : null;
+    const occKey = `${item.unit}::${item.check}`;
+    const occupied = occupiedByUnitCheck.get(occKey) || [];
+    const range = item.quote
+      ? resolveUnitScopedQuoteRange(docMarkdown, item.unit, item.unitLabel, item.quote, occupied)
+      : null;
+    if (range) {
+      occupied.push(range);
+      occupiedByUnitCheck.set(occKey, occupied);
+    }
     const isBlocker =
       (item.check === 'S3' || item.check === 'I1') && item.status !== 'minor_risk';
 
@@ -910,12 +938,16 @@ function renderAll() {
     usesReferenceLoPanel &&
     (state.track === 'lesson_activity' || state.track === 'full_module') &&
     !v.linkedLoMarkdown.trim() &&
-    els.missingLoBanner.hidden
+    els.missingLoBanner.hidden &&
+    !state.loPanelUserExpanded
   ) {
     els.linkedLoTextarea.hidden = true;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', 'false');
     els.btnToggleLoTextarea.textContent = 'Add / Edit Reference LOs';
-  } else if (usesReferenceLoPanel && v.linkedLoMarkdown.trim()) {
+  } else if (
+    usesReferenceLoPanel &&
+    (v.linkedLoMarkdown.trim() || state.loPanelUserExpanded)
+  ) {
     els.linkedLoTextarea.hidden = false;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', 'true');
     els.btnToggleLoTextarea.textContent = 'Collapse Reference LOs';
@@ -974,8 +1006,8 @@ function renderAll() {
 
   const isStaleVersion =
     state.awaitingRecheck ||
-    (state.scoreOutput && state.scoredVersionId && state.scoredVersionId !== v.id);
-  els.recheckBar.hidden = !state.awaitingRecheck;
+    Boolean(state.scoreOutput && state.scoredVersionId && state.scoredVersionId !== v.id);
+  els.recheckBar.hidden = !isStaleVersion;
   els.staleVersionBanner.hidden = !isStaleVersion;
 
   renderScoreCard(isStaleVersion);
@@ -1033,7 +1065,9 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
               (gf) =>
                 `<button type="button" role="tab" class="inline-hl-popover__tab ${
                   gf.id === f.id ? 'is-active' : ''
-                }" aria-selected="${String(gf.id === f.id)}" data-popover-switch="${gf.id}">${escapeHtml(
+                }" aria-selected="${String(gf.id === f.id)}" tabindex="${
+                  gf.id === f.id ? '0' : '-1'
+                }" data-popover-switch="${gf.id}">${escapeHtml(
                   gf.check,
                 )}${gf.decision === 'accepted' ? ' ✓' : ''}</button>`,
             )
@@ -1114,18 +1148,34 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
   els.inlineHlPopover.style.top = `${topPx}px`;
   els.inlineHlPopover.style.left = `${leftPx}px`;
 
-  els.inlineHlPopover.querySelectorAll('button[data-popover-switch]').forEach((tabBtn) => {
+  const popoverSwitchTabs = Array.from(
+    els.inlineHlPopover.querySelectorAll('button[data-popover-switch]'),
+  );
+  const activatePopoverTab = (tabBtn, { focusTab = false } = {}) => {
+    const nextId = tabBtn.dataset.popoverSwitch;
+    focusFindingInRail(nextId, { preserveCanvasFocus: true });
+    const refreshedMark =
+      els.annotatedCanvas.querySelector(`mark[data-finding-ids~="${CSS.escape(nextId)}"]`) ||
+      els.annotatedCanvas.querySelector(`mark[data-finding-id="${CSS.escape(nextId)}"]`) ||
+      markEl;
+    openInlineHighlightPopover(refreshedMark, nextId, { focusInside: !focusTab });
+    if (focusTab) {
+      els.inlineHlPopover
+        .querySelector(`button[data-popover-switch="${CSS.escape(nextId)}"]`)
+        ?.focus({ preventScroll: true });
+    }
+  };
+  popoverSwitchTabs.forEach((tabBtn) => {
     tabBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      const nextId = tabBtn.dataset.popoverSwitch;
-      focusFindingInRail(nextId, { preserveCanvasFocus: true });
-      const refreshedMark =
-        els.annotatedCanvas.querySelector(`mark[data-finding-ids~="${CSS.escape(nextId)}"]`) ||
-        els.annotatedCanvas.querySelector(`mark[data-finding-id="${CSS.escape(nextId)}"]`) ||
-        markEl;
-      openInlineHighlightPopover(refreshedMark, nextId, { focusInside: true });
+      activatePopoverTab(tabBtn, { focusTab: false });
     });
   });
+  if (popoverSwitchTabs.length > 1) {
+    bindTablistArrowNavigation(popoverSwitchTabs, (targetTab) =>
+      activatePopoverTab(targetTab, { focusTab: true }),
+    );
+  }
 
   els.inlineHlPopover.querySelector('[data-popover-close]')?.addEventListener('click', () => {
     closeInlinePopover(true);
@@ -1306,6 +1356,20 @@ function renderMarkdownBlocksToHtml(md) {
   const out = [];
   let listTag = null; // 'ul' | 'ol' | null
   let tableRows = [];
+  let inCodeFence = false;
+  let codeFenceLang = '';
+  let codeLines = [];
+
+  const flushCodeFence = () => {
+    if (!inCodeFence && codeLines.length === 0) return;
+    const langAttr = codeFenceLang ? ` data-lang="${escapeHtml(codeFenceLang)}"` : '';
+    out.push(
+      `<pre class="annotated-code-block"><code${langAttr}>${codeLines.join('\n')}</code></pre>`,
+    );
+    inCodeFence = false;
+    codeFenceLang = '';
+    codeLines = [];
+  };
 
   const flushList = () => {
     if (listTag) {
@@ -1347,6 +1411,25 @@ function renderMarkdownBlocksToHtml(md) {
   };
 
   for (const rawLine of lines) {
+    const fenceMatch = /^\s*(?:`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/.exec(rawLine);
+    if (fenceMatch) {
+      if (!inCodeFence) {
+        flushList();
+        flushTable();
+        inCodeFence = true;
+        codeFenceLang = fenceMatch[1] || '';
+        codeLines = [];
+      } else {
+        flushCodeFence();
+      }
+      continue;
+    }
+
+    if (inCodeFence) {
+      codeLines.push(escapeHtml(rawLine));
+      continue;
+    }
+
     const trimmed = rawLine.trim();
     if (/^\|.+\|$/.test(trimmed)) {
       flushList();
@@ -1398,6 +1481,7 @@ function renderMarkdownBlocksToHtml(md) {
     }
   }
 
+  flushCodeFence();
   flushList();
   flushTable();
   return out.join('\n');
@@ -1543,7 +1627,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.3.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.4.';
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -1702,6 +1786,7 @@ function renderFindingsToolbar() {
   const unacceptedUnlockedAutoFixCount = active.filter(
     (f) =>
       f.decision === 'pending' &&
+      f.status !== 'minor_risk' &&
       typeof f.replacement === 'string' &&
       Boolean(f.range) &&
       !isFindingFixQuotaLocked(f, quotaState, stagedAiFixes),
@@ -3395,7 +3480,20 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
   syncEditorToCurrentVersion();
   const v = currentVersion();
 
+  const snapshotOutgoingVersion = () => {
+    if (v && state.auditPayload && state.scoredVersionId === v.id && !state.awaitingRecheck) {
+      v.savedAuditSnapshot = {
+        auditPayload: structuredClone(state.auditPayload),
+        findings: structuredClone(state.findings),
+        scoredMarkdown: v.markdown,
+        scoredLinkedLoMarkdown: v.linkedLoMarkdown,
+        stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
+      };
+    }
+  };
+
   if (mode === 'promote') {
+    snapshotOutgoingVersion();
     const usesExternalLoDoc =
       state.track !== 'objectives_only' && Boolean(v.linkedLoMarkdown.trim());
     const preview = buildPromotePrerequisiteToLoPreview({
@@ -3413,6 +3511,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
       linkedLoMarkdown: usesExternalLoDoc ? preview.afterMarkdown : v.linkedLoMarkdown,
     });
     state.currentVersionIdx = state.versions.length - 1;
+    state.awaitingRecheck = true;
 
     state.pkAudit.triage[pkId] = {
       decision: state.pkAudit.triage[pkId]?.decision || 'most_lack',
@@ -3426,12 +3525,16 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     };
     recomputeDeterministicScore();
     renderAll();
-    showToast(`Promoted prerequisite to foundational LO in v${nextNum}.`, 'success');
+    showToast(
+      `Promoted prerequisite to foundational LO in v${nextNum}. Click "Recheck Current Version" to verify.`,
+      'success',
+    );
     return;
   }
 
   setBusy(true, 'Drafting Bridge...');
   try {
+    snapshotOutgoingVersion();
     const draft = await executeAuditAction({
       action: 'remediation_draft',
       track: state.track,
@@ -3457,6 +3560,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
       linkedLoMarkdown: v.linkedLoMarkdown,
     });
     state.currentVersionIdx = state.versions.length - 1;
+    state.awaitingRecheck = true;
 
     state.pkAudit.triage[pkId] = {
       decision: state.pkAudit.triage[pkId]?.decision || 'some_lack',
@@ -3470,7 +3574,10 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     };
     recomputeDeterministicScore();
     renderAll();
-    showToast(`Inserted warm-up refresher bridge in v${nextNum}.`, 'success');
+    showToast(
+      `Inserted warm-up refresher bridge in v${nextNum}. Click "Recheck Current Version" to verify.`,
+      'success',
+    );
   } catch (err) {
     showToast(`Remediation Draft Error: ${err.message || err}`, 'error');
   } finally {
@@ -3694,12 +3801,17 @@ function bindEvents() {
                 ? 'staged_unverified'
                 : 'open',
         }));
+      const isStaleExport = Boolean(
+        state.awaitingRecheck || (state.scoredVersionId && state.scoredVersionId !== v.id),
+      );
       const briefMd = formatFixBriefMarkdown({
         docTitle: v.title,
         versionId: v.id,
         trackLabel,
         score: state.scoreOutput,
         findings: activeFindings,
+        awaitingRecheck: isStaleExport,
+        scoredVersionId: state.scoredVersionId || undefined,
       });
       const blob = new Blob([briefMd], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -3797,6 +3909,7 @@ function bindEvents() {
     els.missingLoBanner.hidden = true;
   });
   els.btnGateOpenLoBox.addEventListener('click', () => {
+    state.loPanelUserExpanded = true;
     els.loAnchorPanel.hidden = false;
     els.linkedLoTextarea.hidden = false;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', 'true');
@@ -3815,6 +3928,7 @@ function bindEvents() {
     if (!file) return;
     const md = await extractMarkdownFromFile(file);
     els.linkedLoTextarea.value = md;
+    state.loPanelUserExpanded = true;
     syncEditorToCurrentVersion();
     els.missingLoBanner.hidden = true;
     renderAll();
@@ -3833,6 +3947,7 @@ function bindEvents() {
         educatorGoals: state.educatorGoals,
       });
       els.linkedLoTextarea.value = res.candidateLosMarkdown || '';
+      state.loPanelUserExpanded = true;
       syncEditorToCurrentVersion();
       els.loAnchorPanel.hidden = false;
       els.linkedLoTextarea.hidden = false;
@@ -3854,6 +3969,7 @@ function bindEvents() {
 
   els.btnToggleLoTextarea.addEventListener('click', () => {
     const nextHidden = !els.linkedLoTextarea.hidden;
+    state.loPanelUserExpanded = !nextHidden;
     els.linkedLoTextarea.hidden = nextHidden;
     els.btnToggleLoTextarea.setAttribute('aria-expanded', String(!nextHidden));
     els.btnToggleLoTextarea.textContent = nextHidden ? 'Add / Edit Reference LOs' : 'Collapse Reference LOs';
@@ -4043,8 +4159,14 @@ async function ingestUploadedFile(file) {
     const looksLikeQuiz =
       !looksLikeFullModule &&
       !looksLikeLesson &&
-      (/\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Scoring\s+Rubric)\b/i.test(md) ||
-        /^\s*[-*]\s*[A-D][.:)]/m.test(md));
+      (/\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop)\b/i.test(
+        md,
+      ) ||
+        /\|\s*CustomElement\s*\|\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)\b/i.test(md) ||
+        /(?:^|\n)#{2,4}\s*(?:Item|Problem)\s*\d+\b/i.test(md) ||
+        /^\s*Answer:\s*\S+/im.test(md) ||
+        /_{3,}/.test(md) ||
+        /^\s*[-*]\s*(?:\[[xX ]\]\s+|[A-D][.:)])/m.test(md));
 
     state.track = looksLikeFullModule
       ? 'full_module'

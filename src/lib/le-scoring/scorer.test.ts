@@ -45,9 +45,11 @@ import {
   runDeterministicAudit,
   generateDeterministicPriorKnowledge,
   convertTokamakCataTableToDropdown,
+  convertMarkdownCataChunkToMtf,
   foldCoResolvedFindings,
   extractAuthorableProseForMetrics,
   computeUnitBlockBounds,
+  resolveUnitScopedQuoteRange,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -56,7 +58,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.3');
+    assert.equal(rubric.rubric_version, '0.8.4');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3483,14 +3485,14 @@ Feedback:
       'P2-2: Lesson PK items must label sourceType as lesson_activity and unit as Lesson/Activity',
     );
 
-    // P2-1: normalizeModelReviewPayload uses dynamic Rubric v0.8.3 (zero residual v0.7.0 strings)
+    // P2-1: normalizeModelReviewPayload uses dynamic LE_CONFIG.RUBRIC_VERSION (zero residual v0.7.0 strings)
     const normTrack3 = normalizeModelReviewPayload(
       { results: [] },
       'lesson_activity',
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.3/);
+    assert.match(normTrack3.summary, /Rubric v0\.8\.4/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3520,6 +3522,387 @@ Feedback:
     );
   });
 });
+
+describe('Suite 16 · v0.8.4 Round-5 Multi-Question Quote Isolation, Markdown CATA/Matching/Numeric Roundtrips, PK Path A Recheck & Code-Fence/Proxy Parity', () => {
+  it('P0-1 & P1-2 · Persona 1 (Track 1 + Prior Know. Path A Refresher -> v2 Recheck): Prerequisite Refresher bridge never gets misparsed as broken LOs (stays 94 + 6 = 100 Ready = true!)', () => {
+    const track1Los = `# Module 1 Learning Objectives
+## Learning Objectives
+By the end of this module, learners will be able to:
+- **LO1:** Diagnose heteroscedasticity from residual-versus-fitted plots.`;
+
+    const placed = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'Module 1 LOs',
+      currentDocMarkdown: track1Los,
+      remediationMarkdown:
+        '### 1. Quick Bridge: Interpreting Scatterplots\n- **Core Idea:** Clarify the underlying representation and units before attempting Module tasks.\n- **Worked Micro-Example:** Walk through one concrete 2-step substitution verifying assumptions.\n- **Self-Check:** Explain in one sentence how changing the input parameter alters the expected output.',
+    });
+
+    const v2Audit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: placed.updatedCurrentDocMarkdown,
+    });
+    assert.deepEqual(
+      v2Audit.expectedUnitsByType.objective,
+      ['lo-1'],
+      'P0-1: ## Prerequisite Refresher bullets must NEVER be parsed as leaf Learning Objectives LO-2..LO-4!',
+    );
+
+    const pkState = {
+      auditHasRun: true,
+      items: [
+        {
+          pkId: 'pk-1',
+          statement: 'Interpret vertical vs. horizontal axes on scatterplots',
+          kliType: 'skill' as const,
+          sourceType: 'objective' as const,
+          requiredBy: [{ unit: 'LO1' }],
+          whyNeeded: 'Needed before inspecting residual plots.',
+        },
+      ],
+      excludedItems: [],
+      triage: {
+        'pk-1': {
+          decision: 'some_lack' as const,
+          resolution: {
+            path: 'ai_remediation' as const,
+            placement: 'inline_section' as const,
+            targetDocId: 'v1',
+            appliedVersionId: 'v2',
+            recheckStatus: 'meets' as const,
+          },
+        },
+      },
+    };
+    const pkEval = evaluatePriorKnowledgeAudit(pkState);
+    assert.equal(pkEval.pkCheckEarned, true);
+
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: [],
+      priorKnowledgeAudit: pkState,
+    });
+    assert.equal(v2Score.visiblePointsEarned, 94);
+    assert.equal(v2Score.priorKnowledgePointsEarned, 6);
+    assert.equal(v2Score.displayScore, 100);
+    assert.equal(v2Score.ready, true);
+  });
+
+  it('P0-2 · Persona 4 (BSN Septic Shock Markdown Checkbox CATA -> Yes/No MTF): replaces full CATA block, drops All of the above, folds CATA-02..04 + FB-C1, and passes v2 Recheck (94/94 Ready = true!)', () => {
+    const nursingCata = `# BSN Clinical Checkpoint: Septic Shock Assessment
+Purpose: Formative clinical practice quiz.
+
+## Target Learning Objectives
+- **LO1:** Differentiate early hemodynamic indicators of septic shock from compensated hypovolemia.
+
+### Question 1 (LO1 · Select All That Apply)
+A 68-year-old postoperative patient has T 38.9 C and suspected urosepsis. Which findings indicate progression to septic shock?
+- [x] Serum lactate 4.4 mmol/L
+- [ ] Sinus bradycardia at 48 bpm
+- [x] Mean arterial pressure 56 mmHg despite 30 mL/kg crystalloid bolus
+- [ ] Urine output 1.2 mL/kg/hr
+- [ ] All of the above
+Scoring: All-or-nothing.
+Feedback: Incorrect.`;
+
+    const v1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: nursingCata });
+    const q1Raw = v1.questions[0].findings
+      .filter((f: { status: string }) => f.status !== 'not_applicable' && f.status !== 'meets')
+      .map((f: { check: string; status: string; quote?: string; replacement?: string }, i: number) => ({
+        id: `f-${i + 1}`,
+        unit: 'q1',
+        unitLabel: 'Q1',
+        ...f,
+      }));
+    const consolidated = foldCoResolvedFindings(q1Raw);
+    assert.equal(
+      consolidated.length,
+      1,
+      `P0-2: Formative Markdown CATA must fold CATA-03, CATA-04 & FB-C1 into the single CATA-01 card! Got: ${JSON.stringify(
+        consolidated.map((c: { check: string }) => c.check),
+      )}`,
+    );
+    assert.equal(consolidated[0].check, 'CATA-01');
+    assert.equal(consolidated[0].linkedChecks.length, 3);
+
+    // Also verify synthesizeContextAwareFallbackFix produces the exact same full-block conversion without All of the above
+    const synth = synthesizeContextAwareFallbackFix(nursingCata, '', {
+      checkId: 'CATA-01',
+      targetQuote: '### Question 1 (LO1 · Select All That Apply)',
+    });
+    assert.ok(synth.replacement.includes('| Statement | Applies? (Yes / No) | Diagnostic Feedback |'));
+    assert.ok(!synth.replacement.includes('All of the above'), 'P0-2: Must filter out All of the above meta-option!');
+
+    const v2Md = nursingCata.replace(consolidated[0].quote, consolidated[0].replacement);
+    assert.ok(!v2Md.includes('- [x]'), 'P0-2: Old checkboxes must be replaced cleanly');
+    assert.ok(!v2Md.includes('Scoring: All-or-nothing.'), 'P0-2: Old all-or-nothing scoring must be replaced');
+
+    const v2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Md });
+    assert.equal(v2.questions[0].rawFormat, 'multi_input');
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+  });
+
+  it('P0-3 · Persona 2 (Multi-Question Duplicate Quotes): resolveUnitScopedQuoteRange isolates Q1 vs Q2 identical "- D. All of the above" and "Feedback: Correct / Incorrect." lines so both questions stage and hit 94/94 Ready on v2', () => {
+    const dupQuiz = `# 5th-Grade Ecosystems Quiz
+Purpose: Formative practice quiz.
+
+## Learning Objectives
+- **LO1:** Trace energy flow from producers to consumers in a food web.
+- **LO2:** Predict how removing decomposers alters nutrient cycling in soil.
+
+### Question 1 (LO1 · MCQ)
+Where do green plants get the energy needed to make food during photosynthesis?
+- A. Sunlight captured by leaves *
+- B. Soil minerals absorbed by roots
+- C. Wind blowing across branches
+- D. All of the above
+Feedback: Correct / Incorrect.
+
+### Question 2 (LO2 · MCQ)
+What happens to dead leaves on a forest floor if all fungi and bacteria disappear?
+- A. Dead matter piles up and nutrients stay locked out of the soil *
+- B. Trees immediately grow twice as tall
+- C. Rocks dissolve into oxygen gas
+- D. All of the above
+Feedback: Correct / Incorrect.`;
+
+    const v1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: dupQuiz });
+    const occupiedByUnitCheck = new Map<string, Array<{ start: number; end: number }>>();
+    const stagedEdits: Array<{ unit: string; check: string; range: { start: number; end: number }; replacement: string }> = [];
+
+    for (const q of v1.questions) {
+      const consolidated = foldCoResolvedFindings(
+        q.findings
+          .filter((f: { status: string }) => f.status !== 'not_applicable' && f.status !== 'meets')
+          .map((f: { check: string; status: string; quote?: string; replacement?: string }, i: number) => ({
+            id: `${q.id}-f-${i + 1}`,
+            unit: q.id,
+            unitLabel: q.label,
+            ...f,
+          })),
+      );
+      for (const f of consolidated) {
+        const key = `${q.id}::${f.check}`;
+        const occ = occupiedByUnitCheck.get(key) || [];
+        const range = resolveUnitScopedQuoteRange(dupQuiz, q.id, q.label, f.quote, occ);
+        assert.ok(range, `Expected range for ${q.id} ${f.check}`);
+        let rep = f.replacement;
+        if (!rep) {
+          const bounds = computeUnitBlockBounds(dupQuiz, `${q.id} ${q.label}`, range);
+          const unitSlice = dupQuiz.slice(bounds.sliceStart, bounds.sliceEnd);
+          rep = synthesizeContextAwareFallbackFix(unitSlice, '', {
+            checkId: f.check,
+            targetQuote: f.quote,
+          }).replacement;
+        }
+        assert.ok(rep, `Expected synthesized replacement for ${q.id} ${f.check}`);
+        occ.push(range);
+        occupiedByUnitCheck.set(key, occ);
+        stagedEdits.push({ unit: q.id, check: f.check, range, replacement: rep });
+      }
+    }
+
+    const q1Iwf = stagedEdits.find((e) => e.unit === 'q1' && e.check === 'IWF-09')!;
+    const q2Iwf = stagedEdits.find((e) => e.unit === 'q2' && e.check === 'IWF-09')!;
+    const q1Fb = stagedEdits.find((e) => e.unit === 'q1' && e.check === 'FB-M1')!;
+    const q2Fb = stagedEdits.find((e) => e.unit === 'q2' && e.check === 'FB-M1')!;
+
+    assert.ok(q1Iwf.range.end < q2Iwf.range.start, 'P0-3: Q1 and Q2 IWF-09 ranges must be strictly disjoint!');
+    assert.ok(q1Fb.range.end < q2Fb.range.start, 'P0-3: Q1 and Q2 FB-M1 ranges must be strictly disjoint!');
+
+    stagedEdits.sort((a, b) => b.range.start - a.range.start);
+    let v2Md = dupQuiz;
+    for (const ed of stagedEdits) {
+      v2Md = v2Md.slice(0, ed.range.start) + ed.replacement + v2Md.slice(ed.range.end);
+    }
+
+    assert.ok(!v2Md.includes('All of the above'), 'Both Q1 and Q2 All of the above foils must be replaced!');
+    assert.ok(!v2Md.includes('Feedback: Correct / Incorrect.'), 'Both Q1 and Q2 bare feedback lines must be replaced!');
+
+    const v2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Md });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+  });
+
+  it('P0-4 · Persona 5 & Persona 4 (Matching / Multi-Input MI-04 + FB-I1 & Custom Numeric FB-N1): classifies Matching as multi_input, catches bare Correct/Incorrect on Numeric & Matching, and reaches 94/94 Ready on v2', () => {
+    const mixedMatchingAndNumericQuiz = `# Hospital Triage & IV Infusion Quiz
+Purpose: Formative practice quiz.
+
+## Target Learning Objectives
+- **LO1:** Match HIPAA identifier categories to approved redaction actions.
+- **LO2:** Calculate IV infusion pump rates in mL/hr from ordered mg/min doses.
+
+### Question 1 (LO1 · Matching)
+Match each triage note field to its required HIPAA action before AI summarization:
+- Patient MRN -> Remove direct identifier
+- Chief complaint duration ("3 days of cough") -> Retain clinical context
+- Patient birth date (MM/DD/YYYY) -> Remove direct identifier
+Grading: All-or-nothing across all 3 pairs.
+Feedback: Correct / Incorrect.
+
+### Question 2 (LO2 · Numeric Input)
+An adult patient is ordered lidocaine at 2 mg/min using a premixed bag of 2,000 mg in 500 mL D5W. What infusion pump rate in mL/hr should the nurse program?
+Answer: 30
+Feedback: Correct / Incorrect.`;
+
+    const v1 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: mixedMatchingAndNumericQuiz,
+    });
+    assert.equal(v1.questions[0].rawFormat, 'multi_input', 'P0-4: Matching must classify as multi_input, never open_ended!');
+    assert.ok(v1.questions[0].findings.some((f: { check: string }) => f.check === 'MI-04'));
+    assert.ok(v1.questions[0].findings.some((f: { check: string }) => f.check === 'FB-I1'));
+    assert.ok(
+      v1.questions[1].findings.some((f: { check: string }) => f.check === 'FB-N1'),
+      'P0-4: Custom Numeric item must flag bare Feedback: Correct / Incorrect. under FB-N1!',
+    );
+
+    const edits: Array<{ range: { start: number; end: number }; replacement: string }> = [];
+    for (const q of v1.questions) {
+      for (const f of q.findings) {
+        if (f.status === 'not_applicable' || f.status === 'meets' || !f.replacement) continue;
+        const r = resolveUnitScopedQuoteRange(mixedMatchingAndNumericQuiz, q.id, q.label, f.quote, []);
+        assert.ok(r, `Expected range for ${q.id} ${f.check}`);
+        edits.push({ range: r, replacement: f.replacement });
+      }
+    }
+    edits.sort((a, b) => b.range.start - a.range.start);
+    let v2Md = mixedMatchingAndNumericQuiz;
+    for (const ed of edits) {
+      v2Md = v2Md.slice(0, ed.range.start) + ed.replacement + v2Md.slice(ed.range.end);
+    }
+
+    const v2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Md });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+  });
+
+  it('P1-1, P1-3..P1-6 & P2-1..P2-2 · Code-Fence Section Safety, Pre-Recheck Fix Brief Stale Warning, Cloudflare Worker v0.8.4 Parity & Studio UX Guards', () => {
+    // P1-1: ## comments inside fenced Python code blocks must NOT split lesson sections!
+    const pythonLesson = `# Python Regression Diagnostics Lesson
+## Target Learning Objectives
+- **LO1:** Diagnose heteroscedasticity in Python statsmodels residual plots.
+
+## Worked Example: Residual Plot Inspection
+\`\`\`python
+## Helper step 1: Fit OLS model
+model = sm.OLS(y, X).fit()
+## Helper step 2: Plot residuals
+plt.scatter(model.fittedvalues, model.resid)
+\`\`\`
+- **Step 1 (Subgoal — Fit Model):** Estimate fitted values from predictors because residuals measure vertical deviations from the fitted line.
+- **Step 2 (Subgoal — Check Spread):** Compare vertical spread across low vs. high fitted values.
+
+## Learn by Doing 1 (LO1)
+In the residual plot above, vertical spread triples from fitted = 10 to fitted = 50. Which assumption fails?
+- A. Homoscedasticity (constant error variance) *
+- B. Linearity of parameters
+Feedback:
+- A: Correct! Fan-shaped vertical expansion indicates non-constant variance.
+- B: Incorrect. Parameter linearity concerns model form rather than error variance spread.`;
+
+    const pyAudit = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: pythonLesson });
+    assert.deepEqual(
+      pyAudit.expectedUnitsByType.instructional_section,
+      ['inst-1'],
+      'P1-1: ## comments inside fenced code blocks must not split inst-1 into multiple broken sections!',
+    );
+
+    // P2-1: Pre-recheck Export Fix Brief includes explicit stale-score Verification Notice
+    const sampleScore = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: pyAudit.expectedUnitsByType,
+      unitResults: pyAudit.results,
+      questions: [],
+    });
+    const staleBrief = formatFixBriefMarkdown({
+      docTitle: 'Clinic HIPAA AI Triage SOP',
+      versionId: 'v2',
+      trackLabel: 'Lesson / Activity Page',
+      score: sampleScore,
+      findings: [],
+      awaitingRecheck: true,
+      scoredVersionId: 'v1',
+    });
+    assert.match(staleBrief, /Score \(Stale — from v1\)/);
+    assert.match(staleBrief, /Verification Notice:.*Unverified draft/i);
+    assert.match(staleBrief, /has not been rechecked yet/);
+
+    // P1-6: Cloudflare Worker & ai-service.js v0.8.4 parity
+    const workerText = readFileSync(resolve(__dirname, '../../../proxy/cloudflare-worker.js'), 'utf8');
+    const aiServiceText = readFileSync(resolve(__dirname, '../../../web/ai-service.js'), 'utf8');
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+
+    assert.ok(
+      workerText.includes("rubricVersion: '0.8.4'") &&
+        !workerText.includes('0.7.1') &&
+        workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
+        aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.4 single-line Tokamak & multi-format repair rules',
+    );
+
+    // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
+    assert.ok(
+      appJsText.includes('annotated-code-block') && stylesText.includes('.annotated-code-block'),
+      'P1-1: renderMarkdownBlocksToHtml & styles.css must render fenced code blocks cleanly',
+    );
+    assert.ok(
+      appJsText.includes('snapshotOutgoingVersion') &&
+        appJsText.includes('els.recheckBar.hidden = !isStaleVersion'),
+      'P1-2: resolvePriorKnowledgeGap must snapshot outgoing version and sync #recheck-bar with isStaleVersion',
+    );
+    assert.ok(
+      appJsText.includes('CustomElement\\s*\\|\\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)'),
+      'P1-3: ingestUploadedFile must route OLI Tokamak, Ordering & Fill-in-the-Blank files to Assessment / Quiz',
+    );
+    assert.ok(
+      appJsText.includes("if (!f.range && f.decision === 'accepted') f.decision = 'pending'") ||
+        appJsText.includes("else if (f.decision === 'accepted') {\n      f.decision = 'pending';"),
+      'P1-4: reanchorFindingsForMarkdown must clear zombie accepted state when quote is deleted',
+    );
+    assert.ok(
+      appJsText.includes('loPanelUserExpanded'),
+      'P1-5: Reference LO panel must respect explicit user expansion across renderAll()',
+    );
+    assert.ok(
+      appJsText.includes('bindTablistArrowNavigation(popoverSwitchTabs'),
+      'P2-2: #inline-hl-popover multi-check tabs must support WAI-ARIA arrow-key navigation',
+    );
+  });
+});
+
 
 
 

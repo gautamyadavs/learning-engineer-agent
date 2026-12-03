@@ -2414,6 +2414,28 @@ textarea {
   text-decoration-thickness: 2px;
 }
 
+.annotated-code-block {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--ink-900);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.annotated-code-block code {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  font-family: inherit;
+  font-size: inherit;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .studio-workspace {
