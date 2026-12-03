@@ -18,7 +18,9 @@ import { getUnlockedPasscode } from './auth-gate.js';
 import {
   runDeterministicAudit,
   generateDeterministicPriorKnowledge,
+  convertTokamakCataTableToDropdown,
 } from './heuristic-analyzer.js';
+import { parseOliTokamakQuestions } from './scorer.js';
 
 // Private closure memory — never persisted to Web Storage!
 let ephemeralApiKey = '';
@@ -145,15 +147,85 @@ export function clearEphemeralCredentials() {
   return getConnectionStatus();
 }
 
+export function detectLearnerAudienceFromMarkdown(docMarkdown = '', linkedLoMarkdown = '') {
+  const combined = `${linkedLoMarkdown}\n${docMarkdown}`;
+  if (/\b(?:[1-5](?:st|nd|rd|th)[- ]grade|elementary|kindergarten|playground|puddle)\b/i.test(combined)) {
+    return 'k5_elementary';
+  }
+  if (/\b(?:[6-9]th[- ]grade|1[0-2]th[- ]grade|middle\s+school|high\s+school|algebra\s+1|pre-algebra|fractions\s+tutor)\b/i.test(combined)) {
+    return 'k12_secondary';
+  }
+  if (/\b(?:BSN|MSN|DNP|MD|NUR\s*\d+|septic\s+shock|vasopressor|norepinephrine|clinical\s+simulation|NCLEX|patient\s+triage)\b/i.test(combined)) {
+    return 'grad_clinical';
+  }
+  if (/\b(?:staff\s+huddle|front\s+desk|onboarding|employee|workforce|micro-module|compliance\s+huddle|SOP)\b/i.test(combined)) {
+    return 'adult_workforce';
+  }
+  return 'undergraduate';
+}
+
+const AUDIENCE_LABELS = {
+  k5_elementary:
+    'Elementary Learners (Grades K–5, ages 5–11): Use simple, concrete, everyday words, short sentences (<= 14 words), and familiar examples; NEVER use college/graduate jargon.',
+  k12_secondary:
+    'Middle / High School Learners (Grades 6–12, ages 11–18): Use clear age-appropriate grade-level vocabulary, concrete step-by-step scaffolding, and relatable scenarios.',
+  undergraduate:
+    'Undergraduate / College Learners: Use clear disciplinary terminology paired with intuitive explanations and concrete examples.',
+  grad_clinical:
+    'Graduate / Clinical / Professional Licensing Learners: Enforce strict clinical/domain safety, exact units and tolerances, and realistic case parameters.',
+  adult_workforce:
+    'Adult Workforce / Continuing-Education Staff: Use practical, action-oriented workplace language (e.g., verify, redact, escalate) without academic theory jargon.',
+};
+
+export function buildEducatorGoalsDirective(goals = {}, steerInstruction = '', docMarkdown = '', linkedLoMarkdown = '') {
+  const rawLevel = goals?.learnerLevel || 'auto';
+  const effectiveLevel =
+    rawLevel === 'auto' ? detectLearnerAudienceFromMarkdown(docMarkdown, linkedLoMarkdown) : rawLevel;
+  const parts = [];
+  if (AUDIENCE_LABELS[effectiveLevel]) {
+    parts.push(`TARGET LEARNER AUDIENCE: ${AUDIENCE_LABELS[effectiveLevel]}`);
+  }
+  if (goals?.domain && String(goals.domain).trim()) {
+    parts.push(`SUBJECT DOMAIN: ${String(goals.domain).trim()}.`);
+  }
+  if (goals?.stakes === 'high_stakes_exam') {
+    parts.push(
+      'ASSESSMENT STAKES: High-stakes credentialing/licensing exam (withhold immediate answer-key feedback per AS-07; prioritize psychometric rigor and zero stem cues).',
+    );
+  } else if (goals?.stakes === 'checkpoint_quiz') {
+    parts.push('ASSESSMENT STAKES: Graded end-of-module checkpoint quiz.');
+  } else if (goals?.stakes === 'formative') {
+    parts.push('ASSESSMENT STAKES: Low-stakes formative multi-try practice (prioritize misconception repair without Attempt-1 answer spoilers).');
+  }
+  if (steerInstruction && String(steerInstruction).trim()) {
+    parts.push(`AUTHOR REWRITE STEER INSTRUCTION (HIGHEST PRIORITY): ${String(steerInstruction).trim()}`);
+  }
+  return parts.join(' ');
+}
+
 export async function executeAuditAction({
   action,
   track,
   docMarkdown,
   linkedLoMarkdown = '',
   rubric,
+  educatorGoals = null,
   extraContext = null,
 }) {
   const status = getConnectionStatus();
+  const goalsDirective = buildEducatorGoalsDirective(
+    educatorGoals || extraContext?.educatorGoals || {},
+    extraContext?.steerInstruction || '',
+    docMarkdown,
+    linkedLoMarkdown,
+  );
+  const enrichedContext =
+    goalsDirective || extraContext
+      ? {
+          ...(extraContext || {}),
+          ...(goalsDirective ? { EDUCATOR_GOALS_DIRECTIVE: goalsDirective } : {}),
+        }
+      : null;
 
   if (status.mode === 'ephemeral_ram_key') {
     const rawData = await callDirectLlmWithRamKey({
@@ -161,7 +233,7 @@ export async function executeAuditAction({
       track,
       docMarkdown,
       linkedLoMarkdown,
-      extraContext,
+      extraContext: enrichedContext,
     });
     if (action === 'review' || action === 'recheck') {
       return normalizeModelReviewPayload(
@@ -172,7 +244,7 @@ export async function executeAuditAction({
       );
     }
     if (action === 'generate_fix') {
-      return normalizeSingleFixPayload(rawData, docMarkdown, linkedLoMarkdown, extraContext);
+      return normalizeSingleFixPayload(rawData, docMarkdown, linkedLoMarkdown, enrichedContext);
     }
     if (action === 'draft_los') {
       return normalizeDraftedLosPayload(rawData);
@@ -195,7 +267,7 @@ export async function executeAuditAction({
         track,
         docMarkdown,
         linkedLoMarkdown,
-        extraContext,
+        extraContext: enrichedContext,
       }),
     });
 
@@ -218,10 +290,14 @@ export async function executeAuditAction({
             docMarkdown,
             linkedLoMarkdown,
             extraContext: {
-              ...(extraContext || {}),
+              ...(enrichedContext || {}),
               WRITE_FIX_OVERRIDE: `EDUCATOR CLICKED "WRITE FIX" FOR CHECK "${
                 extraContext?.checkId || ''
-              }" (${extraContext?.headline || ''}). You MUST include a finding with "check": "${
+              }" (${extraContext?.headline || ''}).${
+                extraContext?.steerInstruction
+                  ? ` EDUCATOR STEER REQUEST: "${extraContext.steerInstruction}".`
+                  : ''
+              } You MUST include a finding with "check": "${
                 extraContext?.checkId || ''
               }", "status": "revise", "quote": an exact verbatim substring from UPLOADED DOCUMENT MARKDOWN${
                 extraContext?.targetQuote
@@ -241,7 +317,7 @@ export async function executeAuditAction({
           fbBody.data,
           docMarkdown,
           linkedLoMarkdown,
-          extraContext,
+          enrichedContext,
         );
       }
 
@@ -266,7 +342,7 @@ export async function executeAuditAction({
       );
     }
     if (action === 'generate_fix') {
-      return normalizeSingleFixPayload(body.data, docMarkdown, linkedLoMarkdown, extraContext);
+      return normalizeSingleFixPayload(body.data, docMarkdown, linkedLoMarkdown, enrichedContext);
     }
     if (action === 'draft_los') {
       return normalizeDraftedLosPayload(body.data);
@@ -280,7 +356,7 @@ export async function executeAuditAction({
   }
 
   if (action === 'generate_fix') {
-    return synthesizeContextAwareFallbackFix(docMarkdown, linkedLoMarkdown, extraContext);
+    return synthesizeContextAwareFallbackFix(docMarkdown, linkedLoMarkdown, enrichedContext);
   }
 
   if (action === 'prior_knowledge_audit') {
@@ -308,8 +384,52 @@ export async function executeAuditAction({
   }
 
   if (action === 'draft_los') {
+    if (/\bcluster-randomized|observational\s+cohort|power\s+analysis\b/i.test(docMarkdown)) {
+      return {
+        candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n- **LO1:** Distinguish cluster-randomized experimental designs from observational cohort and case-control studies given a research scenario.\n- **LO2:** Sequence and justify the parameter inputs required to compute statistical power and minimum sample size.`,
+      };
+    }
+    const rawLines = String(docMarkdown || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const topicLines = [];
+    for (const l of rawLines) {
+      if (
+        /^[-*•]\s*(?:\[[xX ]\]\s*)?[A-Ea-e][.:)]/.test(l) ||
+        /^(?:Feedback|Answer|Scoring|Hint):/i.test(l) ||
+        /^\|\s*(?:CustomElement|---|Purpose|LO|Choice|Feedback|Correct)/i.test(l)
+      ) {
+        continue;
+      }
+      const cleaned = l
+        .replace(/^#{1,4}\s*(?:Q(?:uestion)?\s*\d+\s*(?:\([^)]*\))?\s*[:·\-–]?\s*)?/i, '')
+        .replace(/^\|\s*Stem\s*\|\s*/i, '')
+        .replace(/\s*\|\s*$/, '')
+        .replace(/^\d+[.)]\s*/, '')
+        .trim();
+      if (
+        cleaned.length >= 10 &&
+        !/^\(?(?:Formative|Summative)?\s*(?:MCQ|CATA|Quiz|Item)\)?$/i.test(cleaned)
+      ) {
+        topicLines.push(cleaned);
+      }
+      if (topicLines.length >= 3) break;
+    }
+    const bullets =
+      topicLines.length > 0
+        ? topicLines.map(
+            (topic, idx) =>
+              `- **LO${idx + 1}:** Apply domain principles and justify solutions when asked to ${topic
+                .charAt(0)
+                .toLowerCase()}${topic.slice(1).replace(/[?.!]+$/, '').slice(0, 95)}.`,
+          )
+        : [
+            '- **LO1:** Identify and apply the core concepts and rules demonstrated in this instructional unit.',
+            '- **LO2:** Diagnose common errors and justify valid solutions using evidence from given scenarios.',
+          ];
     return {
-      candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n- **LO1:** Distinguish cluster-randomized experimental designs from observational cohort and case-control studies given a research scenario.\n- **LO2:** Sequence and justify the parameter inputs required to compute statistical power and minimum sample size.`,
+      candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n${bullets.join('\n')}`,
     };
   }
 
@@ -1006,6 +1126,18 @@ export function synthesizeContextAwareFallbackFix(
   extraContext = {},
 ) {
   const checkId = String(extraContext?.checkId || '').toUpperCase();
+  const steer = String(extraContext?.steerInstruction || '').trim();
+  const goalsDirective = String(extraContext?.EDUCATOR_GOALS_DIRECTIVE || '');
+  const isYoungerAudience =
+    /\b(?:Elementary|Middle|High\s+School|K[–-]5|Grades\s+6[–-]12)\b/i.test(goalsDirective) ||
+    /\b(?:simpler|elementary|k-5|grade\s+[3-8]|plain\s+language)\b/i.test(steer);
+  const wantsConcise = /\b(?:concise|shorter|brief|1-sentence|tighten)\b/i.test(steer);
+  const wantsCataToMtf =
+    checkId === 'CATA-01' || /\b(?:convert\s+cata|yes\/no|mtf|dropdown)\b/i.test(steer);
+  const wantsScenarioData =
+    /^(?:OE-03|C5|A2)$/.test(checkId) ||
+    /\b(?:scenario|stimulus|data\s+snippet|concrete\s+example|excerpt)\b/i.test(steer);
+
   const lines = String(docMarkdown || '')
     .split('\n')
     .map((l) => l.trimEnd());
@@ -1015,13 +1147,71 @@ export function synthesizeContextAwareFallbackFix(
     nonEmptyLines[nonEmptyLines.length - 1] ||
     docMarkdown.trim();
 
+  // 0. OLI Tokamak CATA -> Dropdown OR Markdown Checkbox CATA -> Yes/No MTF conversion
+  if (wantsCataToMtf) {
+    const tokamakItems = parseOliTokamakQuestions(docMarkdown);
+    const cataItem = tokamakItems.find((t) => t.normalizedFormat === 'cata') || tokamakItems[0];
+    if (cataItem && cataItem.rawTableMarkdown && docMarkdown.includes(cataItem.rawTableMarkdown)) {
+      return {
+        quote: cataItem.rawTableMarkdown,
+        replacement: convertTokamakCataTableToDropdown(cataItem),
+      };
+    }
+    const cataBoxes = Array.from(
+      String(docMarkdown || '').matchAll(/^\s*[-*]\s*\[([xX\s])\]\s*(.+)$/gm),
+    ).map((m) => ({
+      isYes: m[1].toLowerCase() === 'x',
+      text: m[2].trim(),
+    }));
+    if (cataBoxes.length >= 2) {
+      const mtfRows = [
+        '| Statement | Applies? (Yes / No) | Diagnostic Feedback |',
+        '| --- | --- | --- |',
+        ...cataBoxes.map(
+          (b) =>
+            `| ${b.text} | **${b.isYes ? 'Yes' : 'No'}** | ${
+              b.isYes
+                ? 'Yes — satisfies the target criterion in the prompt.'
+                : 'No — omits or contradicts a required condition.'
+            } |`,
+        ),
+      ].join('\n');
+      return {
+        quote: anchorLine,
+        replacement: `${anchorLine.replace(/Check\s+All\s+That\s+Apply/i, 'Multiple True–False (Yes / No per statement)')}\n\n${mtfRows}`,
+      };
+    }
+  }
+
+  // 0b. Self-contained inspectable stimulus / scenario data (Test Log I-03 / OE-03 / C5)
+  if (wantsScenarioData && anchorLine) {
+    const isTokamakStem = /^\s*\|\s*Stem\s*\|/i.test(anchorLine);
+    if (isTokamakStem) {
+      const innerStem = anchorLine
+        .replace(/^\s*\|\s*Stem\s*\|\s*/i, '')
+        .replace(/\s*\|\s*$/, '')
+        .trim();
+      return {
+        quote: anchorLine,
+        replacement: `| Stem | **Scenario Excerpt:** Sample Group A (n = 48, randomized) mean = 78.4 (SD = 6.1) vs. Group B (n = 50, self-selected) mean = 74.1 (SD = 6.8). Based on this concrete excerpt, ${innerStem.charAt(0).toLowerCase()}${innerStem.slice(1)} |`,
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine}\n\n> **Inspectable Scenario / Data Stimulus:** Use the following concrete case values directly in your response: *Condition A (baseline = 12 units, post-change = 18 units) vs. Control Condition B (baseline = 12 units, post-change = 13 units).* Cite specific numbers from this excerpt to support your claim.`,
+    };
+  }
+
   // Extract MCQ options if present in the excerpt
   const optionRe = /^\s*(?:[-*]\s*)?(?:\[([xX ])\]\s*)?([A-Ea-e])[.)]\s+(.+?)\s*(\*)?$/;
   const parsedOpts = [];
   for (const line of nonEmptyLines) {
     const m = optionRe.exec(line);
     if (m) {
-      const isKey = Boolean(m[4]) || String(m[1] || '').toLowerCase() === 'x' || /\(correct\)/i.test(m[3]);
+      const isKey =
+        Boolean(m[4]) ||
+        String(m[1] || '').toLowerCase() === 'x' ||
+        /\(correct\)/i.test(m[3]);
       parsedOpts.push({
         letter: m[2].toUpperCase(),
         text: m[3].replace(/\s*\*$/, '').trim(),
@@ -1032,12 +1222,34 @@ export function synthesizeContextAwareFallbackFix(
 
   // 1. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-N1..N3, FB-O1..O4, FB-T1, FB-R1, FB-I1, P4)
   if (/^(?:FB-|P4$)/.test(checkId)) {
+    const isTokamakFbRow = /^\s*\|\s*(?:Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
+      anchorLine,
+    );
+    if (isTokamakFbRow) {
+      const rowKey = anchorLine.match(/^\s*\|\s*([^|]+?)\s*\|/)?.[1] || 'Feedback1';
+      return {
+        quote: anchorLine,
+        replacement: `| ${rowKey} | ${
+          isYoungerAudience
+            ? 'Check the clue in the question! Explain why this choice matches (or misses) the main rule.'
+            : 'Diagnostic check: Verify how this option aligns with the target rule and identify which constraint in the stem rules out competing choices.'
+        } |`,
+      };
+    }
     if (parsedOpts.length >= 2) {
       const keyOpt = parsedOpts.find((o) => o.isKey) || parsedOpts[0];
       const parts = parsedOpts.map((o) =>
         o === keyOpt
-          ? `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
-          : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
+          ? isYoungerAudience
+            ? `**${o.letter} (Right!):** *${o.text}* matches the clue in the problem.`
+            : wantsConcise
+              ? `**${o.letter} (Correct):** *${o.text}* satisfies the target condition.`
+              : `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
+          : isYoungerAudience
+            ? `**${o.letter} (Not quite):** *${o.text}* misses an important step—check the numbers or clue again.`
+            : wantsConcise
+              ? `**${o.letter} (Incorrect):** *${o.text}* misses a required stem constraint.`
+              : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
       );
       const fbBlock = `Feedback: ${parts.join(' ')}`;
       const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
@@ -1046,7 +1258,11 @@ export function synthesizeContextAwareFallbackFix(
         replacement: isExistingFbLine ? fbBlock : `${anchorLine}\n\n${fbBlock}`,
       };
     }
-    const openFb = `Feedback / Self-Check Criteria:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify units, boundary conditions, and alternative explanations.`;
+    const openFb = isYoungerAudience
+      ? `Feedback / Self-Check:\n- **Main Idea:** Names the key science or math rule clearly in everyday words.\n- **Clue from the Problem:** Uses a specific example or number from the question.\n- **Double-Check:** Explains what happens when the starting condition changes.`
+      : wantsConcise
+        ? `Feedback / Self-Check: Confirm your answer (1) states the core rule, (2) cites specific prompt evidence, and (3) verifies units/conditions.`
+        : `Feedback / Self-Check Criteria:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify units, boundary conditions, and alternative explanations.`;
     const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
     return {
       quote: anchorLine,
@@ -1056,8 +1272,12 @@ export function synthesizeContextAwareFallbackFix(
 
   // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended)
   if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && parsedOpts.length === 0)) {
-    const rubricBlock = `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
-    const isPlaceholderScoring = /\bGraded\s+by\s+TA|rubric\s+TBD|scoring\s+guide\b/i.test(anchorLine);
+    const rubricBlock = isYoungerAudience
+      ? `**Scoring Checklist (2 pts):**\n- **2 pts (Got It!):** Names the right rule AND uses a fact or number from the story to explain why.\n- **1 pt (Almost):** Names the rule OR gives a clue from the story, but hasn't connected them yet.\n- **0 pts (Try Again):** Repeats the question without explaining why.`
+      : `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
+    const isPlaceholderScoring = /\bGraded\s+by\s+TA|rubric\s+TBD|scoring\s+guide\b/i.test(
+      anchorLine,
+    );
     return {
       quote: anchorLine,
       replacement: isPlaceholderScoring ? rubricBlock : `${anchorLine}\n\n${rubricBlock}`,
@@ -1066,11 +1286,28 @@ export function synthesizeContextAwareFallbackFix(
 
   // 3. Learning Objective checks (O1..O6)
   if (/^O[1-6]$/.test(checkId) && anchorLine) {
+    const targetVerb = isYoungerAudience ? 'identify and explain' : 'analyze and justify';
     const cleaned = anchorLine
-      .replace(/\b(?:understand|know\s+about|know|learn\s+about|appreciate|be\s+familiar\s+with)\b/gi, 'analyze and justify')
-      .replace(/\b(?:This\s+(?:course|module|lesson)\s+(?:covers|introduces|explores))\b/gi, '- **LO:** Analyze and apply');
+      .replace(
+        /\b(?:understand|know\s+about|know|learn\s+about|appreciate|be\s+familiar\s+with)\b/gi,
+        targetVerb,
+      )
+      .replace(
+        /\b(?:(?:Instructors?|Teachers?|(?:Staff\s+)?trainers?|Facilitators?)\s+will\s+(?:cover|teach|introduce|demonstrate)|This\s+(?:course|module|lesson|workshop)\s+(?:covers|introduces|explores))\b/gi,
+        '- **LO:** Learners will apply and justify',
+      );
     if (cleaned !== anchorLine) {
       return { quote: anchorLine, replacement: cleaned };
+    }
+  }
+
+  // 3b. Question-to-LO explicit tagging (C1)
+  if (checkId === 'C1' && anchorLine) {
+    if (/^\s*\|\s*LO\s*\|/i.test(anchorLine)) {
+      return { quote: anchorLine, replacement: '| LO | LO1 |' };
+    }
+    if (/^(?:#{2,4}\s*)?Q(?:uestion)?\s*\d+/i.test(anchorLine) && !/\bLO\d+\b/i.test(anchorLine)) {
+      return { quote: anchorLine, replacement: `${anchorLine} (LO1)` };
     }
   }
 
@@ -1090,7 +1327,9 @@ export function synthesizeContextAwareFallbackFix(
   const loHint = firstLo ? firstLo.replace(/^[-*\s]+/, '').trim() : 'the target Learning Objective';
   return {
     quote: anchorLine,
-    replacement: `${anchorLine}\n\n> **Suggested Revision (${checkId}):** Align explicitly to ${loHint} (${
+    replacement: `${anchorLine}\n\n> **Suggested Revision (${checkId}${
+      steer ? ` · ${steer}` : ''
+    }):** Align explicitly to ${loHint} (${
       extraContext?.doneWhen || 'satisfy observable rubric criteria'
     }).`,
   };

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Learning Engineer Agent — Rubric v0.7.1 Annotation Studio (Pilot)</title>
+    <title>Learning Engineer Agent — Rubric v0.8.0 Annotation Studio (Pilot)</title>
     <meta
       name="description"
       content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, Lesson/Activity Pages, or Full Modules for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
@@ -180,7 +180,7 @@
         </div>
         <div class="brand-titles">
           <h1>Learning Engineer Agent</h1>
-          <span class="brand-subtitle">Rubric v0.7.1 · All 4 Tracks Live</span>
+          <span class="brand-subtitle">Rubric v0.8.0 · All 4 Tracks Live</span>
         </div>
       </div>
 
@@ -413,6 +413,17 @@
                   Edit / Paste Markdown
                 </button>
               </div>
+              <button
+                type="button"
+                id="btn-open-goals"
+                class="goals-pill"
+                aria-haspopup="dialog"
+                aria-controls="modal-goals"
+                title="Set Learner Audience, Domain & Assessment Stakes (calibrates AI rewrites & reading-level checks)"
+              >
+                <span class="goals-pill__dot" aria-hidden="true"></span>
+                <span id="goals-pill-label">Goals: Auto Audience</span>
+              </button>
             </div>
 
             <div class="sheet-toolbar__right">
@@ -448,6 +459,14 @@
             </select>
           </div>
 
+          <!-- Live Document Readability, Scope & Active-Time Strip -->
+          <div
+            id="doc-metrics-strip"
+            class="doc-metrics-strip"
+            role="region"
+            aria-label="Document Readability and Scope Metrics"
+          ></div>
+
           <!-- Editable Raw Markdown Tabpanel -->
           <div
             id="editor-panel-wrap"
@@ -470,6 +489,16 @@
             aria-labelledby="tab-view-annotated"
             hidden
           ></article>
+
+          <!-- Floating Inline Highlight Quick-Action Card (Grammarly-Style Direct Manipulation) -->
+          <div
+            id="inline-hl-popover"
+            class="inline-hl-popover"
+            role="dialog"
+            aria-modal="false"
+            aria-label="Inline suggestion quick actions"
+            hidden
+          ></div>
         </div>
       </section>
 
@@ -539,6 +568,8 @@
           <p id="score-summary-text" class="score-summary">
             Nothing runs automatically—upload or edit your draft on the left, then click <strong>Run AI Audit</strong> to compute a deterministic /100 score and inline annotations.
           </p>
+
+          <div id="score-path-ready" class="score-path-ready" hidden></div>
 
           <div id="dimension-bars" class="dim-bars"></div>
         </div>
@@ -736,6 +767,78 @@
             </a>
             <button type="button" id="btn-save-conn" class="btn btn-primary">
               Unlock Unlimited Fixes
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 3: Grammarly-Inspired Pedagogical Goals, Audience & Stakes -->
+    <div
+      id="modal-goals"
+      class="modal-backdrop"
+      hidden
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-goals-title"
+    >
+      <div class="modal-dialog" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="modal-goals-title">Set Pedagogical Goals &amp; Learner Audience</h2>
+          <button
+            type="button"
+            id="btn-close-goals-modal"
+            class="btn btn-xs"
+            aria-label="Close pedagogical goals settings"
+          >
+            Close
+          </button>
+        </div>
+
+        <p class="modal-lead">
+          Calibrate AI rewrite register, reading-level warnings, and feedback release expectations to your learners and assessment stakes (works across both Live Gemini and Offline modes at <strong>0 extra credits</strong>).
+        </p>
+
+        <div class="field-group">
+          <label for="select-goals-audience">1. Target Learner Audience &amp; Reading Register</label>
+          <select id="select-goals-audience" class="modal-select">
+            <option value="auto" selected>Auto-Detect from Document (Recommended)</option>
+            <option value="k5_elementary">Elementary School (Grades K–5 · Target reading level ≤ Grade 5)</option>
+            <option value="k12_secondary">Middle / High School (Grades 6–12 · Target reading level ≤ Grade 10)</option>
+            <option value="undergraduate">Undergraduate / Introductory Higher Education</option>
+            <option value="grad_clinical">Graduate / Clinical / Health Professions (BSN, MD, PhD)</option>
+            <option value="adult_workforce">Adult Workforce / Hospital &amp; Corporate L&amp;D</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="input-goals-domain">2. Subject Domain (Optional)</label>
+          <input
+            type="text"
+            id="input-goals-domain"
+            placeholder="e.g., 6th-Grade Fractions, Pediatric Sepsis, Equity Tutoring, Intro Statistics"
+          />
+          <p class="field-hint">
+            Keeps examples, distractors, and feedback grounded strictly in your subject matter.
+          </p>
+        </div>
+
+        <div class="field-group">
+          <label for="select-goals-stakes">3. Assessment Stakes &amp; Feedback Policy</label>
+          <select id="select-goals-stakes" class="modal-select">
+            <option value="formative" selected>Formative Practice (Immediate diagnostic misconception repair)</option>
+            <option value="checkpoint_quiz">Module Checkpoint / Mastery Quiz (Post-attempt elaborated feedback)</option>
+            <option value="high_stakes_exam">Secure Proctored Exam (Withhold item feedback · Exempt FB-* checks)</option>
+          </select>
+        </div>
+
+        <div class="modal-footer-split">
+          <button type="button" id="btn-reset-goals" class="btn btn-xs">
+            Reset to Auto
+          </button>
+          <div class="modal-footer-end">
+            <button type="button" id="btn-save-goals" class="btn btn-primary">
+              Apply Pedagogical Goals
             </button>
           </div>
         </div>

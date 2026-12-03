@@ -32,6 +32,9 @@ import {
   normalizeSingleFixPayload,
   extractSingleFixFromReviewPayload,
   synthesizeContextAwareFallbackFix,
+  detectLearnerAudienceFromMarkdown,
+  buildEducatorGoalsDirective,
+  executeAuditAction,
   getConnectionStatus,
   configureConnection,
   clearEphemeralCredentials,
@@ -41,6 +44,7 @@ import {
 import {
   runDeterministicAudit,
   generateDeterministicPriorKnowledge,
+  convertTokamakCataTableToDropdown,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -49,7 +53,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.7.1');
+    assert.equal(rubric.rubric_version, '0.8.0');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -2180,6 +2184,248 @@ describe('v0.7.0 LE Group Ecosystem Alignment: OLI Tokamak tables, Torus 3F+3S, 
     );
   });
 });
+
+describe('Suite 12 · v0.8.0 Multi-Domain 5-Persona Regressions, Pedagogical Goals/Steers & WCAG 2.2 AA', () => {
+  it('Persona 1 (5th-Grade Water Cycle Lesson): preserves user image URL in M2 and inline options in P4 without Bayes/frequency-tree cross-sample bleed', () => {
+    const k5Lesson = `## Target Learning Objectives
+- **LO1:** Explain how solar heating drives evaporation and cooling aloft produces cloud condensation in the 5th-grade water cycle.
+
+## Section 1: Evaporation & Cloud Formation
+When sunlight warms liquid pond water, molecules gain kinetic energy and rise as invisible water vapor.
+![img_01.png](diagrams/water-cycle-pond.png) To view vocabulary cards, [click here](https://school.org/water-vocab).
+
+## Learn by Doing 1 (LO1)
+What happens when warm, moist air rises high into cooler air?
+- A. Liquid droplets evaporate into invisible gas
+- B. Water vapor cools and condenses into tiny liquid cloud droplets *
+- C. Ice crystals melt directly into groundwater
+
+Feedback: Correct / Incorrect.`;
+
+    const audit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: k5Lesson,
+      linkedLoMarkdown: '',
+    });
+
+    const allReplacements = audit.results
+      .flatMap((r: { findings: Array<{ replacement?: string }> }) => r.findings)
+      .map((f: { replacement?: string }) => f.replacement || '')
+      .join('\n');
+
+    assert.ok(
+      !allReplacements.includes('frequency-tree.png') &&
+        !allReplacements.includes('1,000 screened adults') &&
+        !allReplacements.includes('16.9%'),
+      'Must NEVER leak Sample 3 Bayes screening or frequency-tree replacements onto K-5 science lessons',
+    );
+    assert.ok(
+      allReplacements.includes('diagrams/water-cycle-pond.png'),
+      'M2 replacement must preserve the educator’s actual diagram URL',
+    );
+    assert.ok(
+      allReplacements.includes('condenses into tiny liquid cloud droplets'),
+      'P4 replacement must reference the educator’s actual inline options',
+    );
+  });
+
+  it('Persona 2 (6th-Grade Reducing Fractions Quiz): extracts clean KCs without MCQ choice pollution and drafts domain-specific LOs offline', async () => {
+    const fractionsQuiz = `### Question 1 (Formative MCQ)
+Simplify the fraction 18/24 to lowest terms.
+- A. 9/12
+- B. 3/4 *
+- C. 6/8
+- D. All of the above
+
+Feedback: Correct / Incorrect.`;
+
+    const audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: fractionsQuiz,
+      linkedLoMarkdown: '- **LO1:** Simplify fractions to lowest terms using the greatest common factor (GCF).',
+    });
+
+    for (const kc of audit.kc_candidates) {
+      assert.ok(
+        !/^[-*]?\s*[A-D][.:)]/.test(kc.statement),
+        `MCQ choice leaked into kc_candidates: ${kc.statement}`,
+      );
+    }
+
+    const allQReplacements = audit.questions
+      .flatMap((q: { findings: Array<{ replacement?: string }> }) => q.findings)
+      .map((f: { replacement?: string }) => f.replacement || '')
+      .join('\n');
+    assert.ok(
+      !allQReplacements.includes('Asynchronous database clock drift') &&
+        !allQReplacements.includes('rubric alignment'),
+      'Must NEVER leak database clock drift or Sample 2 rubric replacements onto 6th-grade math items',
+    );
+
+    // Offline draft_los must derive LOs from the fractions stem rather than Sample 5 cluster-RCT text
+    clearEphemeralCredentials();
+    configureConnection({ proxyUrl: '' });
+    const drafted = await executeAuditAction({
+      action: 'draft_los',
+      track: 'assessment_quiz',
+      docMarkdown: fractionsQuiz,
+      rubric,
+    });
+    assert.ok(
+      drafted.candidateLosMarkdown.includes('18/24') &&
+        !drafted.candidateLosMarkdown.includes('cluster-randomized'),
+      'Offline draft_los must ground LOs in the uploaded fractions quiz rather than canned cluster-RCT text',
+    );
+    configureConnection({
+      proxyUrl: 'https://le-agent-llm-proxy.orchhapalace-hotel.workers.dev',
+    });
+  });
+
+  it('Persona 3 (BSN Clinical Sepsis Quiz): "blood culture sensitivity" never triggers Bayes cohort PK, and numeric 14.0 mL/hr never overwrites with 1.35', () => {
+    const sepsisQuiz = `## Target Learning Objectives
+- **LO1:** Prioritize Hour-1 sepsis bundle actions and calculate weight-based norepinephrine infusion rates (mL/hr).
+
+### Q1 (LO1 · Formative MCQ)
+A 70 kg septic shock patient has MAP 54 mmHg after fluid resuscitation; blood culture sensitivity results are pending. Which action takes priority?
+- A. Wait 24 hours for blood culture sensitivity report
+- B. Initiate norepinephrine titration to maintain MAP >= 65 mmHg *
+- C. Restrict IV fluids
+
+Feedback: Try again!
+
+### Q2 (LO1 · Numeric Input)
+Calculate the pump rate in mL/hr for norepinephrine 0.08 mcg/kg/min in a 70 kg patient (concentration 4 mg / 250 mL).
+Answer: 21.0
+Feedback: The answer is 21.0.`;
+
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'assessment_quiz',
+      docMarkdown: sepsisQuiz,
+      linkedLoMarkdown: '',
+    });
+    assert.ok(
+      !pkItems.some((p: { pkId: string }) => p.pkId === 'pk-cond-prob'),
+      'Microbiology "blood culture sensitivity" must NOT trigger Bayes 1,000-person cohort PK!',
+    );
+    assert.ok(
+      pkItems.some((p: { pkId: string }) => p.pkId === 'pk-clinical-calc'),
+      'Must surface clinical weight-based mL/hr dimensional-analysis prerequisite',
+    );
+
+    const audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: sepsisQuiz,
+      linkedLoMarkdown: '',
+    });
+    const q2Replacements = audit.questions[1].findings
+      .map((f: { replacement?: string }) => f.replacement || '')
+      .join('\n');
+    assert.ok(
+      q2Replacements.includes('21.0') &&
+        !q2Replacements.includes('1.35') &&
+        !q2Replacements.includes('y_hat'),
+      'Numeric replacements must preserve 21.0 and never inject Sample 2 regression residual 1.35',
+    );
+  });
+
+  it('Persona 4 & 5 (Workforce L&D + PLUS Equity Tutoring): rewrites "Staff trainers will..." on O1/O3 and honors Audience & Steer directives', () => {
+    const workforceLos = `## Hospital HIPAA Micro-Training (15-Minute Active Window)
+- **LO1:** Staff trainers will cover how to spot phishing emails, redact PHI, and configure encrypted portals.`;
+
+    const loAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: workforceLos,
+    });
+    const lo1Findings = loAudit.results.find((r: { unit: string }) => r.unit === 'lo-1')?.findings || [];
+    const o1 = lo1Findings.find((f: { check: string }) => f.check === 'O1');
+    const o3 = lo1Findings.find((f: { check: string }) => f.check === 'O3');
+    assert.ok(o1 && !String(o1.replacement).includes('Staff trainers will'), 'O1 must rewrite "Staff trainers will..." to learner-centered framing');
+    assert.ok(o3 && !String(o3.replacement).includes('Staff trainers will'), 'O3 split must strip "Staff trainers will..."');
+
+    assert.equal(detectLearnerAudienceFromMarkdown('5th grade elementary science lesson'), 'k5_elementary');
+    assert.equal(detectLearnerAudienceFromMarkdown('BSN nursing septic shock patient triage'), 'grad_clinical');
+
+    const directive = buildEducatorGoalsDirective(
+      { learnerLevel: 'k5_elementary', domain: 'Water Cycle', stakes: 'formative' },
+      'Simpler for Learners',
+      k5SampleStub(),
+    );
+    assert.ok(directive.includes('Elementary Learners') && directive.includes('Water Cycle'));
+
+    const simplerFix = synthesizeContextAwareFallbackFix(
+      `### Q1\nWhy do clouds form?\n- A. Heating\n- B. Cooling condensation *\nFeedback: Correct / Incorrect.`,
+      '',
+      {
+        checkId: 'FB-M1',
+        targetQuote: 'Feedback: Correct / Incorrect.',
+        EDUCATOR_GOALS_DIRECTIVE: directive,
+        steerInstruction: 'Simpler for Learners',
+      },
+    );
+    assert.ok(
+      simplerFix.replacement.includes('Right!') && simplerFix.replacement.includes('Cooling condensation'),
+      'Pedagogical steer + Elementary audience must calibrate feedback tone and preserve actual options',
+    );
+  });
+
+  it('converts full CMU OLI Tokamak | CustomElement | CATA | tables cleanly into valid Yes/No | CustomElement | Dropdown | tables', () => {
+    const sample6 = SAMPLE_DOCUMENTS.find((s) => s.id === 'sample-oli-tokamak-torus');
+    assert.ok(sample6);
+    const parsed = parseOliTokamakQuestions(sample6.markdown);
+    const cataItem = parsed.find((q) => q.normalizedFormat === 'cata');
+    assert.ok(cataItem);
+
+    const dropdownTable = convertTokamakCataTableToDropdown(cataItem);
+    assert.ok(dropdownTable.includes('| CustomElement | Dropdown |'));
+    assert.ok(dropdownTable.includes('| dropdown1-Choice1 | Yes |'));
+    assert.ok(dropdownTable.includes('| dropdown1-Choice2 | No |'));
+    assert.ok(dropdownTable.includes('| dropdown1-Correct | Yes |'));
+    assert.ok(dropdownTable.includes('| dropdown3-Correct | No |'));
+
+    const steered = synthesizeContextAwareFallbackFix(cataItem.rawTableMarkdown, '', {
+      checkId: 'CATA-01',
+      steerInstruction: 'Convert CATA -> Yes/No MTF',
+    });
+    assert.equal(steered.quote, cataItem.rawTableMarkdown);
+    assert.ok(steered.replacement.includes('| CustomElement | Dropdown |'));
+  });
+
+  it('enforces WCAG 2.2 Level AA CSS/HTML/JS invariants (--ink-600/--ink-800 defined, >= 28px targets, scroll-margin-top, All-4-Track KLI KCs, semantic scope="col")', () => {
+    const cssText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+    const htmlText = readFileSync(resolve(__dirname, '../../../index.html'), 'utf8');
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+
+    assert.ok(cssText.includes('--ink-600:') && cssText.includes('--ink-800:'), ':root must define --ink-600 and --ink-800');
+    assert.ok(
+      /\.go-to-fix-link\s*\{[\s\S]*?min-height:\s*28px/.test(cssText) &&
+        /\.pk-delete-btn\s*\{[\s\S]*?min-height:\s*28px/.test(cssText),
+      'WCAG 2.5.8 target size (>= 24px) must be enforced on .go-to-fix-link and .pk-delete-btn',
+    );
+    assert.ok(cssText.includes('scroll-margin-top: 88px'), 'WCAG 2.4.11 Focus Not Obscured scroll-margin-top must be present');
+
+    assert.ok(htmlText.includes('id="modal-goals"'), 'index.html must include #modal-goals');
+    assert.ok(htmlText.includes('id="doc-metrics-strip"'), 'index.html must include #doc-metrics-strip');
+    assert.ok(htmlText.includes('id="inline-hl-popover"'), 'index.html must include #inline-hl-popover');
+
+    assert.ok(
+      appJsText.includes('els.railTabKc.hidden = false'),
+      'web/app.js must unhide KLI KCs tab across all 4 tracks',
+    );
+    assert.ok(
+      appJsText.includes('<th scope="col">') && appJsText.includes('<th scope="row">'),
+      'WCAG 1.3.1 table header scope attributes must be rendered in Annotated View',
+    );
+    assert.ok(
+      appJsText.includes('captureRailFocusDescriptor') && appJsText.includes('restoreRailFocusDescriptor'),
+      'WCAG 2.4.3 keyboard focus preservation across dynamic rail re-renders must be active',
+    );
+  });
+});
+
+function k5SampleStub(): string {
+  return '5th grade water cycle evaporation condensation';
+}
+
 
 
 

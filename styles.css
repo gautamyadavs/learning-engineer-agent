@@ -14,7 +14,9 @@
 
   /* Ink & Typography — Calibrated >= 4.5:1 AA on Canvas, Elevated & Sheet */
   --ink-900: hsl(222, 36%, 11%);
+  --ink-800: hsl(222, 28%, 17%); /* 13.8:1 on sheet */
   --ink-700: hsl(220, 24%, 24%);
+  --ink-600: hsl(220, 20%, 30%); /* 8.1:1 on sheet, 7.1:1 on elevated */
   --ink-500: hsl(220, 16%, 36%); /* 5.9:1 on elevated, 6.7:1 on sheet */
   --ink-400: hsl(220, 13%, 42%); /* 4.7:1 on elevated for roadmap labels */
 
@@ -707,6 +709,7 @@ textarea {
   letter-spacing: -0.02em;
   line-height: 1.3;
   margin: 1.35em 0 0.55em;
+  scroll-margin-top: 88px;
 }
 
 .annotated-canvas h1:first-child,
@@ -773,7 +776,7 @@ textarea {
   font-weight: 700;
 }
 
-/* Grammarly-Style Inline Highlights */
+/* Grammarly-Style 4-Pillar Inline Highlights (WCAG 1.4.1 Non-Color Line Differentiation + SC 2.4.11) */
 .le-hl {
   background: var(--revise-wash);
   border-bottom: 2px solid var(--revise-line);
@@ -781,6 +784,7 @@ textarea {
   padding: 1px 3px;
   color: inherit;
   cursor: pointer;
+  scroll-margin-top: 88px;
   transition: background-color 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out);
 }
 
@@ -795,14 +799,25 @@ textarea {
   outline-offset: 2px;
 }
 
+.le-hl--blocker {
+  background: hsla(6, 85%, 52%, 0.16);
+  border-bottom: 3px double var(--revise-ink);
+}
+
 .le-hl--unverified {
   background: var(--unverified-wash);
   border-bottom: 2px dashed var(--unverified-line);
 }
 
+.le-hl--craft,
 .le-hl--minor_risk {
   background: var(--advisory-wash);
-  border-bottom: 1.5px dotted var(--advisory-line);
+  border-bottom: 2px dotted var(--advisory-line);
+}
+
+.le-hl--resolved_unverified {
+  background: var(--bg-elevated);
+  border-bottom: 2px dashed var(--ink-500);
 }
 
 .le-hl--accepted {
@@ -1453,17 +1468,31 @@ textarea {
 }
 
 .go-to-fix-link {
-  background: none;
-  border: none;
-  padding: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   font-weight: 700;
-  color: var(--brand-600);
+  color: var(--brand-700);
   cursor: pointer;
+  transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
 }
 
 .go-to-fix-link:hover {
-  text-decoration: underline;
+  background: var(--brand-50);
+  border-color: var(--brand-500);
+  text-decoration: none;
+}
+
+.go-to-fix-link:focus-visible {
+  outline: 2.5px solid var(--brand-600);
+  outline-offset: 2px;
 }
 
 /* Screenshots 3 & 4 UX: Grammarly-Style 20-Fix Shared Credit Guard & Blurred Unlock Card */
@@ -1519,14 +1548,19 @@ textarea {
   color: #111827;
 }
 
-/* Prior Knowledge Delete / Exclude Button */
+/* Prior Knowledge Delete / Exclude Button (WCAG 2.5.8 >= 28px target) */
 .pk-delete-btn {
   background: transparent;
   border: 1px solid var(--border-subtle);
   color: var(--ink-600);
-  border-radius: 5px;
-  padding: 2px 7px;
-  font-size: 11px;
+  border-radius: 6px;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2075,6 +2109,230 @@ textarea {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 4px;
+}
+
+/* ==========================================================================
+   5. v0.8.0 Pedagogical Goals, Readability Strip, Inline Popover & Steer Chips
+   ========================================================================== */
+
+.gate-banner,
+.finding-card {
+  scroll-margin-top: 88px;
+}
+
+.paper-sheet {
+  position: relative;
+}
+
+.goals-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-800);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), border-color 0.15s var(--ease-out);
+}
+
+.goals-pill:hover {
+  background: var(--brand-50);
+  border-color: var(--brand-500);
+  color: var(--brand-700);
+}
+
+.goals-pill[data-customized='true'] {
+  background: var(--brand-50);
+  border-color: hsla(214, 74%, 40%, 0.42);
+  color: var(--brand-700);
+}
+
+.goals-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand-600);
+  flex-shrink: 0;
+}
+
+.doc-metrics-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 7px 20px;
+  background: var(--bg-rail);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.75px;
+  color: var(--ink-600);
+}
+
+.doc-metrics-strip__group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.doc-metric-item strong {
+  color: var(--ink-900);
+  font-family: var(--font-mono);
+  font-size: 11.25px;
+}
+
+.doc-metric-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--unverified-bg);
+  border: 1px solid hsla(34, 88%, 42%, 0.35);
+  color: var(--unverified-ink);
+  font-weight: 600;
+}
+
+.doc-metric-ok {
+  color: var(--ready-ink);
+  font-weight: 600;
+}
+
+.pts-gain-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--ready-bg);
+  color: var(--ready-ink);
+  font-family: var(--font-mono);
+  font-size: 10.75px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.score-path-ready {
+  margin: 8px 0 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-800);
+}
+
+.score-path-ready--ready {
+  background: var(--ready-bg);
+  border-color: hsla(152, 66%, 31%, 0.3);
+  color: var(--ready-ink);
+}
+
+.steer-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 9px;
+}
+
+.steer-chips-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-600);
+  margin-right: 2px;
+}
+
+.steer-chip {
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-800);
+  font-family: var(--font-ui);
+  font-size: 11.25px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
+}
+
+.steer-chip:hover:not(:disabled) {
+  background: var(--brand-50);
+  border-color: var(--brand-500);
+  color: var(--brand-700);
+}
+
+.steer-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.steer-custom-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.steer-custom-input {
+  flex: 1 1 auto;
+  min-height: 30px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sheet);
+  color: var(--ink-900);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.inline-hl-popover {
+  position: absolute;
+  z-index: 45;
+  width: min(390px, calc(100% - 32px));
+  background: var(--bg-sheet);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card-active);
+  padding: 12px 14px;
+  font-family: var(--font-ui);
+}
+
+.inline-hl-popover__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.inline-hl-popover__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-900);
+  line-height: 1.35;
+}
+
+.inline-hl-popover__done {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-700);
+}
+
+.inline-hl-popover__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
 }
 
 /* Responsive Breakpoints */

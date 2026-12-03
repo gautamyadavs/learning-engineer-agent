@@ -26,10 +26,82 @@ const UNOBSERVABLE_VERB_MAP = [
 ];
 
 const INSTRUCTOR_FRAMING_REGEX =
-  /\b(?:instructors?\s+will|teachers?\s+will|this\s+(?:course|module)\s+(?:covers?|introduces?|teaches?)|cover\s+how\s+to|teach\s+students)\b/i;
+  /\b(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will|this\s+(?:course|module|workshop|training)\s+(?:covers?|introduces?|teaches?)|cover\s+how\s+to|teach\s+(?:students|learners|staff))\b/i;
 
 const ACTION_VERBS_FOR_COMPOUND =
-  /\b(?:write|build|design|create|critique|compare|evaluate|analyze|implement|calculate|compute|diagnose|justify|explain|formulate|derive)\b/gi;
+  /\b(?:write|build|design|create|critique|compare|evaluate|analyze|implement|calculate|compute|diagnose|justify|explain|formulate|derive|spot|rewrite|configure|audit|redact|verify)\b/gi;
+
+function extractCleanObjectivesSection(linkedLoMarkdown = '', docMarkdown = '') {
+  if (String(linkedLoMarkdown || '').trim()) {
+    return String(linkedLoMarkdown).trim();
+  }
+  const lines = String(docMarkdown || '').split('\n');
+  const collected = [];
+  let inLoSection = false;
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^#{1,4}\s*.*(?:Learning\s+Objectives?|Target\s+LOs?|Module\s+Objectives?)/i.test(t)) {
+      inLoSection = true;
+      collected.push(line);
+      continue;
+    }
+    if (inLoSection) {
+      if (/^#{1,4}\s+/.test(t) || /^\|\s*CustomElement\s*\|/i.test(t) || /^---+$/.test(t)) {
+        break;
+      }
+      // Exclude MCQ choice lines (- A. / - A:) from ever being parsed as LOs
+      if (!/^[-*•]\s*(?:\[[xX ]\]\s*)?[A-Ea-e][.:)]\s+/.test(t)) {
+        collected.push(line);
+      }
+    } else if (
+      /^[-*•]\s*\*{0,2}LO[-_\s]?\d+/i.test(t) ||
+      /^\*{0,2}Target\s+(?:Learning\s+)?Objectives?\*{0,2}\s*:/i.test(t)
+    ) {
+      collected.push(line);
+    }
+  }
+  return collected.join('\n').trim();
+}
+
+export function convertTokamakCataTableToDropdown(tq) {
+  if (!tq || !Array.isArray(tq.choices) || tq.choices.length === 0) {
+    return '';
+  }
+  const purposeVal = tq.purpose === 'summative' ? 'Summative' : 'Formative';
+  const inlinePrompts = tq.choices
+    .map((c, idx) => `(${idx + 1}) ${c.text} [dropdown${idx + 1}]`)
+    .join(' ');
+  const rows = [
+    '| CustomElement | Dropdown |',
+    '| --- | --- |',
+    `| Purpose | ${purposeVal} |`,
+    `| LO | ${tq.loText || 'LO1'} |`,
+    `| Stem | Evaluate each statement independently (Yes / No) — ${tq.stem} ${inlinePrompts} |`,
+  ];
+  tq.choices.forEach((c, idx) => {
+    const dNum = idx + 1;
+    const isYes =
+      String(tq.correctRaw || '')
+        .toLowerCase()
+        .includes(String(c.key || `Choice${dNum}`).toLowerCase()) ||
+      String(tq.correctRaw || '').toLowerCase() === `choice${dNum}`;
+    rows.push(`| dropdown${dNum}-Choice1 | Yes |`);
+    rows.push(`| dropdown${dNum}-Choice2 | No |`);
+    rows.push(`| dropdown${dNum}-Correct | ${isYes ? 'Yes' : 'No'} |`);
+    rows.push(
+      `| dropdown${dNum}-Feedback1 | ${
+        c.feedback ||
+        (isYes
+          ? 'Yes — this statement satisfies the target criterion in the prompt.'
+          : 'No — this statement violates a required condition in the prompt.')
+      } |`,
+    );
+  });
+  if (tq.hint) {
+    rows.push(`| Hint | ${tq.hint} |`);
+  }
+  return rows.join('\n');
+}
 
 export function runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown = '' }) {
   if (track === 'objectives_only') {
@@ -52,7 +124,7 @@ function analyzeObjectivesTrack(docMarkdown) {
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || /^#{1,6}\s/.test(trimmed)) continue;
-    if (/^by\s+the\s+end\s+of\s+this/i.test(trimmed)) continue;
+    if (/^(?:by\s+the\s+end\s+of\s+this|upon\s+completion\s+of\s+this)/i.test(trimmed)) continue;
 
     if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed)) {
       loCounter += 1;
@@ -62,7 +134,10 @@ function analyzeObjectivesTrack(docMarkdown) {
         rawLine: trimmed,
         text: cleanText,
       });
-    } else if (/^(?:note|preview|mechanism\s+preview|background|overview)\b[^:]*:/i.test(trimmed)) {
+    } else if (
+      /^(?:note|preview|mechanism\s+preview|background|overview)\b[^:]*:/i.test(trimmed) ||
+      /^(?:please\s+complete|read\s+chapter|submit\s+by)\b/i.test(trimmed)
+    ) {
       rawBlocks.push({
         id: `note-${rawBlocks.length + 1}`,
         rawLine: trimmed,
@@ -96,20 +171,27 @@ function analyzeObjectivesTrack(docMarkdown) {
 
     // O1: Learner-centered framing
     if (INSTRUCTOR_FRAMING_REGEX.test(b.text)) {
-      const rewritten = cleanBody
+      const strippedInstructor = cleanBody
         .replace(
-          /^(?:(?:instructors?|teachers?)\s+will\s+(?:cover|teach|introduce|present)(?:\s+how\s+to(?:\s+read)?)?|this\s+(?:course|module)\s+(?:covers?|introduces?|teaches?)(?:\s+how\s+to)?|cover\s+how\s+to(?:\s+read)?|teach\s+students(?:\s+how\s+to)?)\b/i,
-          'Interpret and diagnose',
+          /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review)(?:\s+how\s+to)?|this\s+(?:course|module|workshop|training)\s+(?:covers?|introduces?|teaches?)(?:\s+how\s+to)?|cover\s+how\s+to|teach\s+(?:students|learners|staff)(?:\s+how\s+to)?)\s*/i,
+          '',
         )
-        .replace(INSTRUCTOR_FRAMING_REGEX, 'Interpret and diagnose')
-        .replace(/^\s+/, '');
+        .trim();
+      let rewritten = '';
+      if (/^read\b/i.test(strippedInstructor)) {
+        rewritten = strippedInstructor.replace(/^read\b/i, 'Interpret and diagnose');
+      } else if (strippedInstructor.length > 3) {
+        rewritten = strippedInstructor.charAt(0).toUpperCase() + strippedInstructor.slice(1);
+      } else {
+        rewritten = `Interpret and apply ${cleanBody}`;
+      }
       findings.push({
         check: 'O1',
         status: 'revise',
         quote: b.text,
         principle: 'O1 · Learner-centered framing',
         reason:
-          'Describes instructor/course coverage rather than what the learner will be able to do (LO1, LLSS-LO-1). Reframe around observable learner performance.',
+          'Describes instructor/trainer coverage rather than what the learner will be able to do (LO1, LLSS-LO-1). Reframe around observable learner performance.',
         replacement: b.text.replace(cleanBody, rewritten),
       });
     } else {
@@ -119,7 +201,7 @@ function analyzeObjectivesTrack(docMarkdown) {
     // O2: Observable Bloom's action verb (flag both unobservable mental-state verbs AND verb-less topic/noun stubs!)
     const unobs = UNOBSERVABLE_VERB_MAP.find((u) => u.regex.test(cleanBody));
     const hasObservableVerb =
-      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor)\b/i.test(
+      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b/i.test(
         cleanBody,
       );
     const bodyWordCount = (cleanBody.match(/[A-Za-z]{2,}/g) || []).length;
@@ -154,15 +236,20 @@ function analyzeObjectivesTrack(docMarkdown) {
     const isUdlOr = /\bimplement\s+or\s+trace\b/i.test(cleanBody);
     const isCoupledPair = /\b(?:select|identify|evaluate)\s+and\s+(?:justify|explain)\b/i.test(cleanBody);
 
-    if (!isUdlOr && !isCoupledPair && (matchedVerbs.length >= 3 || commaCount >= 4)) {
-      const firstClause = cleanBody.split(/,\s*(?:and\s+)?|\s+and\s+(?=design|write|create|build)/i)[0];
+    if (!isUdlOr && !isCoupledPair && (matchedVerbs.length >= 3 || commaCount >= 3)) {
+      const baseForSplit = cleanBody.replace(
+        /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review)(?:\s+how\s+to)?\s*)/i,
+        '',
+      );
+      const firstClause = baseForSplit.split(/,\s*(?:and\s+)?|\s+and\s+(?=design|write|create|build|audit|configure)/i)[0];
+      const capFirst = firstClause.trim().charAt(0).toUpperCase() + firstClause.trim().slice(1);
       findings.push({
         check: 'O3',
         status: 'revise',
         quote: b.text,
         principle: 'O3 · Specific content & single-target granularity',
         reason: `Bundles multiple separable capabilities (${matchedVerbs.slice(0, 4).join(', ')}) into a single objective, making alignment and scoring ambiguous when a learner masters one part but not the others (LLSS2 s.43–52). Split into focused leaf objectives.`,
-        replacement: b.text.replace(cleanBody, `${firstClause.trim()}.`),
+        replacement: b.text.replace(cleanBody, `${capFirst}.`),
       });
     } else {
       met.push('O3');
@@ -376,7 +463,14 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       const fbRow =
         rawLines.find((l) => /^\s*\|\s*(?:Feedback1|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(l)) ||
         headerRow;
-      tokamakAnchors.push({ headerRow, loRow, stemRow, fbRow, hasLo: Boolean(tq.loText.trim()) });
+      tokamakAnchors.push({
+        headerRow,
+        loRow,
+        stemRow,
+        fbRow,
+        hasLo: Boolean(tq.loText.trim()),
+        tq,
+      });
 
       return [
         `### Q${i + 1}${loBadge} · ${roleBadge} ${fmtHeader}`,
@@ -468,7 +562,12 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
         } else if (qf.check === 'OE-03' && qf.quote && !docMarkdown.includes(qf.quote)) {
           qf.quote = tkAnchor.stemRow;
         } else if (qf.check === 'CATA-01' && qf.quote === tkAnchor.headerRow) {
-          qf.replacement = '| CustomElement | Dropdown |';
+          if (tkAnchor.tq?.rawTableMarkdown && docMarkdown.includes(tkAnchor.tq.rawTableMarkdown)) {
+            qf.quote = tkAnchor.tq.rawTableMarkdown;
+            qf.replacement = convertTokamakCataTableToDropdown(tkAnchor.tq);
+          } else {
+            delete qf.replacement;
+          }
         }
       }
     }
@@ -564,8 +663,11 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       0,
     );
 
-  // Extract KLI KC candidates from linked/embedded LOs (or fallback to questions) so DataShop KC-LO CSV works on Track 2!
-  const loAuditForKcs = analyzeObjectivesTrack(combinedLoText);
+  // Extract KLI KC candidates strictly from linked/embedded LO blocks (never MCQ option lines!)
+  const cleanLoSectionForTrack2 = extractCleanObjectivesSection(linkedLoMarkdown, docMarkdown);
+  const loAuditForKcs = cleanLoSectionForTrack2
+    ? analyzeObjectivesTrack(cleanLoSectionForTrack2)
+    : { kc_candidates: [] };
   const track2Kcs =
     loAuditForKcs.kc_candidates?.length > 0
       ? loAuditForKcs.kc_candidates
@@ -701,6 +803,29 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   const aotaLine = optionLines.find((l) => /\ball\s+of\s+the\s+above\b/i.test(l));
   if (aotaLine) {
     const aotaIsMarkedKey = /\*\s*$/.test(aotaLine);
+    const optLetter = aotaLine.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'D';
+    const isSampleRubricItem = /\brubric|student\s+draft\b/i.test(chunk);
+    const isSampleTelemetryItem = /\bhint_level|timestamp|DataShop\b/i.test(chunk);
+    const priorBodies = optionLines
+      .filter((l) => l !== aotaLine)
+      .map((l) =>
+        l
+          .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
+          .replace(/\*\s*$/, '')
+          .replace(/\.$/, '')
+          .trim(),
+      );
+    let aotaReplacement;
+    if (aotaIsMarkedKey) {
+      aotaReplacement = isSampleRubricItem
+        ? '- D. Synthesize rubric alignment, factual fidelity to student text, and task-focused tone before release *'
+        : priorBodies.length >= 2
+          ? `- ${optLetter}. Integrate each stated condition concurrently (${priorBodies.slice(0, 3).join('; ')}) *`
+          : undefined;
+    } else if (isSampleTelemetryItem) {
+      aotaReplacement =
+        '- D. Asynchronous database clock drift merging three hint clicks into one timestamp';
+    }
     failed.add('IWF-09');
     qFindings.push({
       check: 'IWF-09',
@@ -709,15 +834,14 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'IWF-09 · Independent alternatives (avoid "All of the above")',
       reason:
         'Recognizing just two true options lets testwise learners pick or eliminate "All of the above" without evaluating each misconception independently (Haladyna et al., 2002; MCQ Quality Coach).',
-      replacement: aotaIsMarkedKey
-        ? '- D. Synthesize rubric alignment, factual fidelity to student text, and task-focused tone before release *'
-        : '- D. Asynchronous database clock drift merging three hint clicks into one timestamp',
+      ...(aotaReplacement ? { replacement: aotaReplacement } : {}),
     });
   }
 
   // IWF-03: None of the above
   const notaLine = optionLines.find((l) => /\bnone\s+of\s+the\s+above\b/i.test(l));
   if (notaLine) {
+    const isSampleSyllabusItem = /\bsyllabus|AI\s+assistance\b/i.test(chunk);
     failed.add('IWF-03');
     qFindings.push({
       check: 'IWF-03',
@@ -725,17 +849,41 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       quote: notaLine,
       principle: 'IWF-03 · Content-bearing options (avoid "None of the above")',
       reason: 'Measures elimination rather than recognition of the defensible target rule.',
-      replacement: '- D. Disclose AI assistance on every draft and final submission per syllabus policy *',
+      ...(isSampleSyllabusItem
+        ? {
+            replacement:
+              '- D. Disclose AI assistance on every draft and final submission per syllabus policy *',
+          }
+        : {}),
     });
   }
 
   // IWF-04: Key length giveaway
   if (keyLine && distractorLines.length >= 2) {
-    const countWords = (s) => s.replace(/^[-*]\s*[A-E][.:)]\s*/i, '').replace(/\*\s*$/, '').trim().split(/\s+/).length;
+    const countWords = (s) =>
+      s
+        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
+        .replace(/\*\s*$/, '')
+        .trim()
+        .split(/\s+/).length;
     const keyWords = countWords(keyLine);
     const avgDistWords =
       distractorLines.reduce((a, d) => a + countWords(d), 0) / distractorLines.length;
     if (keyWords >= 12 && keyWords >= avgDistWords * 2.1) {
+      const isSampleDraftItem = /\bstudent\s+draft|AI\s+comment\b/i.test(chunk);
+      const keyPrefix = keyLine.match(/^[-*]\s*[A-E][.:)]\s*/i)?.[0] || '- C. ';
+      const keyBody = keyLine
+        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
+        .replace(/\*\s*$/, '')
+        .trim();
+      const trimmedBody = keyBody
+        .replace(/\s*(?:,\s*which\b|\s+because\b|\s+so\s+that\b|\s+in\s+order\s+to\b|\s*\([^)]+\)|—).*$/i, '')
+        .trim();
+      const shortenedReplacement = isSampleDraftItem
+        ? '- C. A factual error contradicting the student draft *'
+        : trimmedBody && trimmedBody.split(/\s+/).length < keyWords
+          ? `${keyPrefix}${trimmedBody} *`
+          : undefined;
       failed.add('IWF-04');
       qFindings.push({
         check: 'IWF-04',
@@ -743,7 +891,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
         quote: keyLine,
         principle: 'IWF-04 · Balanced key length and detail',
         reason: `The correct option is ${keyWords} words long while distractors average ${avgDistWords.toFixed(1)} words—a classic length-bias cue that lets learners guess the key without reading the scenario (LLSS3 s.27).`,
-        replacement: '- C. A factual error contradicting the student draft *',
+        ...(shortenedReplacement ? { replacement: shortenedReplacement } : {}),
       });
     }
   }
@@ -776,6 +924,28 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
 
   if (isBareKr) {
     const fbQuote = fbMatch.trim() || fallbackQuote;
+    const isSampleRubricFb = /\brubric\s+alignment|student\s+draft\b/i.test(chunk);
+    const cleanOptBody = (l) =>
+      l
+        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
+        .replace(/\*\s*$/, '')
+        .replace(/\.$/, '')
+        .trim();
+    const optLetterOf = (l) => l.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'Option';
+    let dynamicFbReplacement =
+      'Feedback:\n- Correct key: Explains why verifying rubric alignment, text accuracy, and task tone protects feedback validity.\n- Distractors: Explains which essential check is omitted when checking only one dimension in isolation.';
+    if (!isSampleRubricFb && optionLines.length >= 2) {
+      const effectiveKey = keyLine || optionLines[0];
+      const otherOpts = optionLines.filter((l) => l !== effectiveKey);
+      dynamicFbReplacement = [
+        'Feedback:',
+        `- ${optLetterOf(effectiveKey)} (Correct): "${cleanOptBody(effectiveKey)}" satisfies the governing domain rule and prompt conditions.`,
+        ...otherOpts.map(
+          (d) =>
+            `- ${optLetterOf(d)} (Incorrect): "${cleanOptBody(d)}" overlooks a required condition or applies a partial/confusable rule.`,
+        ),
+      ].join('\n');
+    }
     qFindings.push({
       check: 'FB-M1',
       status: 'revise',
@@ -783,8 +953,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'FB-M1 · Elaborated feedback beyond bare right/wrong (KR)',
       reason:
         'Bare "Correct / Incorrect" verification fails to repair distractor misconceptions or neutralize the MCQ negative suggestion effect (Van der Kleij et al., 2015; Roediger & Marsh, 2005).',
-      replacement:
-        'Feedback:\n- Correct key: Explains why verifying rubric alignment, text accuracy, and task tone protects feedback validity.\n- Distractors: Explains which essential check is omitted when checking only one dimension in isolation.',
+      replacement: fbMatch.trim() ? dynamicFbReplacement : `${fbQuote}\n${dynamicFbReplacement}`,
     });
     qFindings.push({
       check: 'FB-M2',
@@ -853,9 +1022,11 @@ function evaluateCataChunk(chunk, fallbackQuote, role, qMet, qFindings) {
       quote: fallbackQuote,
       principle: 'CATA-01 · Discourage Check-All-That-Apply in early formative practice',
       reason:
-        'Dichotomous CATA items harshly penalize partial mastery (4/5 right = 0 pts) and trap novices across 2^k - 1 combinations (Brassil & Couch, 2019; LLSS3 s.28–29). Convert to a Multiple True–False (MTF) Yes/No matrix so each visual pattern gives independent verification.',
+        'Dichotomous CATA items harshly penalize partial mastery (4/5 right = 0 pts) and trap novices across 2^k - 1 combinations (Brassil & Couch, 2019; LLSS3 s.28–29). Convert to a Multiple True–False (MTF) Yes/No matrix so each statement gives independent verification.',
       repairAction: 'convert_cata_to_mtf',
-      replacement: fallbackQuote.replace(/Check All That Apply/i, 'Multiple True–False (Yes/No per pattern · LBD_TAF)'),
+      replacement: /Check All That Apply/i.test(fallbackQuote)
+        ? fallbackQuote.replace(/Check All That Apply/i, 'Multiple True–False (Yes/No per statement · LBD_TAF)')
+        : undefined,
     });
   } else {
     qMet.push('CATA-01');
@@ -882,7 +1053,7 @@ function evaluateCataChunk(chunk, fallbackQuote, role, qMet, qFindings) {
       principle: 'CATA-03 · Non-punitive partial credit rule',
       reason:
         'All-or-nothing (0/1) CATA scoring erases partial conceptual knowledge and induces defensive under-selection (Brassil & Couch, 2019; NCSBN, 2023).',
-      replacement: 'Scoring: Option-level partial credit (+0.25 per accurately evaluated pattern, floored at 0).',
+      replacement: 'Scoring: Option-level partial credit (+1/k per accurately evaluated statement, floored at 0).',
     });
   } else {
     qMet.push('CATA-03');
@@ -904,6 +1075,26 @@ function evaluateCataChunk(chunk, fallbackQuote, role, qMet, qFindings) {
 
   const bareCataFb = chunk.match(/Feedback:\s*Incorrect[^\n]*/i)?.[0];
   if (bareCataFb) {
+    const isSampleResidualCata = /\bheteroscedastic|funnel\s+spread|residual\b/i.test(chunk);
+    const cataBoxes = Array.from(chunk.matchAll(/^[-*]\s*\[([xX\s])\]\s*(.+)$/gm)).map((m) => ({
+      checked: m[1].toLowerCase() === 'x',
+      label: m[2].trim(),
+    }));
+    const cataFbReplacement = isSampleResidualCata
+      ? 'Feedback (per statement):\n- Funnel spread (Yes): Indicates heteroscedasticity (non-constant error variance).\n- Curved U-shape (Yes): Indicates non-linearity.\n- Random horizontal cloud (No): Indicates healthy homoscedastic linear fit.\n- High-leverage outlier (Yes): Indicates influential observation risk.'
+      : cataBoxes.length > 0
+        ? [
+            'Feedback (per statement):',
+            ...cataBoxes.map(
+              (b) =>
+                `- ${b.label} (${b.checked ? 'Yes' : 'No'}): ${
+                  b.checked
+                    ? 'Applies — satisfies the target criterion in the prompt.'
+                    : 'Does not apply — violates or omits a required condition.'
+                }`,
+            ),
+          ].join('\n')
+        : 'Feedback (per statement): Explain why each true statement applies and which condition each foil violates.';
     qFindings.push({
       check: 'FB-C1',
       status: 'revise',
@@ -911,8 +1102,7 @@ function evaluateCataChunk(chunk, fallbackQuote, role, qMet, qFindings) {
       principle: 'FB-C1 · Proposition-level diagnostic feedback per option',
       reason:
         'Combination-level "Incorrect — try again!" leaves learners guessing which checkbox failed. Provide statement-level feedback for every option.',
-      replacement:
-        'Feedback (per statement):\n- Funnel spread (Yes): Indicates heteroscedasticity (non-constant error variance).\n- Curved U-shape (Yes): Indicates non-linearity.\n- Random horizontal cloud (No): Indicates healthy homoscedastic linear fit.\n- High-leverage outlier (Yes): Indicates influential observation risk.',
+      replacement: cataFbReplacement,
     });
   } else {
     qMet.push('FB-C1');
@@ -925,8 +1115,12 @@ function evaluateNumericChunk(chunk, fallbackQuote, qMet, qFindings) {
   qMet.push('S3', 'NUM-01', 'NUM-03', 'NUM-05');
   qFindings.push({ check: 'NUM-04', status: 'not_applicable', reason: 'Plain scalar numeric entry.' });
 
+  const isSampleResidualNum = /\b2\.5\s*\(\s*3\.3\s*\)|\b1\.35\b/.test(chunk);
+  const ansQuote = chunk.match(/Answer:\s*[^\n]+/i)?.[0] || fallbackQuote;
+  const parsedAnsScalar =
+    chunk.match(/Answer:\s*([-+]?\d+(?:\.\d+)?(?:\s*[a-zA-Z%/]+)?)/i)?.[1]?.trim() || 'the target value';
+
   if (!/\bround|decimal\s+places|significant\s+figures|tolerance|\±|\+\/-/i.test(chunk)) {
-    const ansQuote = chunk.match(/Answer:\s*[^\n]+/i)?.[0] || fallbackQuote;
     qFindings.push({
       check: 'NUM-02',
       status: 'revise',
@@ -934,7 +1128,9 @@ function evaluateNumericChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'NUM-02 · Stated rounding precision & grading tolerance band',
       reason:
         'Decimal answer omits rounding instructions in the prompt and lacks an acceptance tolerance window (e.g., ±0.02), risking construct-irrelevant rejections from intermediate rounding (LLSS3 s.32; Sangwin, 2013).',
-      replacement: 'Answer: 1.35 (Prompt: "Round to 2 decimal places"; Grading tolerance: ±0.02)',
+      replacement: isSampleResidualNum
+        ? 'Answer: 1.35 (Prompt: "Round to 2 decimal places"; Grading tolerance: ±0.02)'
+        : `${ansQuote.trim()} (Prompt: "Round final answer to 1–2 decimal places"; Grading tolerance: ±2%)`,
     });
   } else {
     qMet.push('NUM-02');
@@ -947,15 +1143,18 @@ function evaluateNumericChunk(chunk, fallbackQuote, qMet, qFindings) {
       status: 'revise',
       quote: bareNumFb,
       principle: 'FB-N1 · Concise step-structured worked setup',
-      reason: 'Revealing a bare scalar ("1.35") does not show learners which substitution step diverged (Shute, 2008; ASSISTments).',
-      replacement:
-        'Feedback:\n- Worked steps: y_hat = 2.5(3.3) + 1.4 = 9.65, so e = y - y_hat = 11.0 - 9.65 = +1.35.\n- Common error (-1.35): Subtracting y_i from y_hat_i reverses the residual sign.\n- Common error (2.75): Omitting the +1.4 intercept.',
+      reason: 'Revealing a bare scalar does not show learners which substitution or unit-conversion step diverged (Shute, 2008; ASSISTments).',
+      replacement: isSampleResidualNum
+        ? 'Feedback:\n- Worked steps: y_hat = 2.5(3.3) + 1.4 = 9.65, so e = y - y_hat = 11.0 - 9.65 = +1.35.\n- Common error (-1.35): Subtracting y_i from y_hat_i reverses the residual sign.\n- Common error (2.75): Omitting the +1.4 intercept.'
+        : `Feedback:\n- Worked steps: Substitute the given values from the prompt step-by-step with explicit units to arrive at ${parsedAnsScalar}.\n- Common error check: Verify unit conversions and round only at the final step rather than intermediate steps.`,
     });
     qFindings.push({
       check: 'FB-N2',
       status: 'revise',
       principle: 'FB-N2 · Targeted buggy-value misconception branches',
-      reason: 'Add targeted error branches for sign reversal (-1.35) and omitted intercept (2.75) (Brown & Burton, 1978; LLSS3 s.32).',
+      reason: isSampleResidualNum
+        ? 'Add targeted error branches for sign reversal (-1.35) and omitted intercept (2.75) (Brown & Burton, 1978; LLSS3 s.32).'
+        : 'Add targeted error branches for predictable unit-conversion, sign, or intermediate-rounding mistakes (Brown & Burton, 1978; LLSS3 s.32).',
     });
   } else {
     qMet.push('FB-N1', 'FB-N2');
@@ -985,6 +1184,8 @@ function evaluateOrderingChunk(chunk, fallbackQuote, qMet, qFindings) {
   const isDragOnly = /\bDrag\s+cards\s+with\s+mouse\b/i.test(chunk);
   if (hasTransitionLeak || isDragOnly) {
     const leakQuote = chunk.match(/1\.\s*First,[^\n]+/)?.[0] || fallbackQuote;
+    const isSamplePowerOrd = /\beffect\s+size|power\s+analysis\b/i.test(chunk);
+    const cleanedOrdLine = leakQuote.replace(/\b(?:First|Finally),\s*/i, '');
     qFindings.push({
       check: 'ORD-05',
       status: 'revise',
@@ -992,7 +1193,11 @@ function evaluateOrderingChunk(chunk, fallbackQuote, qMet, qFindings) {
       principle: 'ORD-05 · Remove discourse giveaways & add WCAG 2.2 SC 2.5.7 non-drag controls',
       reason:
         'Discourse markers ("First,", "Finally,") give away positions by surface grammar alone, and mouse-only drag-and-drop violates WCAG 2.2 Level AA SC 2.5.7 (Dragging Movements) and LLSS3 s.30.',
-      replacement: '1. Specify the minimum practically meaningful effect size (delta) based on domain context.',
+      replacement: isSamplePowerOrd
+        ? '1. Specify the minimum practically meaningful effect size (delta) based on domain context.'
+        : cleanedOrdLine !== leakQuote
+          ? `${cleanedOrdLine.charAt(0).toUpperCase()}${cleanedOrdLine.slice(1)}`
+          : undefined,
     });
   } else {
     qMet.push('ORD-05');
@@ -1002,7 +1207,7 @@ function evaluateOrderingChunk(chunk, fallbackQuote, qMet, qFindings) {
     check: 'FB-R1',
     status: 'revise',
     principle: 'FB-R1 · Precondition rationale for sequence',
-    reason: 'Explain why effect size, alpha/power, and variance must be defined before sample-size computation rather than printing "1, 2, 3, 4".',
+    reason: 'Explain why earlier steps establish required preconditions before downstream steps rather than printing bare order numbers.',
   });
   qFindings.push({
     check: 'FB-R2',
@@ -1086,6 +1291,7 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
     alignFindings.push({ check: 'A5', status: 'unverified', reason: 'Cannot verify scoring alignment without rubric.' });
   } else if (hasCircularAdjectives) {
     const circQuote = chunk.match(/\|\s*4\s*-\s*Excellent[^\n]+/i)?.[0] || fallbackQuote;
+    const isSampleResidualOe = /\bresidual|heteroscedastic\b/i.test(chunk);
     qFindings.push(
       {
         check: 'S3',
@@ -1094,8 +1300,9 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
         principle: 'S3 / OE-06 · Replace circular evaluative adjectives with inspectable criteria',
         reason:
           'Describing Level 4 as "excellent insight" and Level 3 as "good insight" gives graders and learners zero observable features to inspect (Brookhart, 2018; AS-04).',
-        replacement:
-          '| 4 - Complete | Accurately names the residual pattern (e.g., funnel heteroscedasticity), links it to non-constant error variance, and justifies a matching remedy (log transform or robust SEs). |',
+        replacement: isSampleResidualOe
+          ? '| 4 - Complete | Accurately names the residual pattern (e.g., funnel heteroscedasticity), links it to non-constant error variance, and justifies a matching remedy (log transform or robust SEs). |'
+          : '| 4 - Complete | States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies. |',
       },
       {
         check: 'OE-06',
@@ -1449,6 +1656,31 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       const missingSelfCheckLine = body.match(/^Self-Check\s+Guidance:\s*None\s+provided[^\n]*/im)?.[0];
       if (bareFbLine) {
         const isTelemetryItem = /\bRun\s+Circuit\s+Test|tool_message\b/i.test(body);
+        const isBayesScreeningItem = /\bbase[- ]rate|false[- ]positive|16\.9%|98\s+false\b/i.test(body);
+        const inlineOpts = body
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => /^[-*]\s*[A-E][.:)]/i.test(l));
+        const inlineKey = inlineOpts.find((l) => /\*\s*$|\(correct\)/i.test(l)) || inlineOpts[0];
+        const cleanInlineOpt = (l) =>
+          l
+            .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
+            .replace(/\*\s*$/, '')
+            .replace(/\.$/, '')
+            .trim();
+        const inlineLetter = (l) => l.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'Option';
+        const dynamicInlineFb =
+          inlineOpts.length >= 2 && inlineKey
+            ? `Feedback: **${inlineLetter(inlineKey)} (Correct):** "${cleanInlineOpt(inlineKey)}" applies the section's core mechanism accurately. ` +
+              inlineOpts
+                .filter((l) => l !== inlineKey)
+                .map(
+                  (d) =>
+                    `**${inlineLetter(d)} (Incorrect):** "${cleanInlineOpt(d)}" overlooks a key condition from the worked explanation.`,
+                )
+                .join(' ')
+            : 'Feedback: Explain why the correct choice satisfies the governing mechanism and why each distractor fails.';
+
         pFindings.push({
           check: 'P4',
           status: 'revise',
@@ -1458,9 +1690,12 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
             'Bare "Correct / Incorrect" verification (KR) leaves distractor misconceptions unrepaired; explain why the key holds and why each distractor fails (Mertens et al., 2022; Shute, 2008; CP-06).',
           replacement: isTelemetryItem
             ? 'Feedback: **A (Correct):** Pairs the committed `SAI` (`tool_message`) with `tutor_message` evaluation, `kc_id`, and `bug_tag`. **B (Incorrect):** Overwriting `input` with `"INCORRECT"` loses what action the learner took. **C (Incorrect):** Uncommitted cursor movement is UI noise, not evaluated attempts.'
-            : 'Feedback: **A (Incorrect):** 90% is 1 − false-positive rate, ignoring the 2% base rate. **B (Correct):** 20 true positives out of 20 + 98 = 118 total positive tests yields 16.9%. **C (Incorrect):** 2.0% is the un-updated prior prevalence. **D (Incorrect):** Divide by all 118 positives (20 + 98), not 98 false positives alone.',
+            : isBayesScreeningItem
+              ? 'Feedback: **A (Incorrect):** 90% is 1 − false-positive rate, ignoring the 2% base rate. **B (Correct):** 20 true positives out of 20 + 98 = 118 total positive tests yields 16.9%. **C (Incorrect):** 2.0% is the un-updated prior prevalence. **D (Incorrect):** Divide by all 118 positives (20 + 98), not 98 false positives alone.'
+              : dynamicInlineFb,
         });
       } else if (missingSelfCheckLine) {
+        const isBayesSelfCheck = /\b995\s+healthy|false\s+positives?|base[- ]rate\b/i.test(body);
         pFindings.push({
           check: 'P4',
           status: 'revise',
@@ -1468,8 +1703,9 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
           principle: 'P4 · Explanatory misconception feedback & open self-check anchors',
           reason:
             'Open "Submit and Compare" explanation prompt omits self-check criteria or an exemplar response, leaving learners unable to calibrate their reasoning (Sadler, 1989; Hattie & Timperley, 2007; CP-06).',
-          replacement:
-            'Self-Check Criteria: Verify your explanation (1) compares the small group of true cases (~5 per 1,000) against the ~50 false positives from the 995 healthy patients, and (2) explains why ~50 false positives outnumber 5 true positives (~9% true-positive share).',
+          replacement: isBayesSelfCheck
+            ? 'Self-Check Criteria: Verify your explanation (1) compares the small group of true cases (~5 per 1,000) against the ~50 false positives from the 995 healthy patients, and (2) explains why ~50 false positives outnumber 5 true positives (~9% true-positive share).'
+            : `${missingSelfCheckLine.trim()}\nSelf-Check Criteria: Verify your response (1) names the governing concept or process from this section, (2) cites specific evidence from the scenario, and (3) explains how changing the key condition changes the outcome.`,
         });
       } else {
         pMet.push('P4');
@@ -1479,15 +1715,20 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       const allAboveOpt = body.match(/^[-*]\s*[A-E][.:)]\s*All\s+of\s+the\s+above[^\n]*/im)?.[0];
       const hasMcqOptions = /^\s*[-*]\s*[A-E][.:)]/m.test(body) || /\|\s*\*\*Choice\s+A\*\*/i.test(body);
       if (allAboveOpt) {
+        const isBayesP5 = /\bfalse\s+positives?|118\s+positive|base[- ]rate\b/i.test(body);
         pFindings.push({
           check: 'P5',
           status: 'revise',
           quote: allAboveOpt.trim(),
           principle: 'P5 · Embedded formative prompt & option craft',
           reason:
-            '"All of the above" undermines diagnostic formative value and creates logical contradictions with single-value numerical choices; replace with a specific misconception distractor (MCQ-Coach, AS-02).',
-          replacement:
-            '- D. 20.4%, dividing 20 true positives by 98 false positives instead of all 118 positive tests',
+            '"All of the above" undermines diagnostic formative value and creates logical contradictions with single-value choices; replace with a specific misconception distractor (MCQ-Coach, AS-02).',
+          ...(isBayesP5
+            ? {
+                replacement:
+                  '- D. 20.4%, dividing 20 true positives by 98 false positives instead of all 118 positive tests',
+              }
+            : {}),
         });
       } else if (hasMcqOptions) {
         pMet.push('P5');
@@ -1538,6 +1779,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
   )?.[0] || docMarkdown.match(/[^\n]*(?:see|compare.*with)\s+Figure\s+[\d.]+\s+at\s+the\s+bottom\s+of\s+the\s+appendix[^\n]*/i)?.[0];
 
   if (contiguitySplitLine) {
+    const isBayesVideo = /\bbase[- ]rate|frequency\s+tree\b/i.test(docMarkdown);
     secFindings.push({
       check: 'M1',
       status: 'revise',
@@ -1545,8 +1787,9 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       principle: 'M1 · Multimedia coherence, chunking & spatial contiguity',
       reason:
         'Separating narration from a diagram placed "at the bottom of the appendix" induces split-attention load, and the video lacks captions/transcript (Mayer, 2021; Noetel et al., 2022; CP-05 & CP-07). Place visuals adjacent to their explanation and include synchronized captions (captions are exempt from Redundancy penalties).',
-      replacement:
-        '[Video Walkthrough: Base-Rate Neglect (4:15, with synchronized closed captions & inline transcript)](https://example.org/video/base-rate) Trace each branch directly in the frequency tree above as you watch.',
+      replacement: isBayesVideo
+        ? '[Video Walkthrough: Base-Rate Neglect (4:15, with synchronized closed captions & inline transcript)](https://example.org/video/base-rate) Trace each branch directly in the frequency tree above as you watch.'
+        : `${contiguitySplitLine.trim().replace(/\s*at\s+the\s+bottom\s+of\s+the\s+appendix\.?/i, ' directly beside this explanation (with synchronized closed captions & inline transcript).')}`,
     });
   } else {
     secMet.push('M1');
@@ -1563,6 +1806,10 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
 
   if (a11yImageClickHereLine) {
     const isTelemetryDiagram = /telemetry-pipeline/i.test(a11yImageClickHereLine);
+    const isFrequencyTreeDiagram = /frequency-tree/i.test(a11yImageClickHereLine);
+    const actualImgUrl =
+      a11yImageClickHereLine.match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1] || 'diagram.png';
+    const actualClickHereUrl = a11yImageClickHereLine.match(/\[click\s+here\]\(([^)]+)\)/i)?.[1];
     secFindings.push({
       check: 'M2',
       status: 'revise',
@@ -1572,7 +1819,13 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
         'Uses raw filename alt text instead of conveying the diagram\'s pedagogical structure for screen-reader users (WCAG 2.2 SC 1.1.1) and uses non-descriptive "click here" link text (SC 2.4.4, CAST UDL 3.0).',
       replacement: isTelemetryDiagram
         ? '![DataShop telemetry flow from problem load (context_message) to committed learner SAI (tool_message) and KC evaluation (tutor_message)](diagrams/telemetry-pipeline.png) Consult the [DataShop Tutor Transaction CSV Specification](https://example.org/datashop-schema).'
-        : '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).',
+        : isFrequencyTreeDiagram
+          ? '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).'
+          : `![Diagram illustrating the key stages, labels, and directional relationships explained in this lesson section](${actualImgUrl})${
+              actualClickHereUrl
+                ? ` Consult the [Lesson Reference Resource](${actualClickHereUrl}).`
+                : ''
+            }`,
     });
   } else if (uncaptionedMediaOnly) {
     secFindings.push({
@@ -1608,7 +1861,10 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     0,
   );
 
-  const loAuditForLessonKcs = analyzeObjectivesTrack(`${linkedLoMarkdown}\n${docMarkdown}`);
+  const cleanLoSectionForTrack3 = extractCleanObjectivesSection(linkedLoMarkdown, docMarkdown);
+  const loAuditForLessonKcs = cleanLoSectionForTrack3
+    ? analyzeObjectivesTrack(cleanLoSectionForTrack3)
+    : { kc_candidates: [] };
   const track3Kcs =
     loAuditForLessonKcs.kc_candidates?.length > 0
       ? loAuditForLessonKcs.kc_candidates
@@ -1625,7 +1881,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.7.1 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -1902,7 +2158,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.5.0 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.8.0 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -1929,7 +2185,7 @@ export function generateDeterministicPriorKnowledge({
 
   const rules = [
     {
-      test: /\bBayes|posterior|sensitivity|specificity|prevalence|false[- ]positive\b/i,
+      test: /\b(?:Bayes|posterior|specificity|prevalence|false[- ]positive|diagnostic\s+sensitivity|\d+%\s+sensitivity)\b/i,
       pkId: 'pk-cond-prob',
       statement: 'Convert percentages (e.g., 1% prevalence, 90% sensitivity) into counts out of a 1,000-person cohort and distinguish P(A|B) from P(B|A)',
       kliMapped: 'skill',
@@ -1937,12 +2193,36 @@ export function generateDeterministicPriorKnowledge({
       whyNeeded: 'Constructing natural-frequency trees and updating posterior probabilities assumes fluency with base-rate counts and conditional ratios.',
     },
     {
-      test: /\btrue\s+positives?|false\s+positives?|screening\b/i,
+      test: /\b(?:true\s+positives?|false\s+positives?|screening\s+test|base[- ]rate)\b/i,
       pkId: 'pk-2x2-confusion',
       statement: 'Distinguish true positives, false positives, true negatives, and false negatives in binary classification',
       kliMapped: 'fact',
       unit: 'Learn by Doing 1',
       whyNeeded: 'Summing all positive test outcomes in the Bayes denominator requires separating true detections from false alarms.',
+    },
+    {
+      test: /\b(?:mcg\/kg\/min|mL\/hr|bolus|vasopressor|norepinephrine|crystalloid|septic\s+shock)\b/i,
+      pkId: 'pk-clinical-calc',
+      statement: 'Convert patient mass (kg) and medication concentrations (mg/mL ↔ mcg/mL) into IV infusion pump rates (mL/hr)',
+      kliMapped: 'skill',
+      unit: track === 'objectives_only' ? 'LO2' : 'Clinical Calculation',
+      whyNeeded: 'Weight-based resuscitation boluses and vasopressor titrations require rapid, error-free dimensional analysis.',
+    },
+    {
+      test: /\b(?:numerator|denominator|equivalent\s+fractions?|greatest\s+common\s+factor|\bGCF\b|simplify\s+fractions?)\b/i,
+      pkId: 'pk-mult-factors',
+      statement: 'Recall whole-number multiplication facts and list factor pairs to identify common divisors of two integers',
+      kliMapped: 'skill',
+      unit: track === 'objectives_only' ? 'LO1' : 'Assessment Q1',
+      whyNeeded: 'Reducing fractions to lowest terms requires dividing both numerator and denominator by a shared factor > 1.',
+    },
+    {
+      test: /\b(?:evaporation|condensation|precipitation|transpiration|water\s+cycle)\b/i,
+      pkId: 'pk-states-matter',
+      statement: 'Distinguish liquid water, solid ice, and invisible water vapor (gas) and relate heating/cooling to phase changes',
+      kliMapped: 'principle',
+      unit: 'Lesson Activity',
+      whyNeeded: 'Tracing evaporation and cloud condensation presupposes distinguishing liquid droplets from gaseous water vapor.',
     },
     {
       test: /\bcontext_message|tool_message|tutor_message|xAPI|JSON\b/i,
@@ -1977,7 +2257,7 @@ export function generateDeterministicPriorKnowledge({
       whyNeeded: 'Classifying instructional tasks by KLI category assumes baseline familiarity with KLI terminology.',
     },
     {
-      test: /\bR\s+or\s+Python|script|code|trace\b/i,
+      test: /\b(?:R\s+or\s+Python|Python|JavaScript|SQL|starter\s+code|execution\s+trace|script\s+output)\b/i,
       pkId: 'pk-script-syntax',
       statement: 'Read basic Python/R function calls, data-frame indexing, and plotting output without syntax scaffolding',
       kliMapped: 'skill',

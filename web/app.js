@@ -31,6 +31,7 @@ import {
   configureConnection,
   clearEphemeralCredentials,
   executeAuditAction,
+  detectLearnerAudienceFromMarkdown,
 } from './ai-service.js';
 import { getCheckGuidance } from './check-guidance.js';
 import {
@@ -52,6 +53,12 @@ const state = {
   expandedImpactTiers: new Set(), // 'high' | 'medium' | 'low' drawers expanded beyond Top 3
   editingFindingId: null, // finding id currently open in inline Edit Fix drawer
   generatingFindingIds: new Set(), // finding ids currently calling AI Write Fix API
+  educatorGoals: {
+    learnerLevel: 'auto',
+    domain: '',
+    stakes: 'formative',
+  },
+  inlinePopoverFindingId: null,
   versions: [], // [{ id, label, title, markdown, linkedLoMarkdown, sampleOriginId? }]
   currentVersionIdx: 0,
   auditPayload: null,
@@ -74,6 +81,7 @@ const state = {
 
 let activeModalEl = null;
 let lastModalTriggerEl = null;
+let lastInlinePopoverTriggerEl = null;
 
 // --- DOM Elements ---
 const els = {
@@ -121,9 +129,12 @@ const els = {
 
   paperDropzone: document.getElementById('paper-dropzone'),
   dropzoneStrip: document.getElementById('dropzone-strip'),
+  docMetricsStrip: document.getElementById('doc-metrics-strip'),
   docTitleInput: document.getElementById('doc-title-input'),
   tabViewAnnotated: document.getElementById('tab-view-annotated'),
   tabViewEdit: document.getElementById('tab-view-edit'),
+  btnOpenGoals: document.getElementById('btn-open-goals'),
+  goalsPillLabel: document.getElementById('goals-pill-label'),
   editorPanelWrap: document.getElementById('editor-panel-wrap'),
   versionSelect: document.getElementById('version-select'),
   btnExportBrief: document.getElementById('btn-export-brief'),
@@ -131,6 +142,7 @@ const els = {
   samplePicker: document.getElementById('sample-picker'),
   markdownEditor: document.getElementById('markdown-editor'),
   annotatedCanvas: document.getElementById('annotated-canvas'),
+  inlineHlPopover: document.getElementById('inline-hl-popover'),
 
   auditProgressCard: document.getElementById('audit-progress-card'),
   auditProgressTitle: document.getElementById('audit-progress-title'),
@@ -146,6 +158,7 @@ const els = {
   scoreSplitLine: document.getElementById('score-split-line'),
   btnAuditPk: document.getElementById('btn-audit-pk'),
   scoreSummaryText: document.getElementById('score-summary-text'),
+  scorePathReady: document.getElementById('score-path-ready'),
   dimensionBars: document.getElementById('dimension-bars'),
 
   railTabs: Array.from(document.querySelectorAll('.rail-tab')),
@@ -176,6 +189,14 @@ const els = {
   btnClearCreds: document.getElementById('btn-clear-creds'),
   btnSaveConn: document.getElementById('btn-save-conn'),
 
+  modalGoals: document.getElementById('modal-goals'),
+  btnCloseGoalsModal: document.getElementById('btn-close-goals-modal'),
+  selectGoalsAudience: document.getElementById('select-goals-audience'),
+  inputGoalsDomain: document.getElementById('input-goals-domain'),
+  selectGoalsStakes: document.getElementById('select-goals-stakes'),
+  btnResetGoals: document.getElementById('btn-reset-goals'),
+  btnSaveGoals: document.getElementById('btn-save-goals'),
+
   toastRegion: document.getElementById('toast-region'),
 };
 
@@ -201,6 +222,10 @@ function bindLockScreenEvents() {
     const showing = els.pilotPasscodeInput.type === 'text';
     els.pilotPasscodeInput.type = showing ? 'password' : 'text';
     els.btnTogglePasscodeVis.setAttribute('aria-pressed', String(!showing));
+    els.btnTogglePasscodeVis.setAttribute(
+      'aria-label',
+      showing ? 'Show passcode characters' : 'Hide passcode characters',
+    );
     els.btnTogglePasscodeVis.textContent = showing ? 'Show' : 'Hide';
     els.pilotPasscodeInput.focus();
   });
@@ -222,6 +247,7 @@ function bindLockScreenEvents() {
       els.pilotPasscodeInput.value = '';
       els.pilotPasscodeInput.type = 'password';
       els.btnTogglePasscodeVis.setAttribute('aria-pressed', 'false');
+      els.btnTogglePasscodeVis.setAttribute('aria-label', 'Show passcode characters');
       els.btnTogglePasscodeVis.textContent = 'Show';
       await unlockAndMountStudio();
       showToast('Pilot Studio unlocked. Passcode active in tab memory.', 'success');
@@ -455,6 +481,7 @@ async function triggerAudit(actionType = 'review') {
       docMarkdown: v.markdown,
       linkedLoMarkdown: v.linkedLoMarkdown,
       rubric: state.rubric,
+      educatorGoals: state.educatorGoals,
     });
 
     state.auditPayload = payload;
@@ -662,11 +689,165 @@ function recomputeDeterministicScore() {
     expectedUnitsByType: state.auditPayload.expectedUnitsByType || {},
     unitResults: state.auditPayload.results || [],
     questions: state.auditPayload.questions || [],
-    feedbackWithheldForSecureExam: Boolean(state.auditPayload.feedbackWithheldForSecureExam),
+    feedbackWithheldForSecureExam: Boolean(
+      state.auditPayload.feedbackWithheldForSecureExam ||
+        state.educatorGoals?.stakes === 'high_stakes_exam',
+    ),
     referenceOnlyResource: Boolean(state.auditPayload.referenceOnlyResource),
     omittedClaimedAssessment: Boolean(state.auditPayload.omittedClaimedAssessment),
     priorKnowledgeAudit: state.pkAudit,
   });
+
+  hydrateFindingPointGains();
+}
+
+function hydrateFindingPointGains() {
+  if (!state.scoreOutput) return;
+  const checkMap = new Map(
+    (state.scoreOutput.checkBreakdowns || []).map((c) => [c.checkId, c]),
+  );
+  const qMap = new Map(
+    (state.scoreOutput.questionBreakdowns || []).map((q) => [q.questionId, q]),
+  );
+
+  for (const f of state.findings) {
+    if (f.status === 'minor_risk') {
+      f.estimatedPointGain = 0;
+      continue;
+    }
+    const cb = checkMap.get(f.check);
+    if (cb && cb.unitsApplicable > 0) {
+      f.estimatedPointGain = Number(
+        Math.max(0, cb.pointsAvailable / cb.unitsApplicable).toFixed(1),
+      );
+      continue;
+    }
+    const qb = qMap.get(f.unit);
+    if (qb) {
+      if (/^FB-/i.test(f.check) && qb.feedbackChecksApplicable > 0) {
+        f.estimatedPointGain = Number(
+          Math.max(0, qb.feedbackPointsAvailable / qb.feedbackChecksApplicable).toFixed(1),
+        );
+      } else if (qb.itemChecksApplicable > 0) {
+        f.estimatedPointGain = Number(
+          Math.max(0, qb.itemPointsAvailable / qb.itemChecksApplicable).toFixed(1),
+        );
+      } else {
+        f.estimatedPointGain = 0;
+      }
+      continue;
+    }
+    f.estimatedPointGain = f.checkPoints > 0 ? Number(f.checkPoints.toFixed(1)) : 0;
+  }
+}
+
+function countWordSyllables(word) {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return 1;
+  if (clean.length <= 3) return 1;
+  const stripped = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
+  const groups = stripped.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, groups ? groups.length : 1);
+}
+
+function estimateReadingGradeLevel(markdown) {
+  const prose = String(markdown || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\|.*\|$/gm, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_>`~]/g, ' ');
+  const words = prose.match(/[A-Za-z]{2,}/g) || [];
+  if (words.length < 12) return null;
+  const sentences = Math.max(
+    1,
+    (prose.match(/[.!?]+(?:\s|$)|\n+/g) || []).filter(Boolean).length,
+  );
+  const syllables = words.reduce((acc, w) => acc + countWordSyllables(w), 0);
+  const fk = 0.39 * (words.length / sentences) + 11.8 * (syllables / words.length) - 15.59;
+  return Math.max(1, Math.min(18, Number(fk.toFixed(1))));
+}
+
+function renderGoalsPillAndDocMetrics(markdown) {
+  const goals = state.educatorGoals || { learnerLevel: 'auto', domain: '', stakes: 'formative' };
+  const detectedAudience = detectLearnerAudienceFromMarkdown(
+    `${currentVersion()?.linkedLoMarkdown || ''}\n${markdown || ''}`,
+  );
+  const effectiveLevel =
+    goals.learnerLevel && goals.learnerLevel !== 'auto' ? goals.learnerLevel : detectedAudience;
+
+  const shortLevelMap = {
+    k5_elementary: 'Elem K–5',
+    k12_secondary: 'Grades 6–12',
+    undergraduate: 'Undergrad',
+    grad_clinical: 'Grad / Clinical',
+    adult_workforce: 'Workforce L&D',
+  };
+  const stakesShortMap = {
+    formative: 'Formative',
+    checkpoint_quiz: 'Checkpoint',
+    high_stakes_exam: 'Secure Exam',
+  };
+
+  const isCustomized =
+    goals.learnerLevel !== 'auto' || Boolean(goals.domain?.trim()) || goals.stakes !== 'formative';
+
+  if (els.btnOpenGoals && els.goalsPillLabel) {
+    els.btnOpenGoals.dataset.customized = String(isCustomized);
+    const levelLabel =
+      goals.learnerLevel === 'auto'
+        ? `Auto (${shortLevelMap[effectiveLevel] || 'Higher Ed'})`
+        : shortLevelMap[goals.learnerLevel] || 'Custom';
+    const domainPart = goals.domain?.trim() ? ` · ${goals.domain.trim().slice(0, 18)}` : '';
+    const stakesPart =
+      goals.stakes !== 'formative' ? ` · ${stakesShortMap[goals.stakes]}` : '';
+    els.goalsPillLabel.textContent = `Goals: ${levelLabel}${domainPart}${stakesPart}`;
+  }
+
+  if (!els.docMetricsStrip) return;
+  const wordCount = (String(markdown || '').match(/[A-Za-z0-9]+/g) || []).length;
+  const grade = estimateReadingGradeLevel(markdown);
+  const explicitMins = detectPracticeMinutesInMarkdown(markdown);
+  const qCount =
+    state.auditPayload?.questions?.length ||
+    (String(markdown || '').match(/(?:^|\n)(?:#{2,4}\s*Q(?:uestion)?\s*\d+|\|\s*CustomElement\s*\|\s*(?!YouTube))/gi) || [])
+      .length;
+  const estActiveMins =
+    explicitMins ||
+    Math.max(1, Math.round(wordCount / 180 + qCount * 1.5));
+
+  const maxRecommendedGrade =
+    effectiveLevel === 'k5_elementary' ? 6.5 : effectiveLevel === 'k12_secondary' ? 11.2 : null;
+  const hasReadingMismatch =
+    grade !== null && maxRecommendedGrade !== null && grade > maxRecommendedGrade;
+
+  els.docMetricsStrip.innerHTML = `<div class="doc-metrics-strip__group">
+      <span class="doc-metric-item">Words: <strong>${wordCount}</strong></span>
+      ${
+        qCount > 0
+          ? `<span class="doc-metric-item">Items: <strong>${qCount}</strong></span>`
+          : ''
+      }
+      <span class="doc-metric-item">Est. Learner Time: <strong>~${estActiveMins} min${
+        explicitMins ? ' (fixed window)' : ''
+      }</strong></span>
+      ${
+        grade !== null
+          ? `<span class="doc-metric-item">Prose Grade: <strong>~${grade}</strong></span>`
+          : ''
+      }
+    </div>
+    <div class="doc-metrics-strip__group">
+      ${
+        hasReadingMismatch
+          ? `<span class="doc-metric-warn">⚠ Est. Grade ${grade} prose exceeds ${
+              shortLevelMap[effectiveLevel]
+            } target — use "Simpler for Learners" steer on rewrites</span>`
+          : `<span class="doc-metric-ok">Audience Register: ${escapeHtml(
+              shortLevelMap[effectiveLevel] || 'Higher Ed',
+            )}</span>`
+      }
+    </div>`;
 }
 
 // --- Rendering ---
@@ -679,7 +860,7 @@ function renderAll() {
     btn.setAttribute('aria-pressed', String(btn.dataset.track === state.track));
   });
 
-  // Track 2/3 Reference LO box (and Track 4 external LO anchor when attached) + KLI KC tab visibility
+  // Track 2/3 Reference LO box (and Track 4 external LO anchor when attached)
   const usesReferenceLoPanel =
     state.track === 'assessment_quiz' ||
     state.track === 'lesson_activity' ||
@@ -704,17 +885,17 @@ function renderAll() {
     usesReferenceLoPanel && !state.scoreOutput && Boolean(v.linkedLoMarkdown.trim());
   els.btnRunAuditFromLo.hidden = !showQuickRunWithLo;
 
-  const supportsKliKcTab =
-    state.track === 'objectives_only' || state.track === 'full_module';
-  els.railTabKc.hidden = !supportsKliKcTab;
-  if (!supportsKliKcTab && state.railTab === 'kcs') {
-    state.railTab = 'issues';
-  }
+  // Unhide KLI KCs across ALL 4 tracks so Track 2/3 authors can inspect KLI Fixed-Time Scope & export DataShop KC-LO CSV!
+  els.railTabKc.hidden = false;
+  const kcCount = state.auditPayload?.kc_candidates?.length || 0;
+  els.railTabKc.textContent = kcCount > 0 ? `KLI KCs (${kcCount})` : 'KLI KCs';
 
   // Editor & Version selector
   els.docTitleInput.value = v.title;
   els.markdownEditor.value = v.markdown;
   els.linkedLoTextarea.value = v.linkedLoMarkdown;
+
+  renderGoalsPillAndDocMetrics(v.markdown);
 
   els.versionSelect.innerHTML = state.versions
     .map(
@@ -737,6 +918,8 @@ function renderAll() {
 
   if (isAnnotated) {
     renderAnnotatedDocument(v.markdown);
+  } else {
+    closeInlinePopover(false);
   }
 
   // Staged changes bar & Recheck bar
@@ -751,7 +934,8 @@ function renderAll() {
   }
 
   const isStaleVersion =
-    state.awaitingRecheck || (state.scoreOutput && state.scoredVersionId && state.scoredVersionId !== v.id);
+    state.awaitingRecheck ||
+    (state.scoreOutput && state.scoredVersionId && state.scoredVersionId !== v.id);
   els.recheckBar.hidden = !state.awaitingRecheck;
   els.staleVersionBanner.hidden = !isStaleVersion;
 
@@ -759,6 +943,108 @@ function renderAll() {
   renderRailTabs();
   renderFindingsToolbar();
   renderRailContent();
+}
+
+function closeInlinePopover(restoreFocus = false) {
+  state.inlinePopoverFindingId = null;
+  if (els.inlineHlPopover) {
+    els.inlineHlPopover.hidden = true;
+    els.inlineHlPopover.innerHTML = '';
+  }
+  if (restoreFocus && lastInlinePopoverTriggerEl && document.contains(lastInlinePopoverTriggerEl)) {
+    lastInlinePopoverTriggerEl.focus({ preventScroll: true });
+  }
+  lastInlinePopoverTriggerEl = null;
+}
+
+function openInlineHighlightPopover(markEl, findingId) {
+  if (!els.inlineHlPopover || !els.paperDropzone) return;
+  const f = state.findings.find((x) => x.id === findingId);
+  if (!f || f.decision === 'dismissed') {
+    closeInlinePopover(false);
+    return;
+  }
+
+  state.inlinePopoverFindingId = f.id;
+  lastInlinePopoverTriggerEl = markEl;
+
+  const quotaState = getPilotFixQuotaState();
+  const stagedAiFixes = countUnchargedStagedAiFixes();
+  const hasFix = typeof f.replacement === 'string' && Boolean(f.range);
+  const quotaLocked = hasFix
+    ? isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
+    : isQuotaExhaustedForNewAiFix(quotaState, stagedAiFixes);
+  const isGenerating = state.generatingFindingIds.has(f.id);
+
+  els.inlineHlPopover.innerHTML = `<div class="inline-hl-popover__head">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">
+          <span class="check-pill">${escapeHtml(f.check)}</span>
+          <span class="impact-pill impact-pill--${f.impact}">Impact: ${escapeHtml(
+            f.impact.charAt(0).toUpperCase() + f.impact.slice(1),
+          )}</span>
+          ${
+            f.estimatedPointGain > 0
+              ? `<span class="pts-gain-pill">+${f.estimatedPointGain.toFixed(1)} pts</span>`
+              : ''
+          }
+        </div>
+        <h4 class="inline-hl-popover__title">${escapeHtml(f.title)}</h4>
+      </div>
+      <button type="button" class="btn btn-xs" data-popover-close="true" aria-label="Close inline suggestion popup">✕</button>
+    </div>
+    <p class="inline-hl-popover__done"><strong>Done when:</strong> ${escapeHtml(f.doneWhen)}</p>
+    ${
+      hasFix && !quotaLocked
+        ? `<div class="diff-snippet" style="margin:0 0 9px;font-size:12px">
+            <span class="diff-del">${escapeHtml(f.quote)}</span>
+            <span class="diff-add">${escapeHtml(f.replacement || '[Remove line]')}</span>
+          </div>`
+        : ''
+    }
+    <div class="inline-hl-popover__actions">
+      ${
+        hasFix && !quotaLocked
+          ? f.decision === 'accepted'
+            ? `<button type="button" class="btn btn-xs" data-popover-act="unaccept">Undo Stage</button>`
+            : `<button type="button" class="btn btn-emerald btn-xs" data-popover-act="accept">Accept Fix</button>`
+          : !quotaLocked
+            ? `<button type="button" class="btn btn-ai-fix btn-xs" data-popover-act="generate-ai-fix" ${
+                isGenerating ? 'disabled' : ''
+              }>${isGenerating ? '⏳ Writing…' : '✨ Write Fix'}</button>`
+            : `<button type="button" class="btn btn-xs btn-unlock-zero" data-popover-act="unlock-key">Unlock $0 Key</button>`
+      }
+      <button type="button" class="btn btn-xs" data-popover-act="inspect-rail">Inspect in Rail →</button>
+      <button type="button" class="btn btn-xs" data-popover-act="dismiss">Dismiss</button>
+    </div>`;
+
+  els.inlineHlPopover.hidden = false;
+
+  // Position cleanly below the clicked <mark> inside .paper-sheet
+  const sheetRect = els.paperDropzone.getBoundingClientRect();
+  const markRect = markEl.getBoundingClientRect();
+  const topPx = Math.max(54, markRect.bottom - sheetRect.top + 8);
+  const maxLeft = Math.max(16, sheetRect.width - 406);
+  const leftPx = Math.max(16, Math.min(maxLeft, markRect.left - sheetRect.left));
+  els.inlineHlPopover.style.top = `${topPx}px`;
+  els.inlineHlPopover.style.left = `${leftPx}px`;
+
+  els.inlineHlPopover.querySelector('[data-popover-close]')?.addEventListener('click', () => {
+    closeInlinePopover(true);
+  });
+  els.inlineHlPopover.querySelectorAll('button[data-popover-act]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.popoverAct;
+      if (act === 'inspect-rail') {
+        closeInlinePopover(false);
+        focusFindingInRail(f.id);
+        document.getElementById(`card-${f.id}`)?.querySelector('button')?.focus();
+        return;
+      }
+      closeInlinePopover(false);
+      handleFindingAction(act, f.id, btn);
+    });
+  });
 }
 
 function renderAnnotatedDocument(markdown) {
@@ -778,14 +1064,23 @@ function renderAnnotatedDocument(markdown) {
     let gStart = f.range.start;
     let gEnd = f.range.end;
     const rawSlice = markdown.slice(gStart, gEnd);
-    if (rawSlice.includes('\n')) continue;
+    if (rawSlice.includes('\n')) {
+      // For multi-line block quotes (such as full Tokamak CATA tables), highlight the header line cleanly!
+      const firstNl = rawSlice.indexOf('\n');
+      if (firstNl > 0) {
+        gEnd = gStart + firstNl;
+      } else {
+        continue;
+      }
+    }
 
+    const lineSlice = markdown.slice(gStart, gEnd);
     // If a quote spans a full Markdown table row (e.g., '| LO | |' or '| Stem | ... |'), narrow to inner cell text so <table> stays intact!
-    if (/^\s*\|.*\|\s*$/.test(rawSlice)) {
-      const innerMatch = /^\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$/.exec(rawSlice);
+    if (/^\s*\|.*\|\s*$/.test(lineSlice)) {
+      const innerMatch = /^\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$/.exec(lineSlice);
       if (innerMatch) {
         const targetText = innerMatch[2].trim() ? innerMatch[2] : innerMatch[1].trim();
-        const relIdx = rawSlice.lastIndexOf(targetText);
+        const relIdx = lineSlice.lastIndexOf(targetText);
         if (relIdx > 0) {
           gStart += relIdx;
           gEnd = gStart + targetText.length;
@@ -827,18 +1122,27 @@ function renderAnnotatedDocument(markdown) {
 
     const modClass = acceptedItem
       ? 'le-hl--accepted'
-      : primary.status === 'unverified'
-        ? 'le-hl--unverified'
-        : primary.status === 'minor_risk'
-          ? 'le-hl--minor_risk'
-          : '';
+      : primary.decision === 'resolved_unverified'
+        ? 'le-hl--resolved_unverified'
+        : primary.isBlocker
+          ? 'le-hl--blocker'
+          : primary.status === 'unverified'
+            ? 'le-hl--unverified'
+            : primary.status === 'minor_risk' || primary.impact === 'low'
+              ? 'le-hl--craft'
+              : '';
     const activeClass = grp.items.some((x) => x.id === state.activeFindingId) ? 'is-active' : '';
     const spanText = markdown.slice(grp.start, grp.end);
 
+    const isMultiLineReplacement = Boolean(
+      acceptedItem && (acceptedItem.quote.includes('\n') || String(acceptedItem.replacement).includes('\n')),
+    );
     const displaySpan = acceptedItem
-      ? `<del style="opacity:0.7">${escapeHtml(acceptedItem.quote)}</del> → <strong>${escapeHtml(
-          acceptedItem.replacement || '[Removed]',
-        )}</strong>`
+      ? isMultiLineReplacement
+        ? `${formatInlineMarkdown(escapeHtml(spanText))} <strong>[Staged Block Rewrite ✓]</strong>`
+        : `<del style="opacity:0.7">${escapeHtml(acceptedItem.quote)}</del> → <strong>${escapeHtml(
+            acceptedItem.replacement || '[Removed]',
+          )}</strong>`
       : formatInlineMarkdown(escapeHtml(spanText));
 
     const badgeLabel = grp.items
@@ -850,7 +1154,7 @@ function renderAnnotatedDocument(markdown) {
       primary.id
     }" data-finding-ids="${allIds}" tabindex="0" role="button" aria-label="Inspect finding ${escapeHtml(
       badgeLabel,
-    )}">${displaySpan}<span class="le-hl__badge">${escapeHtml(badgeLabel)}</span></mark>`;
+    )}: ${escapeHtml(primary.title)}">${displaySpan}<span class="le-hl__badge">${escapeHtml(badgeLabel)}</span></mark>`;
 
     html = html.replace(placeholder, replacementHtml);
   }
@@ -858,15 +1162,23 @@ function renderAnnotatedDocument(markdown) {
   els.annotatedCanvas.innerHTML = html;
 
   els.annotatedCanvas.querySelectorAll('mark.le-hl').forEach((markEl) => {
-    const activate = () => {
+    const activate = (e) => {
+      e?.stopPropagation();
       const fid = markEl.dataset.findingId;
-      focusFindingInRail(fid);
+      focusFindingInRail(fid, { preserveCanvasFocus: true });
+      const refreshedMark =
+        els.annotatedCanvas.querySelector(`mark[data-finding-id="${fid}"]`) ||
+        els.annotatedCanvas.querySelector(`mark[data-finding-ids~="${fid}"]`);
+      if (refreshedMark) {
+        refreshedMark.focus({ preventScroll: true });
+        openInlineHighlightPopover(refreshedMark, fid);
+      }
     };
     markEl.addEventListener('click', activate);
     markEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        activate();
+        activate(e);
       }
     });
   });
@@ -875,13 +1187,13 @@ function renderAnnotatedDocument(markdown) {
 function renderMarkdownBlocksToHtml(md) {
   const lines = md.split('\n');
   const out = [];
-  let inList = false;
+  let listTag = null; // 'ul' | 'ol' | null
   let tableRows = [];
 
   const flushList = () => {
-    if (inList) {
-      out.push('</ul>');
-      inList = false;
+    if (listTag) {
+      out.push(`</${listTag}>`);
+      listTag = null;
     }
   };
 
@@ -896,12 +1208,20 @@ function renderMarkdownBlocksToHtml(md) {
           .map((c) => formatInlineMarkdown(escapeHtml(c.trim()))),
       );
     if (parsed.length > 0) {
-      const head = `<thead><tr>${parsed[0].map((c) => `<th>${c}</th>`).join('')}</tr></thead>`;
+      const isKeyValueCustomElement =
+        parsed[0].length === 2 && /CustomElement/i.test(parsed[0][0]);
+      const head = `<thead><tr>${parsed[0]
+        .map((c) => `<th scope="col">${c}</th>`)
+        .join('')}</tr></thead>`;
       const body =
         parsed.length > 1
           ? `<tbody>${parsed
               .slice(1)
-              .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`)
+              .map((row) =>
+                isKeyValueCustomElement && row.length === 2
+                  ? `<tr><th scope="row">${row[0]}</th><td>${row[1]}</td></tr>`
+                  : `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`,
+              )
               .join('')}</tbody>`
           : '';
       out.push(`<table>${head}${body}</table>`);
@@ -942,11 +1262,19 @@ function renderMarkdownBlocksToHtml(md) {
         `<blockquote>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^>\s?/, '')))}</blockquote>`,
       );
     } else if (/^[-*•]\s+/.test(trimmed)) {
-      if (!inList) {
+      if (listTag !== 'ul') {
+        flushList();
         out.push('<ul>');
-        inList = true;
+        listTag = 'ul';
       }
       out.push(`<li>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^[-*•]\s+/, '')))}</li>`);
+    } else if (/^\d+[.)]\s+/.test(trimmed)) {
+      if (listTag !== 'ol') {
+        flushList();
+        out.push('<ol>');
+        listTag = 'ol';
+      }
+      out.push(`<li>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^\d+[.)]\s+/, '')))}</li>`);
     } else {
       flushList();
       out.push(`<p>${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
@@ -977,6 +1305,7 @@ function renderScoreCard(isStaleVersion = false) {
       g.wordCount === 1 ? '' : 's'
     } detected · 0 AI credits used`;
     els.scoreSummaryText.textContent = g.message || 'Add learning-design content before scoring.';
+    if (els.scorePathReady) els.scorePathReady.hidden = true;
     els.dimensionBars.innerHTML = '';
     els.srScoreLive.textContent = `Not scorable yet: ${g.headline}. Zero AI credits used.`;
     return;
@@ -990,6 +1319,7 @@ function renderScoreCard(isStaleVersion = false) {
     els.scoreSplitLine.textContent = '94 Visible pts + 6 Prior Knowledge (PK-1) pts';
     els.scoreSummaryText.textContent =
       'Nothing runs automatically—upload or edit your draft on the left, then click Run AI Audit to compute a deterministic /100 score and inline annotations.';
+    if (els.scorePathReady) els.scorePathReady.hidden = true;
     els.dimensionBars.innerHTML = '';
     els.srScoreLive.textContent = 'Document not yet scored. Click Run AI Audit to compute score.';
     return;
@@ -1056,7 +1386,34 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.7.0.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.0.';
+
+  if (els.scorePathReady) {
+    els.scorePathReady.hidden = false;
+    if (s.ready) {
+      els.scorePathReady.className = 'score-path-ready score-path-ready--ready';
+      els.scorePathReady.textContent =
+        s.priorKnowledgePointsEarned < 6
+          ? '✓ Ready achieved (≥ 80)! Optional: click "Audit Prior Knowledge (+6 pts)" to reach 100/100.'
+          : '✓ Ready achieved with full Prior Knowledge verification!';
+    } else if (s3Blocked || i1Blocked) {
+      els.scorePathReady.className = 'score-path-ready';
+      const blockers = [i1Blocked ? 'I1 (Domain/Key Accuracy)' : '', s3Blocked ? 'S3 (Answer Key/Rubric)' : '']
+        .filter(Boolean)
+        .join(' & ');
+      els.scorePathReady.textContent = `Path to Ready: Score is ≥ 80, but Ready is held by ${blockers}. Stage fix(es) and click Recheck.`;
+    } else {
+      els.scorePathReady.className = 'score-path-ready';
+      const ptsNeeded = Math.max(0.5, 80 - s.totalScore);
+      const pkHint =
+        s.priorKnowledgePointsEarned === 0
+          ? ' (including +6 pts available via Audit Prior Knowledge)'
+          : '';
+      els.scorePathReady.textContent = `Path to Ready (80/100): +${ptsNeeded.toFixed(
+        1,
+      )} pts needed${pkHint} — start with the Top 3 High-Impact cards below.`;
+    }
+  }
 
   els.srScoreLive.textContent = `Score ${s.displayScore} out of 100 (${
     isStaleVersion ? `from ${state.scoredVersionId}, awaiting Recheck` : statusLabel
@@ -1232,7 +1589,70 @@ function renderFindingsToolbar() {
   els.btnStageAllFixes.textContent = `Stage Available Fixes (${unacceptedUnlockedAutoFixCount})`;
 }
 
+function captureRailFocusDescriptor() {
+  const active = document.activeElement;
+  if (!active || !els.railContent || !els.railContent.contains(active)) return null;
+  return {
+    findingId:
+      active.dataset?.id || active.closest('[data-finding-id]')?.dataset?.findingId || null,
+    action: active.dataset?.action || null,
+    tierToggle: active.dataset?.tierToggle || null,
+    steer: active.dataset?.steer || null,
+  };
+}
+
+function restoreRailFocusDescriptor(desc) {
+  if (!desc || !els.railContent) return;
+  if (desc.tierToggle) {
+    const tBtn = els.railContent.querySelector(
+      `button[data-tier-toggle="${CSS.escape(desc.tierToggle)}"]`,
+    );
+    if (tBtn) {
+      tBtn.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.findingId) {
+    const card = document.getElementById(`card-${desc.findingId}`);
+    if (card) {
+      const targetBtn =
+        (desc.action && card.querySelector(`button[data-action="${CSS.escape(desc.action)}"]`)) ||
+        card.querySelector('button[data-action="accept"]') ||
+        card.querySelector('button');
+      if (targetBtn) {
+        targetBtn.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const fallbackFirstCardBtn = els.railContent.querySelector('.finding-card button');
+    if (fallbackFirstCardBtn) {
+      fallbackFirstCardBtn.focus({ preventScroll: true });
+    }
+  }
+}
+
+function getSteerChipsForFinding(f) {
+  const chips = [
+    { label: 'Simpler for Learners', steer: 'Simpler for Learners (plain, accessible vocabulary)' },
+    { label: 'More Concise', steer: 'More Concise (tighten to 1-2 crisp sentences)' },
+  ];
+  if (/^CATA-/i.test(f.check)) {
+    chips.unshift({
+      label: 'Convert CATA → Yes/No MTF',
+      steer: 'Convert CATA -> Yes/No MTF (independent per-statement evaluation)',
+    });
+  } else if (/^(?:OE-03|C5|A2|P4|FB-)/i.test(f.check)) {
+    chips.push({
+      label: 'Add Concrete Scenario/Data',
+      steer: 'Embed Concrete Scenario/Data excerpt directly in the prompt or feedback',
+    });
+  }
+  return chips;
+}
+
 function renderRailContent() {
+  const focusDesc = captureRailFocusDescriptor();
+
   if (state.railTab === 'pk') {
     renderPriorKnowledgePanel();
     return;
@@ -1248,11 +1668,12 @@ function renderRailContent() {
 
   if (state.inputSufficiencyGate && !state.inputSufficiencyGate.sufficient) {
     const g = state.inputSufficiencyGate;
-    const checklistHtml = Array.isArray(g.checklist) && g.checklist.length > 0
-      ? `<ul class="sufficiency-gate-card__list">${g.checklist
-          .map((item) => `<li>${escapeHtml(item)}</li>`)
-          .join('')}</ul>`
-      : '';
+    const checklistHtml =
+      Array.isArray(g.checklist) && g.checklist.length > 0
+        ? `<ul class="sufficiency-gate-card__list">${g.checklist
+            .map((item) => `<li>${escapeHtml(item)}</li>`)
+            .join('')}</ul>`
+        : '';
     els.railContent.innerHTML = `<section class="sufficiency-gate-card" role="region" aria-label="Input sufficiency guidance">
       <div class="sufficiency-gate-card__head">
         <h3 class="sufficiency-gate-card__title">⚠ ${escapeHtml(
@@ -1304,7 +1725,7 @@ function renderRailContent() {
 
   if (!state.auditPayload) {
     els.railContent.innerHTML = `<div class="empty-rail-state">
-      Upload a <strong>.docx</strong>, <strong>.md</strong>, or <strong>.txt</strong> document (or choose one of the 4 calibrated samples), then click <strong>Run AI Audit</strong> to generate inline annotations and a deterministic /100 score.
+      Upload a <strong>.docx</strong>, <strong>.md</strong>, or <strong>.txt</strong> document (or choose one of the 6 calibrated samples), then click <strong>Run AI Audit</strong> to generate inline annotations and a deterministic /100 score.
     </div>`;
     return;
   }
@@ -1367,10 +1788,33 @@ function renderRailContent() {
     const isEditingThis = state.editingFindingId === f.id;
     const isGeneratingThis = state.generatingFindingIds.has(f.id);
     const freeFixesLeft = Math.max(0, quotaState.remaining - stagedAiFixes);
+    const ctxAria = `${escapeHtml(f.check)} on ${escapeHtml(f.unitLabel)}`;
 
     let fixAreaHtml = '';
     if (isEditingThis) {
       fixAreaHtml = `<div class="inline-fix-editor">
+        ${
+          !quotaLocked
+            ? `<div class="steer-custom-row">
+                <input
+                  type="text"
+                  id="steer-input-${f.id}"
+                  class="steer-custom-input"
+                  aria-label="Custom AI steer instruction for ${ctxAria}"
+                  placeholder="Optional: steer AI (e.g., 'Use 5th-grade fractions' or 'Convert to table')"
+                />
+                <button
+                  type="button"
+                  class="btn btn-ai-fix btn-xs"
+                  data-action="custom-steer-ai"
+                  data-id="${f.id}"
+                  ${isGeneratingThis ? 'disabled' : ''}
+                >
+                  ${isGeneratingThis ? '⏳…' : '✨ Steer AI'}
+                </button>
+              </div>`
+            : ''
+        }
         <label for="edit-fix-box-${f.id}">Write or customize replacement text (0 shared credits):</label>
         <textarea id="edit-fix-box-${f.id}" class="inline-fix-textarea">${escapeHtml(
           !quotaLocked && typeof f.replacement === 'string' ? f.replacement : f.quote,
@@ -1394,7 +1838,7 @@ function renderRailContent() {
             <button type="button" class="btn btn-xs btn-unlock-zero" data-action="unlock-key" data-id="${f.id}">
               Unlock for $0 · Link Your API Key
             </button>
-            <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">
+            <button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}" aria-label="Edit manually for ${ctxAria}">
               Edit Manually
             </button>
           </div>
@@ -1418,6 +1862,25 @@ function renderRailContent() {
       fixAreaHtml = `<div class="diff-snippet"><em>"${escapeHtml(f.quote)}"</em></div>`;
     }
 
+    const steerChipsHtml =
+      f.decision !== 'dismissed' && !quotaLocked && !isEditingThis
+        ? `<div class="steer-chips-row" role="group" aria-label="Pedagogical AI rewrite steers for ${ctxAria}">
+            <span class="steer-chips-label">✨ Steer:</span>
+            ${getSteerChipsForFinding(f)
+              .map(
+                (sc) =>
+                  `<button type="button" class="steer-chip" data-steer="${escapeHtml(
+                    sc.steer,
+                  )}" data-id="${f.id}" ${
+                    isGeneratingThis ? 'disabled' : ''
+                  } aria-label="${escapeHtml(sc.label)} for ${ctxAria}">${escapeHtml(
+                    sc.label,
+                  )}</button>`,
+              )
+              .join('')}
+          </div>`
+        : '';
+
     const blockerTitle =
       f.check === 'I1'
         ? 'Blocks Ready (>= 80) badge until I1 domain, worked-step, or inline-key error is resolved'
@@ -1436,6 +1899,13 @@ function renderRailContent() {
       <div class="finding-card__top" style="margin-bottom:8px">
         <div class="finding-card__badges">
           <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
+          ${
+            f.estimatedPointGain > 0 && f.decision !== 'dismissed'
+              ? `<span class="pts-gain-pill" title="Estimated rubric score gain when resolved and verified">+${f.estimatedPointGain.toFixed(
+                  1,
+                )} pts</span>`
+              : ''
+          }
           ${f.isBlocker ? `<span class="blocker-tag" title="${escapeHtml(blockerTitle)}">Ready Blocker</span>` : ''}
         </div>
         <span class="unit-tag">${escapeHtml(f.unitLabel)}</span>
@@ -1451,45 +1921,46 @@ function renderRailContent() {
         </p>
       </div>
       ${fixAreaHtml}
+      ${steerChipsHtml}
       <div class="finding-card__actions">
         ${
           f.decision === 'dismissed'
-            ? `<button type="button" class="btn btn-primary btn-xs" data-action="restore" data-id="${f.id}">Restore Finding</button>`
+            ? `<button type="button" class="btn btn-primary btn-xs" data-action="restore" data-id="${f.id}" aria-label="Restore finding ${ctxAria}">Restore Finding</button>`
             : `
               ${
                 hasFix && !quotaLocked
                   ? f.decision === 'accepted'
-                    ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Undo Stage</button>`
-                    : `<button type="button" class="btn btn-emerald btn-xs" data-action="accept" data-id="${f.id}">Accept Fix</button>`
+                    ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}" aria-label="Undo staged fix for ${ctxAria}">Undo Stage</button>`
+                    : `<button type="button" class="btn btn-emerald btn-xs" data-action="accept" data-id="${f.id}" aria-label="Accept fix for ${ctxAria}">Accept Fix</button>`
                   : ''
               }
               ${
                 !hasFix && !quotaLocked && !isEditingThis
                   ? `<button type="button" class="btn btn-ai-fix btn-xs" data-action="generate-ai-fix" data-id="${
                       f.id
-                    }" ${isGeneratingThis ? 'disabled' : ''}>${
-                      isGeneratingThis ? '⏳ Writing Fix…' : '✨ Write Fix'
-                    }</button>`
+                    }" aria-label="Write AI fix for ${ctxAria}" ${
+                      isGeneratingThis ? 'disabled' : ''
+                    }>${isGeneratingThis ? '⏳ Writing Fix…' : '✨ Write Fix'}</button>`
                   : ''
               }
               ${
                 !isEditingThis && !quotaLocked
-                  ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}">${
-                      hasFix ? 'Edit Fix' : 'Edit Manually'
-                    }</button>`
+                  ? `<button type="button" class="btn btn-xs" data-action="edit-fix" data-id="${f.id}" aria-label="${
+                      hasFix ? 'Edit fix' : 'Edit manually'
+                    } for ${ctxAria}">${hasFix ? 'Edit Fix' : 'Edit Manually'}</button>`
                   : ''
               }
               ${
                 f.range
-                  ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}">Go to quote →</button>`
-                  : ''
+                  ? `<button type="button" class="go-to-fix-link" data-action="jump" data-id="${f.id}" aria-label="Go to highlighted quote for ${ctxAria}">Go to quote →</button>`
+                  : `<button type="button" class="go-to-fix-link" data-action="locate-section" data-id="${f.id}" aria-label="Locate section in editor for ${ctxAria}">Locate section →</button>`
               }
               ${
                 f.decision === 'resolved_unverified'
-                  ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}">Reopen</button>`
-                  : `<button type="button" class="btn btn-xs" title="Mark resolved in draft (remains unverified until you click Recheck)" data-action="mark-resolved-unverified" data-id="${f.id}">Mark Resolved</button>`
+                  ? `<button type="button" class="btn btn-xs" data-action="unaccept" data-id="${f.id}" aria-label="Reopen ${ctxAria}">Reopen</button>`
+                  : `<button type="button" class="btn btn-xs" title="Mark resolved in draft (remains unverified until you click Recheck)" data-action="mark-resolved-unverified" data-id="${f.id}" aria-label="Mark ${ctxAria} resolved in draft">Mark Resolved</button>`
               }
-              <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}">Dismiss</button>
+              <button type="button" class="btn btn-xs" data-action="dismiss" data-id="${f.id}" aria-label="Dismiss ${ctxAria}">Dismiss</button>
             `
         }
       </div>
@@ -1658,6 +2129,13 @@ function renderRailContent() {
     });
   });
 
+  els.railContent.querySelectorAll('button[data-steer]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      generateAiFixForFinding(btn.dataset.id, btn, btn.dataset.steer);
+    });
+  });
+
   els.railContent.querySelectorAll('button[data-action]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1668,6 +2146,8 @@ function renderRailContent() {
   if (state.editingFindingId) {
     const ta = document.getElementById(`edit-fix-box-${state.editingFindingId}`);
     ta?.focus();
+  } else if (focusDesc) {
+    restoreRailFocusDescriptor(focusDesc);
   }
 }
 
@@ -2233,7 +2713,7 @@ function locateUnitBlockSlice(docMarkdown, f) {
   };
 }
 
-async function generateAiFixForFinding(findingId, triggerBtn = null) {
+async function generateAiFixForFinding(findingId, triggerBtn = null, steerInstruction = '') {
   const f = state.findings.find((x) => x.id === findingId);
   if (!f || state.generatingFindingIds.has(findingId)) return;
 
@@ -2243,7 +2723,7 @@ async function generateAiFixForFinding(findingId, triggerBtn = null) {
 
   const quotaState = getPilotFixQuotaState();
   const unchargedStaged = countUnchargedStagedAiFixes();
-  if (isQuotaExhaustedForNewAiFix(quotaState, unchargedStaged)) {
+  if (!f.quotaPreCharged && isQuotaExhaustedForNewAiFix(quotaState, unchargedStaged)) {
     openModal(els.modalConn, triggerBtn || els.btnConnectAi);
     setTimeout(() => els.inputRamKey?.focus(), 40);
     showToast(
@@ -2269,12 +2749,14 @@ async function generateAiFixForFinding(findingId, triggerBtn = null) {
       docMarkdown: excerptMarkdown,
       linkedLoMarkdown: v.linkedLoMarkdown,
       rubric: state.rubric,
+      educatorGoals: state.educatorGoals,
       extraContext: {
         checkId: f.check,
         headline: f.title,
         doneWhen: f.doneWhen,
         targetQuote: f.quote || fallbackQuote,
         unitLabel: f.unitLabel,
+        ...(steerInstruction ? { steerInstruction } : {}),
       },
     });
 
@@ -2322,7 +2804,7 @@ async function generateAiFixForFinding(findingId, triggerBtn = null) {
     }
 
     f.userEdited = false;
-    if (!quotaState.unlimited) {
+    if (!quotaState.unlimited && !f.quotaPreCharged) {
       recordSharedPilotFixUsage(1);
       f.quotaPreCharged = true;
     }
@@ -2330,7 +2812,9 @@ async function generateAiFixForFinding(findingId, triggerBtn = null) {
     state.activeFindingId = f.id;
     state.editingFindingId = null;
     showToast(
-      `✨ AI fix generated for ${f.check} (${f.unitLabel}) — review diff below and click Accept Fix!`,
+      `✨ ${steerInstruction ? 'Steered AI rewrite' : 'AI fix'} generated for ${f.check} (${
+        f.unitLabel
+      }) — review diff below and click Accept Fix!`,
       'success',
     );
   } catch (err) {
@@ -2347,6 +2831,13 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
 
   if (action === 'generate-ai-fix') {
     generateAiFixForFinding(findingId, triggerBtn);
+    return;
+  }
+
+  if (action === 'custom-steer-ai') {
+    const inputEl = document.getElementById(`steer-input-${f.id}`);
+    const customSteer = inputEl?.value?.trim() || 'Improve pedagogical clarity and alignment';
+    generateAiFixForFinding(findingId, triggerBtn, customSteer);
     return;
   }
 
@@ -2422,11 +2913,28 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
     renderAll();
     focusHighlightInDoc(findingId);
     return;
+  } else if (action === 'locate-section') {
+    syncEditorToCurrentVersion();
+    const v = currentVersion();
+    const { sliceStart, fallbackRange } = locateUnitBlockSlice(v?.markdown || '', f);
+    state.activeFindingId = f.id;
+    state.viewMode = 'edit';
+    renderAll();
+    if (els.markdownEditor) {
+      const selStart = fallbackRange ? fallbackRange.start : sliceStart;
+      const selEnd = fallbackRange ? fallbackRange.end : Math.min((v?.markdown || '').length, sliceStart + 80);
+      els.markdownEditor.focus();
+      els.markdownEditor.setSelectionRange(selStart, selEnd);
+      const linesBefore = (v?.markdown || '').slice(0, selStart).split('\n').length;
+      els.markdownEditor.scrollTop = Math.max(0, (linesBefore - 4) * 22);
+    }
+    showToast(`Located ${f.unitLabel} in Markdown editor.`, 'info');
+    return;
   }
   renderAll();
 }
 
-function focusFindingInRail(findingId) {
+function focusFindingInRail(findingId, { preserveCanvasFocus = false } = {}) {
   state.activeFindingId = findingId;
   state.railTab = 'issues';
   const target = state.findings.find((x) => x.id === findingId);
@@ -2445,7 +2953,7 @@ function focusFindingInRail(findingId) {
   }
   renderAll();
   const card = document.getElementById(`card-${findingId}`);
-  card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  card?.scrollIntoView({ behavior: preserveCanvasFocus ? 'auto' : 'smooth', block: 'nearest' });
 }
 
 function focusHighlightInDoc(findingId) {
@@ -2576,6 +3084,7 @@ async function runPriorKnowledgeAuditFlow() {
       docMarkdown: v.markdown,
       linkedLoMarkdown: v.linkedLoMarkdown,
       rubric: state.rubric,
+      educatorGoals: state.educatorGoals,
       extraContext: {
         seededPrerequisites: seed.seededPrerequisiteItems,
         suppressedOutOfScope: seed.suppressedOutOfScopeStatements,
@@ -2655,6 +3164,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
       track: state.track,
       docMarkdown: v.markdown,
       rubric: state.rubric,
+      educatorGoals: state.educatorGoals,
       extraContext: { openGapStatements: [item.statement] },
     });
 
@@ -2789,10 +3299,28 @@ function bindEvents() {
       return;
     }
 
+    if (e.key === 'Escape' && els.inlineHlPopover && !els.inlineHlPopover.hidden) {
+      e.preventDefault();
+      closeInlinePopover(true);
+      return;
+    }
+
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       triggerAudit(state.awaitingRecheck ? 'recheck' : 'review');
     }
+  });
+
+  // Dismiss inline highlight popover when clicking outside it and outside <mark.le-hl>
+  document.addEventListener('click', (e) => {
+    if (!els.inlineHlPopover || els.inlineHlPopover.hidden) return;
+    if (
+      els.inlineHlPopover.contains(e.target) ||
+      (e.target.closest && e.target.closest('mark.le-hl'))
+    ) {
+      return;
+    }
+    closeInlinePopover(false);
   });
 
   els.samplePicker.addEventListener('change', (e) => {
@@ -2890,6 +3418,12 @@ function bindEvents() {
     if (file) await ingestUploadedFile(file);
   });
 
+  // Live readability & scope metrics update while editing
+  els.markdownEditor.addEventListener('input', () => {
+    syncEditorToCurrentVersion();
+    renderGoalsPillAndDocMetrics(els.markdownEditor.value);
+  });
+
   // Smart HTML-to-Markdown paste from Google Docs / Word
   els.markdownEditor.addEventListener('paste', (e) => {
     const html = e.clipboardData?.getData('text/html');
@@ -2902,6 +3436,7 @@ function bindEvents() {
       const val = els.markdownEditor.value;
       els.markdownEditor.value = val.slice(0, start) + converted + val.slice(end);
       syncEditorToCurrentVersion();
+      renderGoalsPillAndDocMetrics(els.markdownEditor.value);
       showToast('Converted rich Google Docs / Word formatting cleanly to Markdown.', 'success');
     }
   });
@@ -2920,6 +3455,7 @@ function bindEvents() {
   els.linkedLoTextarea.addEventListener('input', () => {
     syncEditorToCurrentVersion();
     els.btnRunAuditFromLo.hidden = !(!state.scoreOutput && els.linkedLoTextarea.value.trim());
+    renderGoalsPillAndDocMetrics(els.markdownEditor.value);
   });
   els.btnGateUploadLo.addEventListener('click', () => els.loFileUploadInput.click());
   els.loFileUploadInput.addEventListener('change', async (e) => {
@@ -2942,6 +3478,7 @@ function bindEvents() {
         track: state.track,
         docMarkdown: currentVersion().markdown,
         rubric: state.rubric,
+        educatorGoals: state.educatorGoals,
       });
       els.linkedLoTextarea.value = res.candidateLosMarkdown || '';
       syncEditorToCurrentVersion();
@@ -3039,6 +3576,45 @@ function bindEvents() {
 
   // Lock Session Button
   els.btnLockSession?.addEventListener('click', handleLockStudio);
+
+  // Grammarly-Inspired Pedagogical Goals & Audience Modal
+  els.btnOpenGoals?.addEventListener('click', (e) => {
+    if (els.selectGoalsAudience) {
+      els.selectGoalsAudience.value = state.educatorGoals.learnerLevel || 'auto';
+    }
+    if (els.inputGoalsDomain) {
+      els.inputGoalsDomain.value = state.educatorGoals.domain || '';
+    }
+    if (els.selectGoalsStakes) {
+      els.selectGoalsStakes.value = state.educatorGoals.stakes || 'formative';
+    }
+    openModal(els.modalGoals, e.currentTarget);
+  });
+  els.btnCloseGoalsModal?.addEventListener('click', () => closeModal(els.modalGoals));
+  els.modalGoals?.addEventListener('click', (e) => {
+    if (e.target === els.modalGoals) closeModal(els.modalGoals);
+  });
+  els.btnResetGoals?.addEventListener('click', () => {
+    state.educatorGoals = { learnerLevel: 'auto', domain: '', stakes: 'formative' };
+    if (els.selectGoalsAudience) els.selectGoalsAudience.value = 'auto';
+    if (els.inputGoalsDomain) els.inputGoalsDomain.value = '';
+    if (els.selectGoalsStakes) els.selectGoalsStakes.value = 'formative';
+    closeModal(els.modalGoals);
+    recomputeDeterministicScore();
+    renderAll();
+    showToast('Reset Pedagogical Goals to Auto-Detect.', 'info');
+  });
+  els.btnSaveGoals?.addEventListener('click', () => {
+    state.educatorGoals = {
+      learnerLevel: els.selectGoalsAudience?.value || 'auto',
+      domain: els.inputGoalsDomain?.value?.trim() || '',
+      stakes: els.selectGoalsStakes?.value || 'formative',
+    };
+    closeModal(els.modalGoals);
+    recomputeDeterministicScore();
+    renderAll();
+    showToast('Applied Pedagogical Goals — AI rewrites and readability checks calibrated.', 'success');
+  });
 
   // Provider-Agnostic Pilot LLM Connection Modal + Backdrop Close
   els.selectRamProvider?.addEventListener('change', () => {

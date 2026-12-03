@@ -11,7 +11,7 @@
  * completeness telemetry (D6/D7), Export Fix Brief formatter, KLI Knowledge
  * Component scope check, OLI Tokamak / Torus 3F+3S / DataShop KC–LO Q-Matrix
  * helpers, and Prior Knowledge Audit + 3-path Gap Resolution engine for the
- * Learning Engineer (LE) Agent (v0.7.0).
+ * Learning Engineer (LE) Agent (v0.8.0).
  *
  * Implements ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0012, ADR-0013, and
  * docs/rubric/rubric-v0.3.json while preserving ADR-0001..0004.

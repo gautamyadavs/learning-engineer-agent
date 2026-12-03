@@ -1,0 +1,126 @@
+# Full-Site UX, Interaction Principles, WCAG 2.2 AA, Competitive Grammarly & 5-Persona Multi-Domain Think-Aloud Audit (`v0.7.1` → `v0.8.0`)
+
+> [!IMPORTANT]
+> **Empirical Pre-Implementation Audit (`/plan` Mode):** Grounded in line-by-line inspection of [index.html](file:///home/antigravity/gautamyadavs/learning-engineer-agent/index.html), [styles.css](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css), [app.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js), [ai-service.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/ai-service.js), [heuristic-analyzer.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/heuristic-analyzer.js), and [check-guidance.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/check-guidance.js), plus simulated multi-domain runs using real artifacts from Google Drive (*PLUS Equity Tutoring*, *5th-Grade `WHERETO` Water Cycle*, *6th-Grade `Reducing Fractions` DataShop/OLI*) and clinical/workforce domains.
+
+---
+
+## 1. Site-Wide UX & Interaction Principles Audit
+
+| UX / Interaction Principle | Current `v0.7.1` State | Defect or Friction Discovered | Target `v0.8.0` Refinement |
+| --- | --- | --- | --- |
+| **1. Feature Reachability & Mental Model Consistency** | `kc_candidates` and `Export KC–LO CSV` were added for all 4 tracks in `v0.7.1`. | **Critical Bug ([app.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L707-L712)):** `supportsKliKcTab` still hides `#rail-tab-kc` (`KLI KCs`) on **Track 2 (`assessment_quiz`)** and **Track 3 (`lesson_activity`)**, making `Export KC–LO CSV` and the `KLI Fixed-Time Scope Guard` unreachable on standalone quizzes and `Sample 6`! | Enable `#rail-tab-kc` across **all 4 tracks** whenever `kc_candidates` exist (or post-audit), and clean `kc_candidates` extraction so MCQ choices (`- A. ...`) never pollute KCs. |
+| **2. Suggestion Trust & Domain Fidelity (Zero Canned Cross-Talk)** | Offline/fallback analyzer includes pre-populated `replacement` strings calibrated for Samples 1–4. | **Critical Trust Bug ([heuristic-analyzer.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/heuristic-analyzer.js)):** Canned Sample 2/3/4 strings leak onto custom uploads in offline/fallback mode (`y_hat = 2.5(3.3)` on Nursing IV calculations; `Natural-frequency tree` on PLUS Equity Tutoring; `Asynchronous database clock drift` on a 5th-grade puddle quiz; broken `O1` regex `"Staff trainers will Interpret and diagnose spot..."`; `"blood culture sensitivity"` triggering Bayes `PK-1`). | Scope canned sample replacements **strictly** to matching sample content; on custom documents in offline mode, either synthesize strictly from the author's own text or leave `replacement` unstaged for 1-click live **`✨ Write Fix`**. |
+| **3. Context & Learner-Audience Sensitivity** | Prompt sends `track`, `docMarkdown`, and `linkedLoMarkdown` with no learner profile. | **Major Specialized Gap:** LLM rewrites default to university/graduate academic prose even when the author is teaching **10-year-old 5th graders** or **front-desk clinic staff**. | Add a compact **Design Context & Learner Goals Bar (`🎯 Goals`)** capturing **Learner Level** (`K–5`, `Grades 6–12`, `Undergrad`, `Grad / Clinical`, `Adult Workforce`), **Domain**, and **Stakes** (`Formative`, `Checkpoint`, `High-Stakes Exam`). |
+| **4. Spatial Contiguity Between Canvas & Rail (Fitts's Law)** | Clicking `<mark class="le-hl">` scrolls the right rail (`446px` away). | On wide monitors or inside dense OLI Tokamak tables, users lose reading place jumping 600px right and back for every single highlight. | Add a **Floating Inline Quick-Action Popover** anchored above/below the active `<mark class="le-hl">` (`Headline` + `+pts` + `Accept Fix` / `✨ Write Fix` / `Inspect in Rail`, `Esc` to dismiss). |
+| **5. Author Agency When Steering AI Rewrites** | Single `✨ Write Fix` button generates one take-it-or-edit-manually draft. | Authors often agree with the diagnosis (`FB-M1`, `OE-06`, `CATA-01`) but want to steer tone/format (`Simpler for Learners`, `Shorter`, `Convert CATA → Yes/No MTF`) without rewriting from scratch. | Add **Quick Steer Chips** (`Simpler for Learners`, `More Concise`, `Convert to Yes/No MTF` / `Add Scenario Data`) + optional 1-line custom instruction inside the fix editor/generator. |
+| **6. Score Transparency & Path-to-Ready Clarity** | Score ring shows `64 / 100` + `Impact: High/Medium/Low`. | Authors cannot tell how many `/100` points a specific card is worth or what minimum fixes cross `80/100 Ready` (especially when `S3`/`I1` blocks `Ready` at `84/100`). | Show **Estimated Point Impact (`+X.X pts`)** on each finding card, a **Next Step to Ready** micro-progress callout in the Score Card, and a **`Locate unit →`** fallback when `range` is null. |
+
+---
+
+## 2. WCAG 2.2 Level AA Accessibility Audit (`v0.7.1` Full DOM & CSS Sweep)
+
+| WCAG 2.2 Criterion | Exact Location | Issue Found | Planned Fix |
+| --- | --- | --- | --- |
+| **1.4.3 Contrast Minimum & Token Integrity** | [styles.css](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L1445), [L1526](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L1526), [index.html](file:///home/antigravity/gautamyadavs/learning-engineer-agent/index.html#L708) | `var(--ink-600)` is referenced in `.finding-evidence`, `.pk-delete-btn`, and `#modal-connection` `<summary>`, but **`--ink-600` is undefined in `:root`**! | Define `--ink-600: hsl(220, 20%, 30%)` (`8.1:1` contrast ratio on white and `7.3:1` on `--bg-canvas`). |
+| **2.5.8 Target Size (Minimum `24 × 24 px`)** | [styles.css](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L1450-L1458), [L1523-L1532](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L1523-L1532) | `.go-to-fix-link` (`padding: 0`, `~18px` tall) and `.pk-delete-btn` (`padding: 2px 7px`, `~20.5px` tall) fall below `24 × 24 CSS px`. | Enforce `min-height: 28px; min-width: 28px; padding: 4px 8px` on `.go-to-fix-link` and `.pk-delete-btn`. |
+| **2.4.3 Focus Order & Dynamic DOM Focus Retention** | [app.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L2268), [L2426](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L2426) | Clicking `✨ Write Fix`, `Accept Fix`, `Mark Resolved`, `Dismiss`, `Expand +N`, or `choice-pill` rebuilds `els.railContent.innerHTML`, **dropping keyboard focus back to `<body>`**! | Build a `preserveRailFocus()` helper that restores focus to the logical next control on `#card-${findingId}` (e.g., `Accept Fix` right after `✨ Write Fix` finishes, or the next card when `Dismiss` is clicked). |
+| **2.4.11 Focus Not Obscured (Minimum)** | [styles.css](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L157-L170), [L777](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L777) | Sticky `.studio-topbar` (`62px`, `z-index: 40`) obscures focused `<mark class="le-hl">` spans and headings when `Shift+Tab`bing upward in `.annotated-canvas`. | Add `scroll-margin-top: 86px` on `.le-hl`, `.annotated-canvas h1..h4`, `.gate-banner`, and `.finding-card`. |
+| **4.1.2 Name, Role, Value (Contextual Button Labels)** | [app.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L1441-L1472), [L200-L206](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L200-L206) | Screen-reader button rotor lists 15 identical `"Accept Fix"` / `"Dismiss"` buttons with no unit/check context; `#btn-toggle-passcode-vis` keeps `aria-label="Show passcode characters"` even when showing `"Hide"`. | Add `aria-label="${Action} for ${f.check} on ${f.unitLabel}"` on card buttons and toggle `aria-label` dynamically on `#btn-toggle-passcode-vis`. |
+| **1.3.1 Info and Relationships (Tables & Ordered Lists)** | [app.js](file:///home/antigravity/gautamyadavs/learning-engineer-agent/web/app.js#L880-L953) | Rendered `<table>` `<th>` elements lack `scope="col"`, and numbered items (`1. `, `2. `) render as disconnected `<p>` tags rather than semantic `<ol><li>`. | Add `<th scope="col">` (and `scope="row"` on 2-column OLI Tokamak key-value tables!) plus `<ol><li>` parsing in `renderMarkdownBlocksToHtml`. |
+| **1.4.1 Use of Color (4-Pillar Underline Patterns)** | [styles.css](file:///home/antigravity/gautamyadavs/learning-engineer-agent/styles.css#L777-L837) | Inline highlights distinguish `revise`, `unverified`, and `minor_risk`, but `resolved_unverified` has no inline highlight treatment and Ready-Blockers (`S3`/`I1`) look identical to `Low Impact` formatting underlines. | Differentiate Ready-Blocker/High (`2.5px` double/solid coral + `!`), Medium/Practice (`2px` solid indigo), Unverified (`2px` dashed amber + `?`), Advisory (`1.5px` dotted slate), and User-Marked (`1.5px` dashed violet). |
+
+---
+
+## 3. Competitive Grammarly Audit — Tailored to Learning Engineering
+
+Grammarly excels at **low-friction prose micro-repairs**, **Audience/Domain goal setting**, and **inline card ergonomics**, whereas Learning Engineering requires **multi-unit constructive alignment**, **solver-verified keys**, **non-spoiler formative feedback**, and **analytics instrumentation (`LO`/`KC` Q-Matrices)**:
+
+1. **Adopt & Specialize Grammarly's `"Set Goals"` → `🎯 Learner & Course Context`:**
+   - Grammarly lets writers set *Audience, Formality, Domain, Intent*.
+   - For LE Agent, we translate this into **Target Learner Level** (`Elementary K–5`, `Middle/High 6–12`, `Undergraduate`, `Graduate / Clinical`, `Adult Workforce`), **Subject Domain**, and **Assessment Stakes** (`Formative Multi-Try`, `Graded Checkpoint`, `High-Stakes Licensing Exam`).
+   - Impact: Directly calibrates vocabulary level in `✨ Write Fix` and `Prerequisite Refresher` drafts, AND automatically informs `AS-07` (`feedbackWithheldForSecureExam`) when `High-Stakes Licensing Exam` is chosen!
+2. **Adopt Grammarly's Inline Popover Card — While Preserving `ADR-0003` Staged Diff Safety:**
+   - Unlike Grammarly (which mutates prose immediately on click, risking silent pedagogical drift across linked LOs and keys), LE Agent's inline popover stages the fix (`le-hl--accepted` green inline preview) and feeds cleanly into **`Preview Diff & Save New Version`**.
+3. **Adopt Grammarly's `"Inline Intelligence"` Rephrase Chips — Grounded in KLI & Psychometrics:**
+   - Instead of generic prose chips (*"Sound more confident"*, *"Make it formal"*), provide learning-engineering chips: **`Simpler for Target Learners`**, **`More Concise`**, **`Convert CATA → Yes/No MTF`**, and **`Embed Concrete Scenario/Data`**.
+4. **Outperform Grammarly on Extreme & Multi-Part Artifacts:**
+   - Where Grammarly gives `"Great job!"` on a 1-word stub (`"module"`), our `checkInputSufficiencyGate` already blocks stubs at 0 credits; we will further add a **Document Health & Readability Strip** (word count, detected units/questions, estimated learner active time, and reading grade level vs. selected Learner Level!).
+
+---
+
+## 4. Five-Persona Multi-Domain Think-Aloud Transcripts & Suggestion-Reading Logs
+
+### Persona 1 — Maria Alvarez *(Program Coordinator, PLUS Peer-Tutoring Equity Training)*
+- **Source Material (Google Drive):** *Helping Students Manage Inequity* (`Scenario 1: Jeremiah lacks home internet for online math homework`, Track 3 `lesson_activity`).
+- **Target Learners:** Undergraduate volunteer math tutors (novices in equity coaching).
+- **Dummy Interactions Performed:** Pastes Google Doc Markdown → clicks `Run AI Audit` → clicks inline highlights on `Scenario 1` and `![image1.png]` → reads `P2`, `P4`, `C1`, and `M2` cards → clicks `✨ Write Fix` on `P4` → opens `Edit Fix`.
+- **Think-Aloud Transcript & Log Reading Suggestions:**
+  > *"Okay, pasting from our PLUS Google Doc worked nicely and it auto-detected Track 3 (`Lesson / Activity Page`) when I uploaded. Let me click `Run AI Audit`... Score is `69/100`, Top 3 Highest-Impact Suggestions appear right away.*
+  > *Card #1 (`P2 · Interleave active checks on the main path before revealing solutions`): Let me read `Done when:` — 'Practice sits directly beside the concept it tests, and answers remain hidden until the learner commits to a response.' Oh! That's actually spot-on! In our Google Doc, we put `Example of Correct Input with Explanation` right underneath Question 1 on the exact same page, so tutors read the exemplar before typing their own response to Jeremiah!*
+  > *Card #2 (`P4 · Add misconception-repair feedback or open self-check criteria`): `Evidence:` cites Pashler et al. (2005) and Nicol & Macfarlane-Dick (2006). That's super clear—instead of just one sample quote, tutors need 2–3 self-check bullets (e.g., 'Did you validate Jeremiah's frustration without blaming the teacher?' and 'Did you brainstorm a concrete school-resource option together?').*
+  > *Wait—let me expand `Medium Impact` and read `M2` on `![image1.png](https://images.pexels.com/photos/4144095...)`... WHOA! Hold on! Why does the suggested replacement say `![Natural-frequency tree of 1,000 screened adults splitting into 10 affected...]`?! What does hospital disease screening have to do with Jeremiah not having home Wi-Fi?! If one of my lead tutors clicked `Accept Fix` without reading carefully, it would inject medical statistics into our equity lesson! And when I ask AI to write self-check criteria, I want a way to tell the tool: 'My learners are college peer tutors practicing empathetic dialogue, keep the tone warm and conversational.'"*
+
+---
+
+### Persona 2 — Mr. Devon Brooks *(5th-Grade Public School Science Teacher)*
+- **Source Material (Google Drive):** *Class 16 `WHERETO` Water Cycle Lesson & Exit Ticket (`Where Did the Puddle Go?`)* (Track 2 `assessment_quiz`).
+- **Target Learners:** 5th-grade elementary students (`ages 10–11`, common misconception that puddle water *"soaks into nothing and disappears"*).
+- **Dummy Interactions Performed:** Pastes 2-question Exit Ticket + 1 Water-Cycle LO → clicks `Run AI Audit` (`64/100`) → reads `FB-M1` (`Correct / Incorrect.`), `OE-03` (`What evidence would you look for...`), `S3` (`Graded by teacher for good effort`), and `IWF-09` (`D. All of the above`) → tests `✨ Write Fix` on `FB-M1` and `S3`.
+- **Think-Aloud Transcript & Log Reading Suggestions:**
+  > *"I love that it only shows me the Top 3 fixes first instead of overwhelming me with all 15 checks—during my 40-minute prep period I can only tackle the biggest ones.*
+  > *Let's read Card #1 (`S3 · Repair wrong answer key or attach missing scoring rubric [Ready Gate]`): It caught `Grading: Graded by teacher for good effort`! Reading `Done when:` makes total sense—'good effort' doesn't check whether a 5th grader still thinks water disappears vs. connects evaporation to condensation in clouds.*
+  > *Now let me look at `FB-M1` on Question 1 (`Feedback: Correct / Incorrect.`): Look at the pre-filled replacement in offline mode—`'Correct key: Explains why verifying rubric alignment, text accuracy, and task tone protects feedback validity.'` Wait... WHAT?! My question is about a playground puddle drying up in the sun! Why is it talking about 'rubric alignment and task tone'?! And look at `IWF-09` for `- D. All of the above`—it suggests `- D. Asynchronous database clock drift merging three hint clicks into one timestamp`!! My 10-year-olds don't know what 'asynchronous database clock drift' is!*
+  > *Even when I switch to live AI `✨ Write Fix`, look at the generated feedback phrasing: `'Option A overlooks conservation of mass during phase transitions...'` 'Phase transitions' and 'conservation of mass' are 8th/9th-grade terms! In 5th grade NGSS, we say 'liquid water warms up and turns into invisible water vapor gas in the air.' Just like Grammarly lets me pick Audience, I really need a **`Target Learners: Elementary (K–5)`** selector plus a **`Make Simpler for Learners`** button on AI rewrites!"*
+
+---
+
+### Persona 3 — Dr. Mei-Ling Zhou *(CMU HCII / OLI Torus Learning Engineer)*
+- **Source Material (Google Drive):** *Reducing Fractions Tutor — Basic KC Model (`24/60` GCF vs. multi-step factor reduction, `15-Minute Active Practice` OLI Tokamak table)* (Track 2 `assessment_quiz`).
+- **Target Learners:** 6th-grade math students (`ages 11–12`) in an instrumented OLI Torus → PSLC DataShop study.
+- **Dummy Interactions Performed:** Uploads `.docx` exported from Google Docs (`| CustomElement | MCQ |` and `| CustomElement | CATA |` with blank `| LO | |` on Q1) → clicks `Run AI Audit` (`84/100`) → clicks `Checks` tab (`Torus 3F + 3S` banner) → looks for `KLI KCs` tab to check `15-Minute` ceiling and export DataShop `KC–LO CSV` → clicks `CATA-01` fix.
+- **Think-Aloud Transcript & Log Reading Suggestions:**
+  > *"Huge win right off the bat: uploading `.docx` preserved my `| CustomElement | MCQ |` and `| CustomElement | CATA |` tables cleanly, and in Annotated View the blank `| LO | |` cell highlights right inside the table (`C1`)! That's the exact bug that broke two of our DataShop KC learning curves last semester.*
+  > *Clicking `Checks` shows `CMU OLI Torus Analytics Check: 2F · 0S auto-graded`—super helpful reminder that I still need 1 more Formative and 3 Summative items per LO before Torus mastery bars work.*
+  > *Now let me click the `KLI KCs` tab to check our 15-minute KLI KC ceiling and download the `KC–LO Q-Matrix CSV` for DataShop... Wait. Where is the `KLI KCs` tab?! I only see `Findings (4)`, `Checks`, and `Prior Know. (+6)`! Why did `KLI KCs` disappear when I switched from Track 1 to Track 2 (`Assessment / Quiz`)?! Assessment quizzes are the #1 place we map items to KCs for DataShop!*
+  > *Also, look closely at the `CATA-01` suggestion on my `Which of the following fractions are already in lowest terms?` CATA table: the auto-fix replaces `| CustomElement | CATA |` with `| CustomElement | Dropdown |`, which is only changing the header row! If I click `Accept Fix` on just that one row without updating `Choice1..3` into `dropdown1-Choice1..2` (Yes / No per fraction), Torus's Tokamak importer will throw a schema validation error! `✨ Write Fix` should rewrite the whole `CustomElement` block into a valid Tokamak Yes/No `Dropdown` or `MCQ` table—and give me a `Convert CATA → Yes/No MTF` chip!"*
+
+---
+
+### Persona 4 — Prof. Amara Okafor, DNP, RN *(BSN Clinical Nursing Educator & Keyboard / Screen-Reader User)*
+- **Source Material (Clinical Domain):** *NUR 340 Septic Shock IV Norepinephrine Calculation (`26.25 mL/hr`) & 1-Hour Surviving-Sepsis Triage Check* (Track 2 `assessment_quiz`).
+- **Target Learners:** Junior BSN Nursing Students (patient-safety-critical clinical calculations).
+- **Dummy Interactions Performed:** Navigates 100% via keyboard (`Tab`, `Shift+Tab`, `ArrowRight`, `Enter`, `Escape`) with VoiceOver active → runs live AI audit → inspects `S3` Ready-Blocker on Q2 (lethal wrong key: `Wait 4 hours before starting IV antibiotics *`) → presses `Enter` on `✨ Write Fix` for `FB-N1` → opens `Prior Know. (+6)`.
+- **Think-Aloud Transcript & Log Reading Suggestions:**
+  > *"Skip link works cleanly on first `Tab`, and VoiceOver announces the live score summary via `#sr-score-live`. And thank goodness—the live AI solver caught that Option A (`Wait 4 hours for final blood culture sensitivity results before starting broad-spectrum IV antibiotics *`) is clinically fatal in septic shock (`lactate 4.6`, `BP 82/48`) and pinned `S3` Ready Blocker as Priority #1, holding `Ready` false even if the numeric score were above 80!*
+  > *However, four major keyboard & suggestion issues hit me immediately:*
+  > *1. When I pull up VoiceOver's Buttons Rotor on the Findings rail, I hear `'Accept Fix button, Edit Fix button, Mark Resolved button, Dismiss button'` repeated for every card with zero indication of which question or check ID each button belongs to!*
+  > *2. I tabbed to `✨ Write Fix` on `FB-N1` (`Q1` norepinephrine pump rate) and pressed `Enter`. VoiceOver went silent, and when I pressed `Tab` next, my focus jumped all the way back to `Skip to document workspace` at the top of the page! Re-rendering the rail wiped my focus element!*
+  > *3. When I `Shift+Tab` backward through `<mark>` highlights in the document canvas, the highlight near the top of the sheet scrolls *underneath* the sticky top header bar so low-vision keyboard users can't see the focus ring (`WCAG 2.4.11`).*
+  > *4. In `Prior Know. (+6)`, when offline fallback ran earlier, the word `'sensitivity'` in `'blood culture sensitivity'` triggered a Bayes theorem cohort tree prerequisite (`1,000-person cohort`)! And the `✕ Delete` button is tiny (~20px tall) when using zoom/pointer."*
+
+---
+
+### Persona 5 — Carlos Mendez *(Hospital Operations L&D Lead — 15-Minute Workforce AI Micro-Module)*
+- **Source Material (Workforce AI Literacy Domain):** *15-Minute Staff Micro-Module: Safe AI Drafting at the Front Desk* (Track 1 `objectives_only`).
+- **Target Learners:** Non-technical outpatient clinic front-desk coordinators (`15-minute huddle`).
+- **Dummy Interactions Performed:** Pastes 3 LOs (`Understand HIPAA...`, `Staff trainers will cover how to spot hallucinated policies, rewrite emails, configure EHR API webhooks, and audit logs`, `Appreciate why human review matters`) → runs audit → reads `O1`, `O2`, `O3`, `C1` suggestions → switches to `KLI KCs` (`15 min` auto-detected) → tests `20-fix` quota & `$0` RAM key modal.
+- **Think-Aloud Transcript & Log Reading Suggestions:**
+  > *"First, look at the `O1` auto-fix on `LO2` (`Staff trainers will cover how to spot...`): in offline mode it produced `'**LO2:** Staff trainers will Interpret and diagnose spot hallucinated appointment policies...'`—that's ungrammatical (`will Interpret and diagnose spot`) AND it missed that `LO2` bundles four completely separate jobs into one bullet!*
+  > *Second, reading the `Done when:` on `O2` (`LO1` and `LO3`)—'begins with an observable Bloom action verb (e.g., classify, diagnose, derive, justify)'—is super clear, AND clicking `KLI KCs` automatically detected `15 min` from my `# 15-Minute Staff Micro-Module` title! Look at that orange banner: `'KLI Fixed-Time Scope Alert (3 in-scope KCs > max 2 for 15 min): Mark 1 KC(s) Out of Scope or Prerequisite...'` That immediately helped me realize front-desk staff shouldn't be 'configuring EHR API webhooks' in a 15-minute huddle—I clicked `Out of Scope` on that KC and staged a scope trim!*
+  > *One UX wish on the right rail: I can see `Impact: High` on all three cards, but I'd love to see `+X pts` on each card so I know how much fixing `LO2` moves my `/100` score, plus a `Target Audience: Adult Workforce` goal chip so AI rewrites use practical workplace verbs (`Redact PHI`, `Verify policy dates`, `Escalate uncertain drafts`) instead of academic verbs like `Derive` or `Theorize`."*
+
+---
+
+## 5. Prioritized Summary of All Issues Feeding `v0.8.0` Implementation Plan
+
+1. **P0 — Suggestion Accuracy & Trust (Zero Cross-Sample Leakage + Clean KCs/PK):**
+   - Guard all Sample 1–4 hardcoded replacements in `web/heuristic-analyzer.js` behind exact sample-phrase checks so custom documents never receive unrelated medical/regression/database text; fix `O1` instructor/trainer prefix regex (`Instructors|Teachers|Trainers|Staff trainers|This course|This module`); restrict `PK-1` Bayes rule so microbiology `"culture sensitivity"` doesn't misfire; extract Track 2/3 `kc_candidates` strictly from LO sections rather than MCQ options.
+2. **P0 — Unblock `KLI KCs` + `Export KC–LO CSV` Across All 4 Tracks (`web/app.js`):**
+   - Unhide `#rail-tab-kc` on Tracks 1, 2, 3, and 4 so OLI Torus / DataShop authors on Track 2 & Track 3 can use the KLI Fixed-Time Scope Guard and `Export KC–LO CSV`.
+3. **P1 — WCAG 2.2 Level AA Zero-Defect Compliance (`styles.css`, `web/app.js`, `index.html`):**
+   - Define `--ink-600`, raise `.go-to-fix-link` & `.pk-delete-btn` to `>= 28px` target size (`WCAG 2.5.8`), add `preserveRailFocus()` across all rail re-renders (`WCAG 2.4.3`), add `scroll-margin-top: 86px` (`WCAG 2.4.11`), add contextual `aria-label`s on card buttons + dynamic passcode button `aria-label` (`WCAG 4.1.2`), add `<th scope="col|row">` + `<ol><li>` rendering (`WCAG 1.3.1`), and add 4-pillar non-color underline styles (`WCAG 1.4.1`).
+4. **P1 — Competitive Grammarly Upgrades Tailored to Learning Engineering (`v0.8.0`):**
+   - **`🎯 Goals & Audience` Context Bar + Modal/Popover:** `Learner Level` (`K–5`, `6–12`, `Undergrad`, `Grad/Clinical`, `Adult Workforce`), `Subject Domain`, and `Assessment Stakes` (`Formative`, `Checkpoint`, `High-Stakes Exam`) piped into live Gemini `review`, `recheck`, `generate_fix`, and `remediation_draft` + readability mismatch warning!
+   - **Pedagogical Steer Chips on `✨ Write Fix`:** `Simpler for Learners`, `More Concise`, `Convert CATA → Yes/No MTF` (full OLI Tokamak table-aware!), and `Add Scenario/Data`, plus 1-line custom steer prompt.
+   - **Contextual Inline Highlight Popover + Per-Card `+X.X pts` & Path-to-Ready Callout:** Click any `<mark class="le-hl">` to see a compact inline action popover right at your reading position (`Accept Fix` / `✨ Write Fix` / `Dismiss`), synced with the right rail.

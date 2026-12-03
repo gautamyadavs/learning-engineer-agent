@@ -98,11 +98,12 @@ function checkRateLimits(ip, env, action = 'review') {
 
 function buildSystemInstruction(action, track) {
   if (action === 'generate_fix') {
-    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.7.0).
-Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT, and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
+    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.8.0).
+Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT (including any EDUCATOR_GOALS_DIRECTIVE audience reading level / domain / stakes and any 'steerInstruction'), and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
 RULES:
 1. 'quote' MUST be an EXACT verbatim line or contiguous substring copied character-for-character from UPLOADED DOCUMENT MARKDOWN that your fix replaces (or appends after, by quoting that exact anchor line and returning the anchor line + '\\n\\n' + new Markdown block in 'replacement').
-2. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course (preserving OLI Tokamak '| CustomElement | ... |' table formatting when the excerpt uses CustomElement tables):
+2. Honor EDUCATOR_GOALS_DIRECTIVE (calibrate vocabulary, reading level, and scenario register strictly to the target learner audience—never inject graduate statistics jargon into K–12 or clinical nursing prompts!) and strictly follow any 'steerInstruction' (e.g., 'Simpler for Learners', 'More Concise', 'Convert CATA -> Yes/No MTF', 'Embed Concrete Scenario/Data').
+3. 'replacement' MUST be concrete, publication-ready Markdown directly usable in the course (preserving OLI Tokamak '| CustomElement | ... |' table formatting when the excerpt uses CustomElement tables; when converting a Tokamak '| CustomElement | CATA |' item to MTF, convert the full table cleanly to '| CustomElement | Dropdown |' with 'dropdownN-Choice1 | Yes', 'dropdownN-Choice2 | No', 'dropdownN-Correct', and 'dropdownN-Feedback1'):
    - For feedback checks (FB-M1, FB-M3, FB-C1, FB-N1, FB-O1, P4): write complete option-specific or step-by-step formative feedback explaining why the correct answer works AND diagnosing why each distractor fails.
    - For missing/weak rubric checks (OE-01..08, S3 on open-ended): write a concrete 3-level analytic rubric (Full Credit / Partial Credit / Needs Revision) with observable performance indicators.
    - For evidence-based justification or scenario prompts (OE-03, A2, S4 — Test Log I-03 rule): ALWAYS include or supply an inspectable scenario, data snippet, or source excerpt directly in the prompt rather than asking what evidence students 'would look for' without a supplied source.
