@@ -145,6 +145,7 @@ const els = {
   goalsPillLabel: document.getElementById('goals-pill-label'),
   editorPanelWrap: document.getElementById('editor-panel-wrap'),
   versionSelect: document.getElementById('version-select'),
+  btnCompareVersion: document.getElementById('btn-compare-version'),
   btnExportBrief: document.getElementById('btn-export-brief'),
   btnExportMd: document.getElementById('btn-export-md'),
   samplePicker: document.getElementById('sample-picker'),
@@ -181,6 +182,8 @@ const els = {
   railContent: document.getElementById('rail-content'),
 
   modalDiff: document.getElementById('modal-diff'),
+  modalDiffTitle: document.getElementById('modal-diff-title'),
+  modalDiffLead: document.getElementById('modal-diff-lead'),
   btnCloseDiffModal: document.getElementById('btn-close-diff-modal'),
   btnCancelApply: document.getElementById('btn-cancel-apply'),
   btnConfirmApply: document.getElementById('btn-confirm-apply'),
@@ -195,6 +198,7 @@ const els = {
   inputRamBaseUrl: document.getElementById('input-ram-baseurl'),
   inputRamKey: document.getElementById('input-ram-key'),
   btnClearCreds: document.getElementById('btn-clear-creds'),
+  btnUseOfflineMode: document.getElementById('btn-use-offline-mode'),
   btnSaveConn: document.getElementById('btn-save-conn'),
 
   modalGoals: document.getElementById('modal-goals'),
@@ -875,10 +879,21 @@ function renderGoalsPillAndDocMetrics(markdown) {
   const wordCount = metrics.wordCount;
   const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
+  const mdWithoutLos = String(markdown || '').replace(
+    /(?:^|\n)#{1,4}\s*[^\n]*\bLearning\s+Objectives?\b[\s\S]*?(?=\n#{1,4}\s+(?!\*{0,2}LO\b)|\n---\n|\n\d+[.)]\s+|$)/gi,
+    '\n',
+  );
+  const headedOrTokamakCount = (
+    String(markdown || '').match(
+      /(?:^|\n)(?:#{2,4}\s*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+|\|\s*CustomElement\s*\|\s*(?!YouTube|Video|Audio|Image|Webpage|Iframe))/gi,
+    ) || []
+  ).length;
+  const numberedQuizCount =
+    headedOrTokamakCount === 0 && state.track === 'assessment_quiz'
+      ? (mdWithoutLos.match(/(?:^|\n)\d+[.)]\s+(?:[A-Z("'\[\*])/g) || []).length
+      : 0;
   const qCount =
-    state.auditPayload?.questions?.length ||
-    (String(markdown || '').match(/(?:^|\n)(?:#{2,4}\s*Q(?:uestion)?\s*\d+|\|\s*CustomElement\s*\|\s*(?!YouTube))/gi) || [])
-      .length;
+    state.auditPayload?.questions?.length || headedOrTokamakCount || numberedQuizCount;
   const estActiveMins =
     explicitMins ||
     Math.max(1, Math.round(wordCount / 180 + qCount * 1.5));
@@ -976,6 +991,9 @@ function renderAll() {
         )}</option>`,
     )
     .join('');
+  if (els.btnCompareVersion) {
+    els.btnCompareVersion.hidden = state.versions.length < 2;
+  }
 
   // View toggle (WAI-ARIA APG Roving Tabindex + Tabpanels)
   const isAnnotated = state.viewMode === 'annotated';
@@ -1627,7 +1645,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.4.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.5.';
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -2621,8 +2639,7 @@ function renderKliKcPanel() {
     </div>
     ${candidates
       .map((kc) => {
-        const current =
-          state.kcDecisions[kc.kcId] || (kc.origin === 'author_authored' ? 'in_scope' : '');
+        const current = state.kcDecisions[kc.kcId] || 'in_scope';
         return `<div class="kc-item">
           <div class="kc-item__head">
             <span class="kli-badge">${escapeHtml(kc.kliType)}</span>
@@ -3075,6 +3092,9 @@ async function generateAiFixForFinding(findingId, triggerBtn = null, steerInstru
         doneWhen: f.doneWhen,
         targetQuote: f.quote || fallbackQuote,
         unitLabel: f.unitLabel,
+        ...(typeof f.replacement === 'string' && f.replacement
+          ? { currentReplacement: f.replacement }
+          : {}),
         ...(steerInstruction ? { steerInstruction } : {}),
       },
     });
@@ -3162,8 +3182,8 @@ function handleFindingAction(action, findingId, triggerBtn = null) {
 
   if (action === 'unlock-key') {
     const st = getConnectionStatus();
-    if (st.proxyUrl) {
-      els.inputProxyUrl.value = st.proxyUrl;
+    if (els.inputProxyUrl) {
+      els.inputProxyUrl.value = st.proxyUrl || '';
     }
     if (els.selectRamProvider) {
       els.selectRamProvider.value = st.provider || 'gemini';
@@ -3301,6 +3321,16 @@ function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
 
   if (accepted.length === 0) return;
 
+  if (els.modalDiffTitle) {
+    els.modalDiffTitle.textContent = 'Preview Changes Before Creating New Version';
+  }
+  if (els.modalDiffLead) {
+    els.modalDiffLead.innerHTML =
+      'Applying accepted suggestions creates a new immutable document version (<strong>ADR-0003</strong>) without overwriting your earlier draft. You can switch back to any prior version at any time.';
+  }
+  if (els.btnConfirmApply) els.btnConfirmApply.hidden = false;
+  if (els.btnCancelApply) els.btnCancelApply.textContent = 'Keep Editing';
+
   els.diffPreviewList.innerHTML = accepted
     .map((f) => {
       const normalizedAdd = formatReplacementPreservingListStructure(
@@ -3319,6 +3349,86 @@ function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
       </div>`;
     })
     .join('');
+
+  openModal(els.modalDiff, triggerEl);
+}
+
+function computeBlockDiffHunks(beforeText = '', afterText = '', sectionPrefix = 'Document Block') {
+  const beforeBlocks = String(beforeText || '')
+    .trim()
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  const afterBlocks = String(afterText || '')
+    .trim()
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  const afterSet = new Set(afterBlocks);
+  const beforeSet = new Set(beforeBlocks);
+  const removedOnly = beforeBlocks.filter((b) => !afterSet.has(b));
+  const addedOnly = afterBlocks.filter((b) => !beforeSet.has(b));
+
+  const pairCount = Math.max(removedOnly.length, addedOnly.length);
+  const hunks = [];
+  for (let i = 0; i < pairCount; i++) {
+    hunks.push({
+      heading: `${sectionPrefix} · Change ${i + 1}`,
+      del: removedOnly[i] || '',
+      add: addedOnly[i] || '',
+    });
+  }
+  return hunks;
+}
+
+function openVersionComparisonModal(triggerEl = els.btnCompareVersion) {
+  if (state.versions.length < 2) return;
+  syncEditorToCurrentVersion();
+
+  const compareToIdx =
+    state.currentVersionIdx > 0 ? state.currentVersionIdx : state.versions.length - 1;
+  const baseIdx = Math.max(0, compareToIdx - 1);
+  const baseVer = state.versions[baseIdx];
+  const targetVer = state.versions[compareToIdx];
+  if (!baseVer || !targetVer) return;
+
+  if (els.modalDiffTitle) {
+    els.modalDiffTitle.textContent = `Version Diff · ${baseVer.id} → ${targetVer.id}`;
+  }
+  if (els.modalDiffLead) {
+    els.modalDiffLead.textContent = `Comparing "${baseVer.label}" against "${targetVer.label}" (read-only inspection).`;
+  }
+  if (els.btnConfirmApply) els.btnConfirmApply.hidden = true;
+  if (els.btnCancelApply) els.btnCancelApply.textContent = 'Close Diff';
+
+  const docHunks = computeBlockDiffHunks(baseVer.markdown, targetVer.markdown, 'Document');
+  const loHunks =
+    (baseVer.linkedLoMarkdown || '').trim() !== (targetVer.linkedLoMarkdown || '').trim()
+      ? computeBlockDiffHunks(
+          baseVer.linkedLoMarkdown,
+          targetVer.linkedLoMarkdown,
+          'Reference LOs',
+        )
+      : [];
+  const allHunks = [...loHunks, ...docHunks];
+
+  els.diffPreviewList.innerHTML =
+    allHunks.length === 0
+      ? `<div class="empty-rail-state">No Markdown differences detected between ${escapeHtml(
+          baseVer.id,
+        )} and ${escapeHtml(targetVer.id)}.</div>`
+      : allHunks
+          .map(
+            (h) => `<div class="diff-snippet">
+              <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;margin-bottom:4px">${escapeHtml(
+                h.heading,
+              )}</div>
+              ${h.del ? `<span class="diff-del" style="white-space:pre-wrap">${escapeHtml(h.del)}</span>` : ''}
+              ${h.add ? `<span class="diff-add" style="white-space:pre-wrap">${escapeHtml(h.add)}</span>` : ''}
+            </div>`,
+          )
+          .join('');
 
   openModal(els.modalDiff, triggerEl);
 }
@@ -4035,6 +4145,9 @@ function bindEvents() {
     renderAll();
     showToast('Cleared staged fixes.', 'info');
   });
+  els.btnCompareVersion?.addEventListener('click', (e) =>
+    openVersionComparisonModal(e.currentTarget),
+  );
   els.btnPreviewApply.addEventListener('click', (e) => openDiffPreviewModal(e.currentTarget));
   els.btnCloseDiffModal.addEventListener('click', () => closeModal(els.modalDiff));
   els.btnCancelApply.addEventListener('click', () => closeModal(els.modalDiff));
@@ -4045,6 +4158,40 @@ function bindEvents() {
 
   // Lock Session Button
   els.btnLockSession?.addEventListener('click', handleLockStudio);
+
+  // Preserve generated Write Fix rewrites, custom user edits, and staged/dismissed decisions when Goals change mid-session (P0-4)
+  const applyGoalsPreservingFindingEdits = (prevStakes, nextStakes) => {
+    if (!state.auditPayload) return;
+    if (prevStakes === nextStakes) {
+      // Only audience/domain changed: keep 100% of existing findings, generated fixes, and staged/dismissed decisions intact!
+      return;
+    }
+    state.savedGoalFindingCache = state.savedGoalFindingCache || new Map();
+    for (const f of state.findings) {
+      const cacheKey = `${f.unit}::${f.check}::${f.quote || ''}`;
+      state.savedGoalFindingCache.set(cacheKey, {
+        decision: f.decision,
+        replacement: f.replacement,
+        userEdited: f.userEdited,
+        quotaPreCharged: f.quotaPreCharged,
+        range: f.range ? { ...f.range } : null,
+        quote: f.quote,
+      });
+    }
+    buildFlattenedFindings(currentVersion()?.markdown || '', state.auditPayload);
+    for (const f of state.findings) {
+      const cacheKey = `${f.unit}::${f.check}::${f.quote || ''}`;
+      const saved = state.savedGoalFindingCache.get(cacheKey);
+      if (saved) {
+        f.decision = saved.decision;
+        if (saved.replacement !== undefined) f.replacement = saved.replacement;
+        f.userEdited = Boolean(saved.userEdited);
+        f.quotaPreCharged = Boolean(saved.quotaPreCharged);
+        if (saved.range) f.range = { ...saved.range };
+        if (saved.quote) f.quote = saved.quote;
+      }
+    }
+  };
 
   // Grammarly-Inspired Pedagogical Goals & Audience Modal
   els.btnOpenGoals?.addEventListener('click', (e) => {
@@ -4064,28 +4211,27 @@ function bindEvents() {
     if (e.target === els.modalGoals) closeModal(els.modalGoals);
   });
   els.btnResetGoals?.addEventListener('click', () => {
+    const prevStakes = state.educatorGoals?.stakes || 'formative';
     state.educatorGoals = { learnerLevel: 'auto', domain: '', stakes: 'formative' };
     if (els.selectGoalsAudience) els.selectGoalsAudience.value = 'auto';
     if (els.inputGoalsDomain) els.inputGoalsDomain.value = '';
     if (els.selectGoalsStakes) els.selectGoalsStakes.value = 'formative';
     closeModal(els.modalGoals);
-    if (state.auditPayload) {
-      buildFlattenedFindings(currentVersion()?.markdown || '', state.auditPayload);
-    }
+    applyGoalsPreservingFindingEdits(prevStakes, 'formative');
     recomputeDeterministicScore();
     renderAll();
     showToast('Reset Pedagogical Goals to Auto-Detect.', 'info');
   });
   els.btnSaveGoals?.addEventListener('click', () => {
+    const prevStakes = state.educatorGoals?.stakes || 'formative';
+    const nextStakes = els.selectGoalsStakes?.value || 'formative';
     state.educatorGoals = {
       learnerLevel: els.selectGoalsAudience?.value || 'auto',
       domain: els.inputGoalsDomain?.value?.trim() || '',
-      stakes: els.selectGoalsStakes?.value || 'formative',
+      stakes: nextStakes,
     };
     closeModal(els.modalGoals);
-    if (state.auditPayload) {
-      buildFlattenedFindings(currentVersion()?.markdown || '', state.auditPayload);
-    }
+    applyGoalsPreservingFindingEdits(prevStakes, nextStakes);
     recomputeDeterministicScore();
     renderAll();
     showToast('Applied Pedagogical Goals — AI rewrites and readability checks calibrated.', 'success');
@@ -4103,8 +4249,8 @@ function bindEvents() {
 
   els.btnConnectAi.addEventListener('click', (e) => {
     const st = getConnectionStatus();
-    if (st.proxyUrl) {
-      els.inputProxyUrl.value = st.proxyUrl;
+    if (els.inputProxyUrl) {
+      els.inputProxyUrl.value = st.proxyUrl || '';
     }
     if (els.selectRamProvider) {
       els.selectRamProvider.value = st.provider || 'gemini';
@@ -4117,9 +4263,9 @@ function bindEvents() {
     if (e.target === els.modalConn) closeModal(els.modalConn);
   });
   els.btnSaveConn.addEventListener('click', () => {
-    const proxyVal = els.inputProxyUrl?.value?.trim();
+    const proxyVal = els.inputProxyUrl ? els.inputProxyUrl.value.trim() : undefined;
     configureConnection({
-      ...(proxyVal ? { proxyUrl: proxyVal } : {}),
+      ...(typeof proxyVal === 'string' ? { proxyUrl: proxyVal } : {}),
       provider: els.selectRamProvider?.value || 'gemini',
       model: els.inputRamModel?.value || 'gemini-2.5-flash',
       baseUrl: els.inputRamBaseUrl?.value || '',
@@ -4139,6 +4285,16 @@ function bindEvents() {
     renderAll();
     showToast('Cleared personal API key from browser tab RAM.', 'info');
   });
+  els.btnUseOfflineMode?.addEventListener('click', () => {
+    clearEphemeralCredentials();
+    configureConnection({ proxyUrl: '' });
+    if (els.inputRamKey) els.inputRamKey.value = '';
+    if (els.inputProxyUrl) els.inputProxyUrl.value = '';
+    closeModal(els.modalConn);
+    refreshConnectionBadge();
+    renderAll();
+    showToast('Switched to Offline Deterministic Rubric mode (0 network requests).', 'info');
+  });
 }
 
 async function ingestUploadedFile(file) {
@@ -4146,26 +4302,30 @@ async function ingestUploadedFile(file) {
     const md = await extractMarkdownFromFile(file);
     const cleanTitle = file.name.replace(/\.[^.]+$/, '');
     const hasLessonPractice =
-      /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Worked\s+Example|Walkthrough|Lesson\s+Page|Predict\s*\/\s*Decide)\b/i.test(
+      /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Practice\s+Activity|Worked\s+Example|Walkthrough|Lesson\s+Page|Predict\s*\/\s*Decide)\b/i.test(
         md,
       );
     const hasModuleCheckpointQuiz =
       /(?:^|\n)#{1,3}\s*[^\n]*\b(?:Checkpoint\s+Quiz|Module\s+\d*\s*(?:Checkpoint|Quiz)|End-of-Module\s+(?:Graded\s+)?Quiz|Summative\s+(?:Quiz|Assessment)|Quiz\s+Questions)\b/i.test(
         md,
       );
+    const bulletlessChoiceLines = (
+      md.match(/^\s*(?:\([A-D]\)|[A-D][.:)])\s+\S+/gm) || []
+    ).length;
     const looksLikeFullModule =
       (hasLessonPractice && hasModuleCheckpointQuiz) || /\bFull\s+Module\b/i.test(md);
     const looksLikeLesson = !looksLikeFullModule && hasLessonPractice;
     const looksLikeQuiz =
       !looksLikeFullModule &&
       !looksLikeLesson &&
-      (/\b(?:Q(?:uestion)?\s*1|Quiz|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop)\b/i.test(
+      (/\b(?:Q(?:uestion)?\s*1|Quiz|Exit\s+Ticket|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop)\b/i.test(
         md,
       ) ||
         /\|\s*CustomElement\s*\|\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)\b/i.test(md) ||
-        /(?:^|\n)#{2,4}\s*(?:Item|Problem)\s*\d+\b/i.test(md) ||
-        /^\s*Answer:\s*\S+/im.test(md) ||
+        /(?:^|\n)#{2,4}\s*(?:Item|Problem|Prompt|Exercise)\s*\d+\b/i.test(md) ||
+        /^\s*(?:Correct\s+)?Answer(?:\s+Key)?\s*:\s*\S+/im.test(md) ||
         /_{3,}/.test(md) ||
+        bulletlessChoiceLines >= 2 ||
         /^\s*[-*]\s*(?:\[[xX ]\]\s+|[A-D][.:)])/m.test(md));
 
     state.track = looksLikeFullModule

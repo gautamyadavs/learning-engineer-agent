@@ -558,21 +558,44 @@ function analyzeObjectivesTrack(docMarkdown) {
 }
 
 function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
-  const combinedLoText = `${linkedLoMarkdown}\n${docMarkdown}`;
-  // Split questions by ### Q..., **Q..., ### Question..., or numbered items
+  const cleanQuizMarkdown = stripPrerequisiteRefresherSections(docMarkdown);
+  const combinedLoText = `${linkedLoMarkdown}\n${cleanQuizMarkdown}`;
+  // Split questions by ### Q..., **Q..., ### Question/Item/Problem/Prompt/Exercise..., or numbered items
   const qHeaderRegex =
-    /(?:^|\n)(?=#{2,4}\s*(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+)|(?:\*\*Q(?:uestion)?\s*\d+|\*\*OE\s*\d+))/gi;
-  const rawChunks = docMarkdown.split(qHeaderRegex).filter((c) => /\b(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+)\b/i.test(c));
+    /(?:^|\n)(?=#{2,4}\s*(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+|Problem\s*\d+|Prompt\s*\d+|Exercise\s*\d+)|(?:\*\*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+))/gi;
+  const rawChunks = cleanQuizMarkdown
+    .split(qHeaderRegex)
+    .filter((c) =>
+      /\b(?:Q(?:uestion)?\s*\d+|OE\s*\d+|Item\s*\d+|Problem\s*\d+|Prompt\s*\d+|Exercise\s*\d+)\b/i.test(c),
+    );
 
-  // Fallback if simple numbered list 1. 2. 3., or CMU OLI Tokamak | CustomElement | ... | tables
+  // Strip ## Learning Objectives + document # Title / Purpose preamble before numbered-item fallback
+  const bodyWithoutLoSection = cleanQuizMarkdown
+    .replace(
+      /(?:^|\n)#{1,4}\s*[^\n]*\bLearning\s+Objectives?\b[\s\S]*?(?=\n#{1,4}\s+(?!\*{0,2}LO\b)|\n---\n|\n\d+[.)]\s+|\n\|\s*CustomElement\s*\||$)/gi,
+      '\n',
+    )
+    .replace(/^\s*#\s+[^\n]+\n(?:\s*(?:Purpose|Stakes|Time)[^\n]*\n)*/i, '');
+
+  const isSingleUnheadedOrderingItem =
+    rawChunks.length === 0 &&
+    !/\|\s*CustomElement\s*\|/i.test(cleanQuizMarkdown) &&
+    (/\b(?:Drag\s+and\s+drop\s+the\s+steps|Put\s+(?:the\s+|these\s+)?(?:steps|items|events|stages)\s+in\s+(?:the\s+)?(?:right\s+|correct\s+)?order)\b/i.test(
+      bodyWithoutLoSection,
+    ) ||
+      /^\s*(?:Correct\s+)?Answer(?:\s+Key)?\s*:\s*\d+\s*(?:->|→|>|,)\s*\d+/im.test(bodyWithoutLoSection));
+
   let chunks =
     rawChunks.length > 0
       ? rawChunks
-      : docMarkdown
-          .split(/\n(?=\d+[.)]\s+[A-Z])/)
-          .filter((c) => /^\d+[.)]\s+/.test(c.trim()));
+      : isSingleUnheadedOrderingItem && bodyWithoutLoSection.trim()
+        ? [bodyWithoutLoSection.trim()]
+        : bodyWithoutLoSection
+            .split(/(?:^|\n)(?=\d+[.)]\s+(?:[A-Z("'\[\*]))/)
+            .map((c) => c.trim())
+            .filter((c) => /^\d+[.)]\s+(?:[A-Z("'\[\*])/.test(c));
 
-  const tokamakParsed = chunks.length === 0 ? parseOliTokamakQuestions(docMarkdown) : [];
+  const tokamakParsed = chunks.length === 0 ? parseOliTokamakQuestions(cleanQuizMarkdown) : [];
   const tokamakAnchors = [];
   if (tokamakParsed.length > 0) {
     chunks = tokamakParsed.map((tq, i) => {
@@ -849,9 +872,52 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
   };
 }
 
+const MCQ_CHOICE_LINE_RE = /^(?:[-*•]\s*)?(?:\(([A-Ea-e])\)|([A-Ea-e])[.:)])\s+\S/;
+
+export function getMcqOptionLetter(line = '') {
+  const m = String(line || '').trim().match(/^(?:[-*•]\s*)?(?:\(([A-Ea-e])\)|([A-Ea-e])[.:)])\s+/);
+  return (m?.[1] || m?.[2] || '').toUpperCase();
+}
+
+function extractMcqOptionPrefix(line = '', fallbackLetter = 'D') {
+  const m = String(line || '').match(/^\s*(?:[-*•]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s*/);
+  return m ? m[0] : `- ${fallbackLetter}. `;
+}
+
+function cleanMcqOptionBody(line = '') {
+  return String(line || '')
+    .trim()
+    .replace(/^(?:[-*•]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s*/i, '')
+    .replace(/\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓)\s*$/i, '')
+    .replace(/\.$/, '')
+    .trim();
+}
+
+export function extractMcqChoiceLines(chunk = '') {
+  const rawMatches = String(chunk || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => MCQ_CHOICE_LINE_RE.test(l) && !/^(?:[-*•]\s*)?[A-Ea-e]:\s*(?:Correct|Incorrect)\b/i.test(l));
+  if (rawMatches.length === 0) return [];
+  const hasBulleted = rawMatches.some((l) => /^[-*•]\s+/.test(l));
+  if (hasBulleted) return rawMatches;
+  const distinctLetters = new Set(rawMatches.map((l) => getMcqOptionLetter(l)).filter(Boolean));
+  return distinctLetters.size >= 2 ? rawMatches : [];
+}
+
+export function resolveMcqAnswerKeyLetter(chunk = '', optionLines = extractMcqChoiceLines(chunk)) {
+  const inlineMarked = optionLines.find((l) => /\*\s*$|\(\s*(?:correct|key|right)\s*\)\s*$|✓\s*$/i.test(l));
+  if (inlineMarked) return getMcqOptionLetter(inlineMarked);
+  const explicitKeyMatch = String(chunk || '').match(
+    /(?:^|\n)\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Correct\s+Choice|Answer|Correct|Key)\*{0,2}\s*[:\-]\s*\*{0,2}\(?([A-Ea-e])\)?(?=\s*(?:$|\n|[.*)\-—:]))/im,
+  );
+  return explicitKeyMatch?.[1]?.toUpperCase() || '';
+}
+
 function detectQuestionFormat(chunk) {
   const firstLine = chunk.trim().split('\n')[0];
-  const hasLetterChoices = /^\s*[-*]\s*[A-E][.:)]/m.test(chunk);
+  const parsedChoiceLines = extractMcqChoiceLines(chunk);
+  const hasLetterChoices = parsedChoiceLines.length >= 2;
   const hasMatchingPairs =
     (chunk.match(/^\s*[-*]\s*[^-\n]+\s*(?:->|→|↔)\s*\S+/gm) || []).length >= 2;
   if (
@@ -868,12 +934,22 @@ function detectQuestionFormat(chunk) {
   }
   if (/\b(?:LBD_MCQ|DIGT_MCQ|MCQ|Multiple[- ]Choice)\b/i.test(firstLine)) return 'mcq';
   if (
-    (/\bOrdering\b/i.test(firstLine) || /\bDrag\s+and\s+drop\s+the\s+steps\b/i.test(chunk) || /\bParsons\b/i.test(firstLine)) &&
+    (/\b(?:Ordering|Parsons|Sequence)\b/i.test(firstLine) ||
+      /\b(?:Drag\s+and\s+drop\s+the\s+steps|Put\s+(?:the\s+|these\s+)?(?:steps|items|events|stages)\s+in\s+(?:the\s+)?(?:right\s+|correct\s+)?order)\b/i.test(
+        chunk,
+      ) ||
+      /^\s*(?:Correct\s+)?Answer(?:\s+Key)?\s*:\s*\d+\s*(?:->|→|>|,)\s*\d+/im.test(chunk)) &&
     !hasLetterChoices
   ) {
     return 'ordering';
   }
-  if (/\bNumeric\s+Input\b|(?:^|\n)\s*Answer:\s*[-+]?\d+(?:\.\d+)?/i.test(chunk)) return 'numeric_math';
+  if (
+    /\bNumeric\s+Input\b/i.test(chunk) ||
+    (/(?:^|\n)\s*(?:Correct\s+)?Answer\s*:\s*[-+]?\d+(?:\.\d+)?(?!\s*(?:->|→|>|,\s*\d))/i.test(chunk) &&
+      !hasLetterChoices)
+  ) {
+    return 'numeric_math';
+  }
   if (/_{3,}|\bFill\s+in\s+the\s+blank\b/i.test(chunk) && !hasLetterChoices) {
     return 'short_text';
   }
@@ -889,12 +965,11 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   ];
   const failed = new Set();
 
-  const optionLines = chunk
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => /^[-*]\s*[A-E][.:)]/i.test(l));
-
-  const keyLine = optionLines.find((l) => /\*\s*$/.test(l));
+  const optionLines = extractMcqChoiceLines(chunk);
+  const resolvedKeyLetter = resolveMcqAnswerKeyLetter(chunk, optionLines);
+  const keyLine = resolvedKeyLetter
+    ? optionLines.find((l) => getMcqOptionLetter(l) === resolvedKeyLetter)
+    : undefined;
   const distractorLines = optionLines.filter((l) => l !== keyLine);
 
   // Check S3: key present + KLI swapped definition or Commit-Boundary wrong key check
@@ -930,7 +1005,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       reason: 'Move the correct-answer marker (*) from Option B (Skill) to Option C (Principle).',
     });
   } else if (swapsCommitBoundaryKey) {
-    const optionBLine = optionLines.find((l) => /^[-*]\s*B[.:)]/i.test(l));
+    const optionBLine = optionLines.find((l) => getMcqOptionLetter(l) === 'B');
     qFindings.push({
       check: 'S3',
       status: 'revise',
@@ -951,13 +1026,13 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
         replacement: `${optionBLine} *`,
       });
     }
-  } else if (!keyLine && !/\bCorrect(?:\s+Answer)?\s*[:\-]\s*[A-E]\b/i.test(chunk)) {
+  } else if (!keyLine && !resolvedKeyLetter) {
     qFindings.push({
       check: 'S3',
       status: 'unverified',
       quote: fallbackQuote,
       principle: 'S3 · Answer key required [Ready Gate Blocker]',
-      reason: 'No correct option is marked (*). Unkeyed items stay unverified (0 pts) and hold Ready.',
+      reason: 'No correct option is marked (* or Answer: X). Unkeyed items stay unverified (0 pts) and hold Ready.',
     });
   } else {
     qMet.push('S3');
@@ -966,32 +1041,28 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   // IWF-09: All of the above
   const aotaLine = optionLines.find((l) => /\ball\s+of\s+the\s+above\b/i.test(l));
   if (aotaLine) {
-    const aotaIsMarkedKey = /\*\s*$/.test(aotaLine);
-    const optLetter = aotaLine.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'D';
+    const aotaOptLetter = getMcqOptionLetter(aotaLine) || 'D';
+    const aotaPrefix = extractMcqOptionPrefix(aotaLine, aotaOptLetter);
+    const hasInlineStar = /\*\s*$/.test(aotaLine);
+    const aotaIsMarkedKey = hasInlineStar || resolvedKeyLetter === aotaOptLetter;
     const isSampleRubricItem = /\brubric|student\s+draft\b/i.test(chunk);
     const isSampleTelemetryItem = /\bhint_level|timestamp|DataShop\b/i.test(chunk);
     const priorBodies = optionLines
       .filter((l) => l !== aotaLine)
-      .map((l) =>
-        l
-          .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
-          .replace(/\*\s*$/, '')
-          .replace(/\.$/, '')
-          .trim(),
-      );
+      .map((l) => cleanMcqOptionBody(l));
     let aotaReplacement;
     if (aotaIsMarkedKey) {
       aotaReplacement = isSampleRubricItem
         ? '- D. Synthesize rubric alignment, factual fidelity to student text, and task-focused tone before release *'
         : priorBodies.length >= 2
-          ? `- ${optLetter}. Integrate each stated condition concurrently (${priorBodies.slice(0, 3).join('; ')}) *`
+          ? `${aotaPrefix}Integrate each stated condition concurrently (${priorBodies.slice(0, 3).join('; ')})${hasInlineStar ? ' *' : ''}`
           : undefined;
     } else if (isSampleTelemetryItem) {
       aotaReplacement =
         '- D. Asynchronous database clock drift merging three hint clicks into one timestamp';
     } else if (priorBodies.length >= 1) {
       const refBody = priorBodies[0];
-      aotaReplacement = `- ${optLetter}. Applies the opposite relationship to ${refBody.charAt(0).toLowerCase()}${refBody.slice(1)}`;
+      aotaReplacement = `${aotaPrefix}Applies the opposite relationship to ${refBody.charAt(0).toLowerCase()}${refBody.slice(1)}`;
     }
     failed.add('IWF-09');
     qFindings.push({
@@ -1025,31 +1096,27 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
     });
   }
 
-  // IWF-04: Key length giveaway
-  if (keyLine && distractorLines.length >= 2) {
-    const countWords = (s) =>
-      s
-        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
-        .replace(/\*\s*$/, '')
-        .trim()
-        .split(/\s+/).length;
+  // IWF-04: Key length giveaway (measured against content distractors excluding All/None of the above meta-options)
+  const contentDistractors = distractorLines.filter(
+    (d) => !/\b(?:all|none)\s+of\s+the\s+above\b/i.test(d),
+  );
+  if (keyLine && contentDistractors.length >= 2) {
+    const countWords = (s) => cleanMcqOptionBody(s).split(/\s+/).filter(Boolean).length;
     const keyWords = countWords(keyLine);
     const avgDistWords =
-      distractorLines.reduce((a, d) => a + countWords(d), 0) / distractorLines.length;
-    if (keyWords >= 12 && keyWords >= avgDistWords * 2.1) {
+      contentDistractors.reduce((a, d) => a + countWords(d), 0) / contentDistractors.length;
+    if (keyWords >= 14 && keyWords >= avgDistWords * 2.5) {
       const isSampleDraftItem = /\bstudent\s+draft|AI\s+comment\b/i.test(chunk);
-      const keyPrefix = keyLine.match(/^[-*]\s*[A-E][.:)]\s*/i)?.[0] || '- C. ';
-      const keyBody = keyLine
-        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
-        .replace(/\*\s*$/, '')
-        .trim();
+      const keyPrefix = extractMcqOptionPrefix(keyLine, getMcqOptionLetter(keyLine) || 'C');
+      const hasInlineStar = /\*\s*$/.test(keyLine);
+      const keyBody = cleanMcqOptionBody(keyLine);
       const trimmedBody = keyBody
         .replace(/\s*(?:,\s*which\b|\s+because\b|\s+so\s+that\b|\s+in\s+order\s+to\b|\s*\([^)]+\)|—).*$/i, '')
         .trim();
       const shortenedReplacement = isSampleDraftItem
         ? '- C. A factual error contradicting the student draft *'
         : trimmedBody && trimmedBody.split(/\s+/).length < keyWords
-          ? `${keyPrefix}${trimmedBody} *`
+          ? `${keyPrefix}${trimmedBody}${hasInlineStar ? ' *' : ''}`
           : undefined;
       failed.add('IWF-04');
       qFindings.push({
@@ -1092,13 +1159,8 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
   if (isBareKr) {
     const fbQuote = fbMatch.trim() || fallbackQuote;
     const isSampleRubricFb = /\brubric\s+alignment|student\s+draft\b/i.test(chunk);
-    const cleanOptBody = (l) =>
-      l
-        .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
-        .replace(/\*\s*$/, '')
-        .replace(/\.$/, '')
-        .trim();
-    const optLetterOf = (l) => l.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'Option';
+    const cleanOptBody = (l) => cleanMcqOptionBody(l);
+    const optLetterOf = (l) => getMcqOptionLetter(l) || 'Option';
     const safeFbBody = (l) => {
       const raw = cleanOptBody(l);
       if (!/\b(?:all|none)\s+of\s+the\s+above\b/i.test(raw)) return `"${raw}"`;
@@ -1763,20 +1825,21 @@ function splitLessonSectionsOutsideCodeFences(docMarkdown = '') {
 }
 
 function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
-  const combinedLoText = `${linkedLoMarkdown}\n${docMarkdown}`;
+  const cleanLessonMarkdown = stripPrerequisiteRefresherSections(docMarkdown);
+  const combinedLoText = `${linkedLoMarkdown}\n${cleanLessonMarkdown}`;
   const isReferenceOnly =
     /\b(?:reference[- ]only\s+(?:glossary|appendix|resource|specification)|pure\s+reference\s+glossary|no\s+practice\s+expected\s*\(CP-06\))\b/i.test(
-      docMarkdown,
+      cleanLessonMarkdown,
     );
 
-  // Split document by ## or ### headings strictly outside fenced code blocks (P1-1)
-  const rawSections = splitLessonSectionsOutsideCodeFences(docMarkdown);
+  // Split document by ## or ### headings strictly outside fenced code blocks (P1-1 & P1-6)
+  const rawSections = splitLessonSectionsOutsideCodeFences(cleanLessonMarkdown);
 
   const instChunks = [];
   const activityChunks = [];
 
   const activityHeaderRe =
-    /^(?:#{2,4}\s*)?(?:\*{0,2})(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Practice\s+Activity|Activity\s+\d+|Inline\s+Check|Predict\s*\/\s*Decide)/i;
+    /^(?:#{2,4}\s*)?(?:\*{0,2})(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Exit\s+Ticket|Try\s+It(?:\s+Yourself)?|Self[- ]Check(?:\s+Activity|\s+Question|\s+\d+|\s*\(|\s*$)|Practice\s+(?:Activity|Question|Problem|\d+)|Activity\s+\d+|Exercise\s+\d+|Inline\s+Check|Predict\s*\/\s*Decide)/i;
   const loHeaderRe =
     /^(?:#{1,4}\s*)?\*{0,2}(?:Updated\s+Module\s+\d+\s+)?(?:Target\s+)?Learning\s+Objectives?\b/i;
 
@@ -2060,32 +2123,56 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
         });
       }
 
+      // Pre-compute inline MCQ options, resolved answer key, and P5 All-of-the-above repair before P4 feedback
+      const inlineOpts = extractMcqChoiceLines(body);
+      const inlineKeyLetter = resolveMcqAnswerKeyLetter(body, inlineOpts);
+      const inlineKey =
+        (inlineKeyLetter
+          ? inlineOpts.find((l) => getMcqOptionLetter(l) === inlineKeyLetter)
+          : undefined) || inlineOpts[0];
+      const allAboveOpt = inlineOpts.find((l) => /\ball\s+of\s+the\s+above\b/i.test(l));
+      let p5Replacement;
+      if (allAboveOpt) {
+        const isBayesP5 = /\bfalse\s+positives?|118\s+positive|base[- ]rate\b/i.test(body);
+        const aotaLetter = getMcqOptionLetter(allAboveOpt) || 'D';
+        const aotaPrefix = extractMcqOptionPrefix(allAboveOpt, aotaLetter);
+        const hasStar = /\*\s*$/.test(allAboveOpt);
+        const isMarkedKey = hasStar || inlineKeyLetter === aotaLetter;
+        const priorInlineBodies = inlineOpts
+          .filter((l) => l !== allAboveOpt)
+          .map((l) => cleanMcqOptionBody(l));
+        if (isBayesP5) {
+          p5Replacement =
+            '- D. 20.4%, dividing 20 true positives by 98 false positives instead of all 118 positive tests';
+        } else if (isMarkedKey && priorInlineBodies.length >= 2) {
+          p5Replacement = `${aotaPrefix}Integrate each stated condition concurrently (${priorInlineBodies.slice(0, 3).join('; ')})${hasStar ? ' *' : ''}`;
+        } else if (priorInlineBodies.length >= 1) {
+          const ref = priorInlineBodies[0];
+          p5Replacement = `${aotaPrefix}Applies the opposite relationship to ${ref.charAt(0).toLowerCase()}${ref.slice(1)}`;
+        }
+      }
+
       // P4: Explanatory misconception feedback & open self-check anchors
-      const bareFbLine = body.match(/^Feedback:\s*Correct\s*\/\s*Incorrect\.?$/im)?.[0];
+      const bareFbLine = body.match(/^Feedback:\s*(?:Correct\s*\/?\s*Incorrect\.?|Try\s+again!?)\s*$/im)?.[0];
       const missingSelfCheckLine = body.match(/^Self-Check\s+Guidance:\s*None\s+provided[^\n]*/im)?.[0];
       if (bareFbLine) {
         const isTelemetryItem = /\bRun\s+Circuit\s+Test|tool_message\b/i.test(body);
         const isBayesScreeningItem = /\bbase[- ]rate|false[- ]positive|16\.9%|98\s+false\b/i.test(body);
-        const inlineOpts = body
-          .split('\n')
-          .map((l) => l.trim())
-          .filter((l) => /^[-*]\s*[A-E][.:)]/i.test(l));
-        const inlineKey = inlineOpts.find((l) => /\*\s*$|\(correct\)/i.test(l)) || inlineOpts[0];
-        const cleanInlineOpt = (l) =>
-          l
-            .replace(/^[-*]\s*[A-E][.:)]\s*/i, '')
-            .replace(/\*\s*$/, '')
-            .replace(/\.$/, '')
-            .trim();
-        const inlineLetter = (l) => l.match(/^[-*]\s*([A-E])[.:)]/i)?.[1]?.toUpperCase() || 'Option';
+        const inlineLetter = (l) => getMcqOptionLetter(l) || 'Option';
+        const safeInlineBody = (l) => {
+          const raw = cleanMcqOptionBody(l);
+          if (!/\b(?:all|none)\s+of\s+the\s+above\b/i.test(raw)) return `"${raw}"`;
+          if (l === allAboveOpt && p5Replacement) return `"${cleanMcqOptionBody(p5Replacement)}"`;
+          return `Option ${inlineLetter(l)}`;
+        };
         const dynamicInlineFb =
           inlineOpts.length >= 2 && inlineKey
-            ? `Feedback: **${inlineLetter(inlineKey)} (Correct):** "${cleanInlineOpt(inlineKey)}" applies the section's core mechanism accurately. ` +
+            ? `Feedback: **${inlineLetter(inlineKey)} (Correct):** ${safeInlineBody(inlineKey)} applies the section's core mechanism accurately. ` +
               inlineOpts
                 .filter((l) => l !== inlineKey)
                 .map(
                   (d) =>
-                    `**${inlineLetter(d)} (Incorrect):** "${cleanInlineOpt(d)}" overlooks a key condition from the worked explanation.`,
+                    `**${inlineLetter(d)} (Incorrect):** ${safeInlineBody(d)} overlooks a key condition from the worked explanation.`,
                 )
                 .join(' ')
             : 'Feedback: Explain why the correct choice satisfies the governing mechanism and why each distractor fails.';
@@ -2121,10 +2208,8 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       }
 
       // P5: Embedded formative prompt & option craft
-      const allAboveOpt = body.match(/^[-*]\s*[A-E][.:)]\s*All\s+of\s+the\s+above[^\n]*/im)?.[0];
-      const hasMcqOptions = /^\s*[-*]\s*[A-E][.:)]/m.test(body) || /\|\s*\*\*Choice\s+A\*\*/i.test(body);
+      const hasMcqOptions = inlineOpts.length >= 2 || /\|\s*\*\*Choice\s+A\*\*/i.test(body);
       if (allAboveOpt) {
-        const isBayesP5 = /\bfalse\s+positives?|118\s+positive|base[- ]rate\b/i.test(body);
         pFindings.push({
           check: 'P5',
           status: 'revise',
@@ -2132,12 +2217,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
           principle: 'P5 · Embedded formative prompt & option craft',
           reason:
             '"All of the above" undermines diagnostic formative value and creates logical contradictions with single-value choices; replace with a specific misconception distractor (MCQ-Coach, AS-02).',
-          ...(isBayesP5
-            ? {
-                replacement:
-                  '- D. 20.4%, dividing 20 true positives by 98 false positives instead of all 118 positive tests',
-              }
-            : {}),
+          ...(p5Replacement ? { replacement: p5Replacement } : {}),
         });
       } else if (hasMcqOptions) {
         pMet.push('P5');
@@ -2204,38 +2284,84 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     secMet.push('M1');
   }
 
-  // M2: Inspectable accessibility & UDL representation (check image/link AND uncaptioned media independently so zero whack-a-mole on v2!)
-  const a11yImageClickHereLine = docMarkdown.match(
-    /^!\[(?:image[_a-z0-9.]*|img[_a-z0-9.]*|screenshot[_a-z0-9.]*|)\]\([^)]+\)[^\n]*/im,
-  )?.[0];
+  // M2: Inspectable accessibility & UDL representation — scan all lines outside code fences for raw/empty image alt text AND standalone/inline [click here]/[here]/[link] links (P1-2)
+  const badImageRe =
+    /!\[\s*(?:image[_a-z0-9.\-]*|img[_a-z0-9.\-]*|screenshot[_a-z0-9.\-]*|fig(?:ure)?[_0-9.\-]+|photo[_a-z0-9.\-]*|)\s*\]\(([^)]+)\)/gi;
+  const vagueLinkRe = /\[(?:click\s+here|here|link)\]\(([^)]+)\)/gi;
+  const a11yImageOrLinkLines = [];
+  {
+    let inFenceM2 = false;
+    for (const rawL of cleanLessonMarkdown.split('\n')) {
+      const trL = rawL.trim();
+      if (/^(?:`{3,}|~{3,})/.test(trL)) {
+        inFenceM2 = !inFenceM2;
+        continue;
+      }
+      if (inFenceM2 || !trL) continue;
+      badImageRe.lastIndex = 0;
+      vagueLinkRe.lastIndex = 0;
+      if (badImageRe.test(trL) || vagueLinkRe.test(trL)) {
+        a11yImageOrLinkLines.push(trL);
+      }
+    }
+  }
+
   const uncaptionedMediaLines = (
     docMarkdown.match(/[^\n]*\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b[^\n]*/gi) || []
   ).filter((line) => !contiguitySplitLine || line.trim() !== contiguitySplitLine.trim());
 
   let m2Flagged = false;
-  if (a11yImageClickHereLine) {
+  for (const badLine of a11yImageOrLinkLines) {
     m2Flagged = true;
-    const isTelemetryDiagram = /telemetry-pipeline/i.test(a11yImageClickHereLine);
-    const isFrequencyTreeDiagram = /frequency-tree/i.test(a11yImageClickHereLine);
-    const actualImgUrl =
-      a11yImageClickHereLine.match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1] || 'diagram.png';
-    const actualClickHereUrl = a11yImageClickHereLine.match(/\[click\s+here\]\(([^)]+)\)/i)?.[1];
+    const isTelemetryDiagram = /telemetry-pipeline/i.test(badLine);
+    const isFrequencyTreeDiagram = /frequency-tree/i.test(badLine);
+    let m2LineReplacement;
+    if (isTelemetryDiagram) {
+      m2LineReplacement =
+        '![DataShop telemetry flow from problem load (context_message) to committed learner SAI (tool_message) and KC evaluation (tutor_message)](diagrams/telemetry-pipeline.png) Consult the [DataShop Tutor Transaction CSV Specification](https://example.org/datashop-schema).';
+    } else if (isFrequencyTreeDiagram) {
+      m2LineReplacement =
+        '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).';
+    } else {
+      let imgIdx = 0;
+      m2LineReplacement = badLine
+        .replace(
+          /!\[\s*(?:image[_a-z0-9.\-]*|img[_a-z0-9.\-]*|screenshot[_a-z0-9.\-]*|fig(?:ure)?[_0-9.\-]+|photo[_a-z0-9.\-]*|)\s*\]\(([^)]+)\)/gi,
+          (_m, url) => {
+            imgIdx += 1;
+            const suffix = imgIdx > 1 ? ` (Diagram ${imgIdx})` : '';
+            return `![Diagram illustrating the key stages, labels, and directional relationships explained in this lesson section${suffix}](${url})`;
+          },
+        )
+        .replace(
+          /(?:(?:to\s+(?:read|view|open|download|access)|for)\s+([^,.\n]+?),\s*)?\[(?:click\s+here|here|link)\]\(([^)]+)\)/gi,
+          (_m, ctxPhrase, url) => {
+            if (ctxPhrase && ctxPhrase.trim()) {
+              const cleanCtx = ctxPhrase.trim().replace(/^the\s+/i, '');
+              const titled = cleanCtx.charAt(0).toUpperCase() + cleanCtx.slice(1);
+              return `Consult the [${titled}](${url})`;
+            }
+            return `Consult the [Lesson Reference Resource](${url})`;
+          },
+        );
+    }
+
+    badImageRe.lastIndex = 0;
+    const hasBadImg = badImageRe.test(badLine);
+    vagueLinkRe.lastIndex = 0;
+    const hasVagueLink = vagueLinkRe.test(badLine);
     secFindings.push({
       check: 'M2',
       status: 'revise',
-      quote: a11yImageClickHereLine.trim(),
+      quote: badLine,
       principle: 'M2 · Inspectable accessibility & UDL representation (WCAG 2.2 / CP-07)',
       reason:
-        'Uses raw filename alt text instead of conveying the diagram\'s pedagogical structure for screen-reader users (WCAG 2.2 SC 1.1.1) and uses non-descriptive "click here" link text (SC 2.4.4, CAST UDL 3.0).',
-      replacement: isTelemetryDiagram
-        ? '![DataShop telemetry flow from problem load (context_message) to committed learner SAI (tool_message) and KC evaluation (tutor_message)](diagrams/telemetry-pipeline.png) Consult the [DataShop Tutor Transaction CSV Specification](https://example.org/datashop-schema).'
-        : isFrequencyTreeDiagram
-          ? '![Natural-frequency tree of 1,000 screened adults splitting into 10 affected (9 test positive, 1 negative) and 990 unaffected (90 false positives, 900 true negatives)](diagrams/frequency-tree.png) Consult the [Hospital Screening Base-Rate Reference Table](https://example.org/screening-rates).'
-          : `![Diagram illustrating the key stages, labels, and directional relationships explained in this lesson section](${actualImgUrl})${
-              actualClickHereUrl
-                ? ` Consult the [Lesson Reference Resource](${actualClickHereUrl}).`
-                : ''
-            }`,
+        hasBadImg && hasVagueLink
+          ? 'Uses raw/empty filename alt text instead of conveying the diagram\'s pedagogical structure for screen-reader users (WCAG 2.2 SC 1.1.1) and uses non-descriptive "click here" link text (SC 2.4.4, CAST UDL 3.0).'
+          : hasBadImg
+            ? 'Image uses empty or raw filename alt text instead of conveying pedagogical structure and labels for screen-reader users (WCAG 2.2 SC 1.1.1, CP-07).'
+            : 'Uses non-descriptive "click here" / "here" link text that fails out-of-context screen-reader link navigation (WCAG 2.2 SC 2.4.4, CAST UDL 3.0).',
+      ...(m2LineReplacement !== badLine ? { replacement: m2LineReplacement } : {}),
     });
   }
 
@@ -2305,7 +2431,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.4 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.5 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -2582,7 +2708,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.8.4 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.8.5 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -2997,27 +3123,40 @@ export function computeUnitBlockBounds(docMarkdown = '', unitRaw = '', range = n
   if (qMatch) {
     const qNum = Number(qMatch[1]);
     const qHeaderRe = new RegExp(
-      `(?:^|\\n)(?:#{1,4}\\s*|\\*\\*\\s*)?(?:Question|Item|OE|Q)\\s*${qNum}\\b`,
+      `(?:^|\\n)(?:#{1,4}\\s*|\\*\\*\\s*)?(?:Question|Item|Problem|Prompt|Exercise|OE|Q)\\s*${qNum}\\b`,
       'i',
     );
     const m = qHeaderRe.exec(text);
     if (m) {
       blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
       const after = text.slice(blockStart + 4);
-      const nextHeader = /\n(?:#{1,4}\s+|\*\*(?:Question|Item|OE|Q)\s*\d+\b|---+\s*\n)/i.exec(after);
+      const nextHeader =
+        /\n(?:#{1,4}\s+|\*\*(?:Question|Item|Problem|Prompt|Exercise|OE|Q)\s*\d+\b|---+\s*\n)/i.exec(
+          after,
+        );
       blockEnd = nextHeader ? blockStart + 4 + nextHeader.index : text.length;
       hasExplicitBounds = true;
     } else {
       const tokamakRe =
         /\|\s*CustomElement\s*\|[\s\S]*?(?=\n\s*\n\s*\|\s*CustomElement\s*\||\n#{1,4}\s|$)/gi;
       const tables = Array.from(text.matchAll(tokamakRe)).filter(
-        (m) => !/^\|\s*CustomElement\s*\|\s*(?:YouTube|Video|Audio|Image|Webpage|Iframe)\b/i.test(m[0]),
+        (tm) => !/^\|\s*CustomElement\s*\|\s*(?:YouTube|Video|Audio|Image|Webpage|Iframe)\b/i.test(tm[0]),
       );
       const chosenTbl = tables[Math.max(0, qNum - 1)];
       if (chosenTbl && typeof chosenTbl.index === 'number') {
         blockStart = chosenTbl.index;
         blockEnd = chosenTbl.index + chosenTbl[0].length;
         hasExplicitBounds = true;
+      } else {
+        const numItemRe = new RegExp(`(?:^|\\n)${qNum}[.)]\\s+(?:[A-Z("'\\[*])`);
+        const nm = numItemRe.exec(text);
+        if (nm) {
+          blockStart = nm.index + (nm[0].startsWith('\n') ? 1 : 0);
+          const afterNum = text.slice(blockStart + 3);
+          const nextNum = /\n(?:\d+[.)]\s+[A-Z("'\[\*]|#{1,4}\s+|---+\s*\n)/.exec(afterNum);
+          blockEnd = nextNum ? blockStart + 3 + nextNum.index : text.length;
+          hasExplicitBounds = true;
+        }
       }
     }
   } else if (loMatch) {
@@ -3031,7 +3170,7 @@ export function computeUnitBlockBounds(docMarkdown = '', unitRaw = '', range = n
     }
   } else if (actMatch) {
     const actRe =
-      /(?:^|\n)(?:#{1,4}\s*|\*\*\s*)?(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Activity|Practice)\b/gi;
+      /(?:^|\n)(?:#{1,4}\s*|\*\*\s*)?(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Exit\s+Ticket|Try\s+It|Self[- ]Check|Activity|Exercise|Practice)\b/gi;
     const targetIdx = Math.max(0, Number(actMatch[1]) - 1);
     const matches = Array.from(text.matchAll(actRe));
     const chosen = matches[targetIdx] || matches[0];

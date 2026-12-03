@@ -20,6 +20,7 @@ import {
   generateDeterministicPriorKnowledge,
   convertTokamakCataTableToDropdown,
   convertMarkdownCataChunkToMtf,
+  resolveMcqAnswerKeyLetter,
 } from './heuristic-analyzer.js';
 import { parseOliTokamakQuestions } from './scorer.js';
 
@@ -1150,8 +1151,9 @@ export function synthesizeContextAwareFallbackFix(
   const wantsCataToMtf =
     checkId === 'CATA-01' || /\b(?:convert\s+cata|yes\/no|mtf|dropdown)\b/i.test(steer);
   const wantsScenarioData =
-    /^(?:OE-03|C5|A2)$/.test(checkId) ||
-    /\b(?:scenario|stimulus|data\s+snippet|concrete\s+example|excerpt)\b/i.test(steer);
+    checkId === 'OE-03' ||
+    (!/^(?:A[23]|C5)$/.test(checkId) &&
+      /\b(?:scenario|stimulus|data\s+snippet|concrete\s+example|excerpt)\b/i.test(steer));
 
   const lines = String(docMarkdown || '')
     .split('\n')
@@ -1181,7 +1183,7 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
-  // 0b. Self-contained inspectable stimulus / scenario data (Test Log I-03 / OE-03 / C5)
+  // 0b. Self-contained inspectable stimulus / scenario data (Test Log I-03 / OE-03)
   if (wantsScenarioData && anchorLine) {
     const isTokamakStem = /^\s*\|\s*Stem\s*\|/i.test(anchorLine);
     if (isTokamakStem) {
@@ -1200,19 +1202,25 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // Extract MCQ options strictly within the current excerpt
-  const optionRe = /^\s*(?:[-*]\s*)?(?:\[([xX ])\]\s*)?([A-Ea-e])[.)]\s+(.+?)\s*(\*)?$/;
+  // Extract MCQ options strictly within the current excerpt (supporting bulleted "- A." and bare "A." / "(A)" + explicit "Answer: C" lines!)
+  const optionRe =
+    /^\s*(?:[-*•]\s*)?(?:\[([xX ])\]\s*)?(?:\(([A-Ea-e])\)|([A-Ea-e])[.:)])\s+(.+?)\s*(\*)?$/;
+  const explicitKeyLetter = resolveMcqAnswerKeyLetter(docMarkdown, []);
   const parsedOpts = [];
   for (const line of nonEmptyLines) {
+    if (/^\s*(?:[-*•]\s*)?[A-Ea-e]:\s*(?:Correct|Incorrect)\b/i.test(line)) continue;
     const m = optionRe.exec(line);
     if (m) {
+      const letter = (m[2] || m[3] || '').toUpperCase();
+      const bodyText = m[4].trim();
       const isKey =
-        Boolean(m[4]) ||
+        Boolean(m[5]) ||
         String(m[1] || '').toLowerCase() === 'x' ||
-        /\(correct\)/i.test(m[3]);
+        /\(\s*(?:correct|key|right)\s*\)|✓\s*$/i.test(bodyText) ||
+        (Boolean(explicitKeyLetter) && letter === explicitKeyLetter);
       parsedOpts.push({
-        letter: m[2].toUpperCase(),
-        text: m[3].replace(/\s*\*$/, '').trim(),
+        letter,
+        text: bodyText.replace(/\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓)\s*$/i, '').trim(),
         isKey,
       });
     }
@@ -1448,10 +1456,13 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
-  // 2b. Direct Item-Writing Flaw Repairs (IWF-09, P5, IWF-03, IWF-04, CATA-02, NUM-02) — zero meta-blockquotes!
+  // 2b. Direct Item-Writing Flaw Repairs (IWF-09, P5, IWF-03, IWF-04, CATA-02, NUM-02, ORD-04, ORD-05) — zero meta-blockquotes!
+  const optPrefixExtractRe = /^\s*(?:[-*•]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s*/;
   if ((checkId === 'IWF-09' || checkId === 'P5') && /\ball\s+of\s+the\s+above\b/i.test(anchorLine)) {
-    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- D. ';
-    const isMarkedKey = /\*\s*$/.test(anchorLine);
+    const optPrefix = anchorLine.match(optPrefixExtractRe)?.[0] || '- D. ';
+    const hasInlineStar = /\*\s*$/.test(anchorLine);
+    const optLet = anchorLine.match(/(?:\(([A-Ea-e])\)|([A-Ea-e])[.:)])/)?.slice(1).find(Boolean)?.toUpperCase() || 'D';
+    const isMarkedKey = hasInlineStar || (Boolean(explicitKeyLetter) && explicitKeyLetter === optLet);
     const otherOpts = parsedOpts.filter((o) => !/\ball\s+of\s+the\s+above\b/i.test(o.text));
     if (isMarkedKey && otherOpts.length >= 2) {
       const joined = otherOpts
@@ -1464,7 +1475,7 @@ export function synthesizeContextAwareFallbackFix(
           isElementaryAudience || wantsPlainLanguage
             ? `Combines each key step together (${joined})`
             : `Integrates each stated condition concurrently (${joined})`
-        } *`,
+        }${hasInlineStar ? ' *' : ''}`,
       };
     }
     const refText = otherOpts[0]?.text?.replace(/[.]+$/, '') || 'the stated variable';
@@ -1473,29 +1484,31 @@ export function synthesizeContextAwareFallbackFix(
       replacement: `${optPrefix}${
         isElementaryAudience
           ? `Changes even when there is no heating, cooling, or change in conditions`
-          : `Applies the opposite relationship to ${refText.charAt(0).toLowerCase()}${refText.slice(1)}`
+          : wantsConcise
+            ? `Reverses the stated relationship for ${refText.charAt(0).toLowerCase()}${refText.slice(1)}`
+            : `Applies the opposite relationship to ${refText.charAt(0).toLowerCase()}${refText.slice(1)}`
       }`,
     };
   }
 
   if (checkId === 'IWF-03' && /\bnone\s+of\s+the\s+above\b/i.test(anchorLine)) {
-    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- D. ';
-    const isMarkedKey = /\*\s*$/.test(anchorLine);
+    const optPrefix = anchorLine.match(optPrefixExtractRe)?.[0] || '- D. ';
+    const hasInlineStar = /\*\s*$/.test(anchorLine);
     return {
       quote: anchorLine,
       replacement: `${optPrefix}${
-        isMarkedKey
+        hasInlineStar
           ? 'Applies the target rule directly to the stated scenario constraints *'
           : 'Confuses the target mechanism with an unrelated surface feature in the prompt'
       }`,
     };
   }
 
-  if (checkId === 'IWF-04' && /^\s*[-*]\s*[A-Ea-e][.:)]/.test(anchorLine)) {
-    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- C. ';
-    const isMarkedKey = /\*\s*$/.test(anchorLine);
+  if (checkId === 'IWF-04' && optPrefixExtractRe.test(anchorLine)) {
+    const optPrefix = anchorLine.match(optPrefixExtractRe)?.[0] || '- C. ';
+    const hasInlineStar = /\*\s*$/.test(anchorLine);
     const body = anchorLine
-      .replace(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/, '')
+      .replace(optPrefixExtractRe, '')
       .replace(/\s*\*\s*$/, '')
       .replace(/\s*(?:,\s*which\b|\s+because\b|\s+so\s+that\b|\s+in\s+order\s+to\b|\s*\([^)]+\)|—).*$/i, '')
       .trim();
@@ -1503,7 +1516,7 @@ export function synthesizeContextAwareFallbackFix(
     const conciseBody = words.length > 9 ? words.slice(0, 8).join(' ') : body;
     return {
       quote: anchorLine,
-      replacement: `${optPrefix}${conciseBody}${isMarkedKey ? ' *' : ''}`,
+      replacement: `${optPrefix}${conciseBody}${hasInlineStar ? ' *' : ''}`,
     };
   }
 
@@ -1530,6 +1543,199 @@ export function synthesizeContextAwareFallbackFix(
     return {
       quote: anchorLine,
       replacement: `${anchorLine} *(Round your final answer to 1–2 decimal places; accepted tolerance ±2%.)*`,
+    };
+  }
+
+  if (checkId === 'ORD-04' && anchorLine) {
+    const gradingLine = nonEmptyLines.find((l) => /^\s*(?:Grading|Scoring):/i.test(l));
+    const targetAnchor = gradingLine ? gradingLine.trim() : anchorLine;
+    const ordRule = isElementaryAudience || wantsPlainLanguage
+      ? 'Grading: Partial credit (+1 pt for each step pair placed in the right relative order; keyboard/dropdown rank controls included).'
+      : wantsConcise
+        ? 'Grading: Pairwise relative-order partial credit (+1 pt per ordered pair; keyboard/dropdown rank controls).'
+        : 'Grading: Pairwise relative-order partial credit (+1 pt per accurately ordered adjacent pair). Provide keyboard/dropdown rank controls alongside drag-and-drop.';
+    return {
+      quote: targetAnchor,
+      replacement: /^\s*(?:Grading|Scoring):/i.test(targetAnchor)
+        ? ordRule
+        : `${targetAnchor}\n${ordRule}`,
+    };
+  }
+
+  if (checkId === 'ORD-05' && anchorLine) {
+    const stepBlockMatch = String(docMarkdown || '').match(/(?:^\d+[.)]\s+[^\n]+(?:\n|$))+/m)?.[0]?.trim();
+    const targetBlock = /\d+[.)]\s+/.test(anchorLine) ? anchorLine : stepBlockMatch || anchorLine;
+    let cleaned = targetBlock
+      .split('\n')
+      .map((line) =>
+        line
+          .replace(
+            /^(\s*\d+[.)]\s+)(?:First|Second|Third|Next|Then|Finally|Lastly),\s*([a-zA-Z])?/i,
+            (_m, prefix, ch) => `${prefix}${ch ? ch.toUpperCase() : ''}`,
+          )
+          .replace(/\bDrag\s+cards\s+with\s+mouse\b/gi, 'Order the steps using drag-and-drop or keyboard rank menus'),
+      )
+      .join('\n');
+    if (cleaned === targetBlock && /\bDrag\s+cards\s+with\s+mouse\b/i.test(docMarkdown)) {
+      const dragLine = nonEmptyLines.find((l) => /\bDrag\s+cards\s+with\s+mouse\b/i.test(l));
+      if (dragLine) {
+        return {
+          quote: dragLine.trim(),
+          replacement: dragLine
+            .trim()
+            .replace(
+              /\bDrag\s+cards\s+with\s+mouse\b/gi,
+              'Order the steps using drag-and-drop or keyboard/dropdown rank controls',
+            ),
+        };
+      }
+    }
+    return { quote: targetBlock, replacement: cleaned };
+  }
+
+  // 2c. Lesson & Module Instruction, Alignment, Practice & Media checks (A2, A3, A4, I1, I2, I4, P1, P2, P3, C4, C5, M1)
+  if ((checkId === 'A2' || checkId === 'A3') && anchorLine) {
+    const firstLoLine = String(linkedLoMarkdown || docMarkdown || '')
+      .split('\n')
+      .find((l) => /\bLO[-_\s]?\d+\b/i.test(l));
+    const cleanTopic = firstLoLine
+      ? firstLoLine
+          .replace(/^[-*•\s]+/, '')
+          .replace(/\*{0,2}LO[-_\s]?\d+[a-z]?:?\*{0,2}\s*/i, '')
+          .replace(/[.]+$/, '')
+          .trim()
+      : 'the core principle from this section';
+    const lastContentLine = nonEmptyLines[nonEmptyLines.length - 1]?.trim() || anchorLine;
+    const practiceBlock = isElementaryAudience
+      ? `## Quick Check (LO1)\nTry this! Which choice best shows how to ${cleanTopic.charAt(0).toLowerCase()}${cleanTopic.slice(1)}?\n- A. Use the clue from the lesson example to explain what happens and why *\n- B. Guess without checking the lesson clue\nFeedback: **A (Right!):** Uses the lesson clue to explain why the change happens. **B (Not quite):** Check the clue in the example above before choosing.`
+      : wantsConcise
+        ? `## Check Your Understanding (LO1)\nApply this section's rule: which action best demonstrates how to ${cleanTopic.charAt(0).toLowerCase()}${cleanTopic.slice(1)}?\n- A. Identify the governing condition in the scenario and justify the resulting outcome *\n- B. Apply the rule without checking boundary conditions\nFeedback: **A (Correct):** Verifies the governing condition before concluding. **B (Incorrect):** Skips the required boundary condition check.`
+        : `## Check Your Understanding (LO1)\n*Commit to your prediction before reading the feedback.*\nWhich approach accurately applies this section's principle to ${cleanTopic.charAt(0).toLowerCase()}${cleanTopic.slice(1)}?\n- A. Verify the governing conditions in the scenario first and explain how they determine the outcome *\n- B. Rely on surface keywords without checking the underlying conditions\nFeedback: **A (Correct):** Checking the governing conditions directly connects scenario evidence to the target mechanism. **B (Incorrect):** Surface keywords can mislead when boundary conditions change.`;
+    if (/^Practice\s+Prompt\s*\(Recall\s+Only\):/i.test(anchorLine)) {
+      return {
+        quote: anchorLine,
+        replacement:
+          'Practice Prompt (Application & Diagnosis): Given a concrete scenario trace, identify which governing condition holds and justify your conclusion using specific evidence from the prompt.',
+      };
+    }
+    return {
+      quote: lastContentLine,
+      replacement: `${lastContentLine}\n\n${practiceBlock}`,
+    };
+  }
+
+  if (checkId === 'A4' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience || wantsPlainLanguage
+        ? 'Complete this step on your own using the lesson checklist, without external AI tools.'
+        : 'Evaluate the scenario independently without external AI assistance so performance matches the unaided Learning Objective condition.',
+    };
+  }
+
+  if (checkId === 'I1' && anchorLine) {
+    if (typeof extraContext?.currentReplacement === 'string' && extraContext.currentReplacement.trim()) {
+      const base = extraContext.currentReplacement.trim();
+      return {
+        quote: anchorLine,
+        replacement: wantsPlainLanguage
+          ? base.replace(/\(Subgoal\s*—\s*([^)]+)\)/gi, '($1)')
+          : base,
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement:
+        '- **Corrected Worked Step:** Distinguish procedural **Skills** (executing step-by-step rules across variable inputs) from conceptual **Principles** (explaining causal or relational mechanisms across a system).',
+    };
+  }
+
+  if (checkId === 'I2' && anchorLine) {
+    const formulaTail = anchorLine
+      .replace(/^Memorize\s+the\s+formula\s*:?\s*/i, '')
+      .replace(/[.]+$/, '')
+      .trim();
+    const formulaRef = formulaTail && formulaTail.length < 90 ? ` (${formulaTail})` : '';
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience
+        ? `**When to Use This Rule:** **IF** you spot the clue in the problem${formulaRef}, **THEN** follow each step in order so you can explain *why* the answer makes sense.`
+        : wantsConcise
+          ? `**IF** the scenario satisfies the governing assumptions${formulaRef}, **THEN** apply the relationship step-by-step and verify units rather than memorizing the formula by rote.`
+          : wantsPlainLanguage
+            ? `**When & Why This Works:** **IF** a problem gives you known starting values${formulaRef}, **THEN** combine all matching cases in the denominator step-by-step so base rates and boundary conditions are never overlooked.`
+            : `**IF** a scenario satisfies the governing preconditions${formulaRef}, **THEN** apply the relationship by normalizing across all relevant cases (true + false detections) so underlying base rates and causal assumptions remain explicit.`,
+    };
+  }
+
+  if (checkId === 'I4' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience || wantsPlainLanguage
+        ? '**Worked Step-by-Step Breakdown:** (1) List the known values from the prompt; (2) Substitute them into the rule one step at a time; (3) Check that the final units and sign make sense.'
+        : '**Explicit Subgoal Breakdown:** (1) Identify the governing quantities and units in the prompt; (2) Substitute into the intermediate relation explicitly; (3) Verify boundary conditions before interpreting the result.',
+    };
+  }
+
+  if (checkId === 'P1' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience || wantsPlainLanguage
+        ? 'Write a 1–2 sentence prediction explaining what will happen next and which clue in the scenario tells you why.'
+        : 'Predict the outcome for this scenario and justify in 1–2 sentences which governing condition drives the result before inspecting the worked solution.',
+    };
+  }
+
+  if (checkId === 'P2' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience
+        ? '*Pick your own answer first, then open the explanation to check your thinking!*'
+        : wantsConcise
+          ? '*Commit to an answer below before revealing worked feedback.*'
+          : '*Commit to one prediction below before revealing the step-by-step worked feedback.*',
+    };
+  }
+
+  if (checkId === 'P3' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: isElementaryAudience || wantsPlainLanguage
+        ? 'Hint 1: Re-read the key clue in the question and ask which step happens first before narrowing down the choices.'
+        : 'Hint 1: Identify the governing constraint in the stem and test how changing that variable affects the outcome before eliminating distractors.',
+    };
+  }
+
+  if (checkId === 'C4' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement: wantsConcise
+        ? 'Sequence Roadmap: Introduce foundational concepts and worked examples first before multi-step application.'
+        : 'Module Sequence Roadmap: Introduce foundational definitions and a worked example in Section 1 first, then apply them to multi-step practice in Section 2.',
+    };
+  }
+
+  if (checkId === 'C5' && anchorLine) {
+    return {
+      quote: anchorLine,
+      replacement:
+        'Inline Stimulus Data: Group A = 18/20 (90% accuracy) vs. Group B = 12/20 (60% accuracy) — all required reference values are provided directly above.',
+    };
+  }
+
+  if (checkId === 'M1' && anchorLine) {
+    if (/bottom\s+of\s+the\s+appendix/i.test(anchorLine)) {
+      return {
+        quote: anchorLine,
+        replacement: anchorLine.replace(
+          /\s*at\s+the\s+bottom\s+of\s+the\s+appendix\.?/i,
+          ' directly beside this explanation (with synchronized closed captions & inline transcript).',
+        ),
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine.replace(/[.]+$/, '')} (placed directly beside the corresponding diagram with synchronized closed captions & inline transcript).`,
     };
   }
 
@@ -1581,12 +1787,31 @@ export function synthesizeContextAwareFallbackFix(
     }
 
     if (wantsConcise) {
-      body = body.replace(/\s+(?:in\s+order\s+to|across\s+diverse)\b.*$/i, '');
+      body = body.replace(/\s+(?:in\s+order\s+to|across\s+diverse|using\s+multiple)\b.*$/i, '');
     }
     if (body.length > 0) {
       body = `${body.charAt(0).toUpperCase()}${body.slice(1).replace(/[.]+$/, '')}.`;
       const effectivePrefix = rawPrefix || '- **LO:** ';
-      const candidate = `${effectivePrefix}${body}`;
+      let candidate = `${effectivePrefix}${body}`;
+      if (candidate === anchorLine && steer) {
+        if (isElementaryAudience || wantsPlainLanguage) {
+          const simplerBody = body
+            .replace(/^Diagnose\b/i, 'Identify and explain')
+            .replace(/^Synthesize\b/i, 'Combine and explain')
+            .replace(/^Evaluate\b/i, 'Check and compare')
+            .replace(/\bheteroscedasticity\b/gi, 'uneven error spread (heteroscedasticity)');
+          candidate =
+            simplerBody !== body
+              ? `${effectivePrefix}${simplerBody}`
+              : `${effectivePrefix}${body.replace(/\.$/, '')} using clear, concrete examples.`;
+        } else if (wantsConcise) {
+          const words = body.replace(/\.$/, '').split(/\s+/);
+          candidate =
+            words.length > 6
+              ? `${effectivePrefix}${words.slice(0, Math.max(5, words.length - 2)).join(' ')}.`
+              : `${effectivePrefix}${body}`;
+        }
+      }
       if (candidate !== anchorLine) {
         return { quote: anchorLine, replacement: candidate };
       }
@@ -1650,7 +1875,10 @@ export function synthesizeContextAwareFallbackFix(
     if (/^\s*\|\s*LO\s*\|/i.test(anchorLine)) {
       return { quote: anchorLine, replacement: '| LO | LO1 |' };
     }
-    if (/^(?:#{2,4}\s*)?Q(?:uestion)?\s*\d+/i.test(anchorLine) && !/\bLO[-_\s]?\d+\b/i.test(anchorLine)) {
+    if (
+      /^(?:#{2,4}\s*)?(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise)\s*\d+/i.test(anchorLine) &&
+      !/\bLO[-_\s]?\d+\b/i.test(anchorLine)
+    ) {
       return { quote: anchorLine, replacement: `${anchorLine} (LO1)` };
     }
   }
@@ -1659,20 +1887,35 @@ export function synthesizeContextAwareFallbackFix(
   if (checkId === 'M2' && anchorLine) {
     let fixedM2 = anchorLine;
     if (/!\[[^\]]*\]\([^)]+\)/.test(fixedM2)) {
-      fixedM2 = fixedM2.replace(
-        /!\[[^\]]*\]\(([^)]+)\)/,
-        isElementaryAudience || wantsPlainLanguage
-          ? '![Diagram showing the main steps and labels explained in this section]($1)'
-          : '![Diagram illustrating the key variables, directional relationships, and comparison thresholds referenced in the surrounding section]($1)',
-      );
+      let idx = 0;
+      fixedM2 = fixedM2.replace(/!\[\s*([^\]]*)\]\(([^)]+)\)/g, (full, alt, url) => {
+        if (
+          alt.trim() &&
+          !/^(?:image[_a-z0-9.\-]*|img[_a-z0-9.\-]*|screenshot[_a-z0-9.\-]*|fig(?:ure)?[_0-9.\-]+|photo[_a-z0-9.\-]*)$/i.test(
+            alt.trim(),
+          ) &&
+          !steer
+        ) {
+          return full;
+        }
+        idx += 1;
+        const suffix = idx > 1 ? ` (Diagram ${idx})` : '';
+        return isElementaryAudience || wantsPlainLanguage
+          ? `![Diagram showing the main steps and labels explained in this section${suffix}](${url})`
+          : `![Diagram illustrating the key variables, directional relationships, and comparison thresholds referenced in the surrounding section${suffix}](${url})`;
+      });
     }
     if (/\[(?:click\s+here|here|link)\]\(([^)]+)\)/i.test(fixedM2)) {
       fixedM2 = fixedM2.replace(
-        /(?:for\s+([^,\n]+),\s*)?\[(?:click\s+here|here|link)\]\(([^)]+)\)/gi,
-        (_m, contextPhrase, url) =>
-          contextPhrase
-            ? `consult [${contextPhrase.trim().replace(/^the\s+/i, 'The ')}](${url})`
-            : `[Lesson Reference Resource](${url})`,
+        /(?:(?:to\s+(?:read|view|open|download|access)|for)\s+([^,.\n]+?),\s*)?\[(?:click\s+here|here|link)\]\(([^)]+)\)/gi,
+        (_m, contextPhrase, url) => {
+          if (contextPhrase && contextPhrase.trim()) {
+            const cleanCtx = contextPhrase.trim().replace(/^the\s+/i, '');
+            const titled = cleanCtx.charAt(0).toUpperCase() + cleanCtx.slice(1);
+            return `Consult the [${titled}](${url})`;
+          }
+          return `[Lesson Reference Resource](${url})`;
+        },
       );
     }
     if (/\b(?:no\s+captions\s+or\s+transcript|audio\s+narration\s+only)\b/i.test(fixedM2)) {
@@ -1684,6 +1927,14 @@ export function synthesizeContextAwareFallbackFix(
     if (fixedM2 !== anchorLine) {
       return { quote: anchorLine, replacement: fixedM2 };
     }
+  }
+
+  // 5. Never overwrite an existing valid pre-computed replacement with a generic Revision Note blockquote!
+  if (typeof extraContext?.currentReplacement === 'string' && extraContext.currentReplacement.trim()) {
+    return {
+      quote: anchorLine,
+      replacement: extraContext.currentReplacement.trim(),
+    };
   }
 
   // Generic concrete fallback preserving anchor line + clean asterisk-free LO hint

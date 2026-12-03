@@ -58,7 +58,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.4');
+    assert.equal(rubric.rubric_version, '0.8.5');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3492,7 +3492,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.4/);
+    assert.match(normTrack3.summary, /Rubric v0\.8\.5/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3866,11 +3866,11 @@ Feedback:
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.8.4'") &&
+      workerText.includes("rubricVersion: '0.8.5'") &&
         !workerText.includes('0.7.1') &&
         workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
         aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.4 single-line Tokamak & multi-format repair rules',
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.5 single-line Tokamak & multi-format repair rules',
     );
 
     // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
@@ -3899,6 +3899,403 @@ Feedback:
     assert.ok(
       appJsText.includes('bindTablistArrowNavigation(popoverSwitchTabs'),
       'P2-2: #inline-hl-popover multi-check tabs must support WAI-ARIA arrow-key navigation',
+    );
+  });
+});
+
+describe('Suite 17 · v0.8.5 Round-6 Bulletless & Answer-Line MCQ Safety, Problem/Numbered Ordering Segmentation, Steer-Chip Roundtrips, Google Docs <ol> Import & Studio State Guards', () => {
+  it('P0-1 · Persona 2 & Persona 4: classifies bulletless A./B./C./D. MCQs as mcq (not open_ended) and resolves Answer: C / Correct Answer: C without inverting Option A vs Option C feedback (94/94 Ready on v2!)', () => {
+    const bulletlessMcq = `# 5th-Grade Water Cycle Quiz
+Purpose: Formative exit ticket.
+
+## Learning Objectives
+- **LO1:** Explain how solar heating drives evaporation from oceans.
+
+### Question 1 (LO1)
+What causes liquid ocean water to turn into water vapor?
+A. Sunlight warms the surface of the ocean
+B. Clouds push cold air onto the water
+C. Moon gravity pulls water into clouds
+D. All of the above
+Answer: A
+Feedback: Correct / Incorrect.`;
+
+    const bV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: bulletlessMcq });
+    assert.equal(
+      bV1.questions[0].rawFormat,
+      'mcq',
+      'P0-1: Bulletless A./B./C./D. MCQ must classify as mcq, never open_ended!',
+    );
+    assert.ok(bV1.questions[0].met.includes('S3'), 'P0-1: Answer: A must satisfy S3');
+    const bConsolidated = foldCoResolvedFindings(
+      bV1.questions[0].findings
+        .filter((f: { status: string }) => f.status !== 'not_applicable' && f.status !== 'meets')
+        .map((f: { check: string; status: string; quote?: string; replacement?: string }, i: number) => ({
+          id: `bf-${i + 1}`,
+          unit: 'q1',
+          unitLabel: 'Q1',
+          ...f,
+        })),
+    );
+    let bV2Md = bulletlessMcq;
+    for (const f of bConsolidated) {
+      assert.ok(f.quote && f.replacement);
+      bV2Md = bV2Md.replace(f.quote, f.replacement);
+    }
+    assert.ok(!bV2Md.includes('All of the above'));
+    const bV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: bV2Md });
+    const bV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: bV2.expectedUnitsByType,
+      unitResults: bV2.results,
+      questions: bV2.questions,
+    });
+    assert.equal(bV2Score.displayScore, 94);
+    assert.equal(bV2Score.ready, true);
+
+    // Clinical Vasopressor MCQ with "Answer: C" and "Correct Answer: C": Norepinephrine (C) MUST be Correct, Dopamine (A) MUST be Incorrect!
+    for (const keyLineSyntax of ['Answer: C', 'Correct Answer: C']) {
+      const clinicalMcq = `# BSN Clinical Pharmacology Quiz
+Purpose: Formative practice.
+
+## Learning Objectives
+- **LO1:** Select first-line vasopressor therapy in septic shock.
+
+### Question 1 (LO1)
+Which vasopressor is recommended first-line when MAP stays below 65 mmHg after fluid resuscitation?
+- A. Dopamine
+- B. Phenylephrine
+- C. Norepinephrine
+- D. Dobutamine
+${keyLineSyntax}
+Feedback: Correct / Incorrect.`;
+
+      const cV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: clinicalMcq });
+      assert.ok(cV1.questions[0].met.includes('S3'), `P0-1: ${keyLineSyntax} must pass S3`);
+      const fbFinding = cV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-M1');
+      assert.ok(fbFinding?.replacement, 'Expected FB-M1 replacement');
+      assert.match(
+        fbFinding.replacement,
+        /- C \(Correct\):\s*"Norepinephrine"/,
+        `P0-1: ${keyLineSyntax} must mark Option C (Norepinephrine) as Correct! Got:\n${fbFinding.replacement}`,
+      );
+      assert.match(
+        fbFinding.replacement,
+        /- A \(Incorrect\):\s*"Dopamine"/,
+        `P0-1: ${keyLineSyntax} must mark Option A (Dopamine) as Incorrect!`,
+      );
+
+      const synthFb = synthesizeContextAwareFallbackFix(clinicalMcq, '', {
+        checkId: 'FB-M1',
+        targetQuote: 'Feedback: Correct / Incorrect.',
+      });
+      assert.match(synthFb.replacement, /\*\*C \(Correct\):\*\*\s*\*Norepinephrine\*/);
+      assert.match(synthFb.replacement, /\*\*A \(Incorrect\):\*\*\s*\*Dopamine\*/);
+    }
+  });
+
+  it('P0-2 · Persona 2 & Persona 3: keeps "### Problem 1 (Ordering)" Answer: 1 -> 2 -> 3 intact as 1 ordering question (94/94 Ready on v2) and scores "1. (LO1)" numbered quiz + PK Path A at 100/100 Ready', () => {
+    const problemOrderingQuiz = `# Fraction Exit Ticket
+Purpose: Formative practice.
+
+## Learning Objectives
+- **LO1:** Order the steps for simplifying fractions using greatest common factor.
+
+### Problem 1 (LO1 · Ordering)
+Drag and drop the steps into the right order:
+1. First, list the factors of both numerator and denominator.
+2. Next, circle the greatest common factor (GCF).
+3. Finally, divide both top and bottom by the GCF.
+Answer: 1 -> 2 -> 3
+Grading: All-or-nothing.
+Feedback: Correct / Incorrect.`;
+
+    const v1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: problemOrderingQuiz });
+    assert.equal(v1.questions.length, 1, 'P0-2: ### Problem 1 (Ordering) must stay 1 question, never shredded into 3!');
+    assert.equal(v1.questions[0].rawFormat, 'ordering');
+
+    let v2Md = problemOrderingQuiz;
+    const ordFindings = foldCoResolvedFindings(
+      v1.questions[0].findings
+        .filter((f: { status: string }) => f.status !== 'not_applicable' && f.status !== 'meets')
+        .map((f: { check: string; status: string; quote?: string; replacement?: string }, i: number) => ({
+          id: `ord-${i + 1}`,
+          unit: 'q1',
+          unitLabel: 'Problem 1',
+          ...f,
+        })),
+    );
+    for (const f of ordFindings) {
+      assert.ok(f.quote && f.replacement, `Expected fix on ${f.check}`);
+      v2Md = v2Md.replace(f.quote, f.replacement);
+    }
+    const v2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Md });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+      questions: v2.questions,
+    });
+    assert.equal(v2Score.displayScore, 94);
+    assert.equal(v2Score.ready, true);
+
+    // Numbered quiz starting with "1. (LO1) ..." + Prior Know. Path A refresher -> 100/100 Ready!
+    const numberedQuiz = `# 6th-Grade Fractions Quiz
+Purpose: Formative practice quiz.
+
+## Learning Objectives
+- **LO1:** Simplify fractions to lowest terms using greatest common factor.
+
+1. (LO1) What is 12/18 simplified to lowest terms?
+- A. 2/3 *
+- B. 6/9
+- C. 3/4
+Feedback:
+- A (Correct): Dividing numerator and denominator by GCF = 6 gives 2/3.
+- B (Incorrect): 6/9 still shares a common factor of 3.
+- C (Incorrect): Subtracts instead of dividing by a common factor.`;
+
+    const nV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: numberedQuiz });
+    assert.equal(nV1.questions.length, 1, 'P0-2: 1. (LO1) numbered question must be detected cleanly');
+
+    const placed = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: '6th-Grade Fractions Quiz',
+      currentDocMarkdown: numberedQuiz,
+      remediationMarkdown:
+        '### 1. Quick Bridge: Factor Pairs\n1. List factor pairs of 12 and 18.\n2. Identify the largest shared factor before dividing.\n- **Self-Check:** What is the GCF of 8 and 12?',
+    });
+    const nV2 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: placed.updatedCurrentDocMarkdown,
+    });
+    assert.equal(
+      nV2.questions.length,
+      1,
+      'P0-2: ## Prerequisite Refresher numbered steps must NEVER be parsed as fake quiz questions!',
+    );
+    const nV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: nV2.expectedUnitsByType,
+      unitResults: nV2.results,
+      questions: nV2.questions,
+      priorKnowledgeAudit: {
+        auditHasRun: true,
+        items: [
+          {
+            pkId: 'pk-1',
+            statement: 'List factor pairs of whole numbers',
+            kliType: 'skill',
+            sourceType: 'assessment_bank',
+            requiredBy: [{ unit: 'Q1' }],
+            whyNeeded: 'Needed for GCF simplification.',
+          },
+        ],
+        excludedItems: [],
+        triage: {
+          'pk-1': {
+            decision: 'some_lack',
+            resolution: {
+              path: 'ai_remediation',
+              placement: 'inline_section',
+              targetDocId: 'v1',
+              appliedVersionId: 'v2',
+              recheckStatus: 'meets',
+            },
+          },
+        },
+      },
+    });
+    assert.equal(nV2Score.displayScore, 100);
+    assert.equal(nV2Score.ready, true);
+  });
+
+  it('P0-3 · Persona 1 & Persona 2: Steer Chips ("Simpler for Learners" / "More Concise") & Write Fix never emit "> **Revision Note**" blockquotes on I2, ORD-04, ORD-05, P2, O2, or A2/A3, and passive lesson A2 Write Fix reaches 94/94 Ready on v2', () => {
+    for (const [cid, quote, slice] of [
+      ['I2', 'Memorize the formula P(A|B) = P(B|A)P(A)/P(B).', '## Bayes Rule\nMemorize the formula P(A|B) = P(B|A)P(A)/P(B).'],
+      ['ORD-04', 'Grading: All-or-nothing.', '### Question 1 (Ordering)\n1. Step A\n2. Step B\nGrading: All-or-nothing.'],
+      ['ORD-05', '1. First, warm sunlight heats the ocean.\n2. Finally, rain falls.', '### Question 1 (Ordering)\n1. First, warm sunlight heats the ocean.\n2. Finally, rain falls.'],
+      ['P2', 'Instructor Key Preview: Option A is right.', '## Learn by Doing\nInstructor Key Preview: Option A is right.\nWhich is right?'],
+      ['O2', '- **LO1:** Diagnose heteroscedasticity in residual plots.', '- **LO1:** Diagnose heteroscedasticity in residual plots.'],
+    ] as const) {
+      const res = synthesizeContextAwareFallbackFix(slice, '- **LO1:** Target LO.', {
+        checkId: cid,
+        targetQuote: quote,
+        steerInstruction: 'Simpler for Learners (plain, accessible vocabulary)',
+      });
+      assert.ok(
+        !res.replacement.includes('> **Revision Note'),
+        `P0-3: Steer on ${cid} must NEVER emit a Revision Note blockquote! Got: ${res.replacement}`,
+      );
+      assert.notEqual(res.replacement, quote, `P0-3: Steer on ${cid} must transform the text`);
+    }
+
+    // Passive lesson (A2 + A3 failing because 0 inline activities) -> Write Fix inserts real ## Check Your Understanding -> 94/94 Ready on v2!
+    const passiveLesson = `# Osmosis & Cell Membranes Lesson
+## Learning Objectives
+- **LO1:** Explain how solute concentration gradients drive water movement across semipermeable membranes.
+
+## Core Mechanism
+**IF** extracellular solution is hypertonic relative to intracellular fluid, **THEN** net water diffuses outward across the semipermeable membrane toward higher solute concentration.`;
+
+    const pV1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: passiveLesson });
+    assert.equal(pV1.expectedUnitsByType.activity.length, 0);
+    const a2Fix = synthesizeContextAwareFallbackFix(passiveLesson, '- **LO1:** Explain how solute concentration gradients drive water movement.', {
+      checkId: 'A2',
+      targetQuote: '# Osmosis & Cell Membranes Lesson',
+    });
+    assert.ok(
+      !a2Fix.replacement.includes('> **Inspectable Scenario'),
+      'P0-3: A2 lesson fix must insert an active practice block, not a blockquote!',
+    );
+    const pV2Md = passiveLesson.replace(a2Fix.quote, a2Fix.replacement);
+    const pV2 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: pV2Md });
+    assert.equal(pV2.expectedUnitsByType.activity.length, 1);
+    const pV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: pV2.expectedUnitsByType,
+      unitResults: pV2.results,
+      questions: [],
+    });
+    assert.equal(pV2Score.displayScore, 94);
+    assert.equal(pV2Score.ready, true);
+  });
+
+  it('P1-1, P1-2 & P1-6 · Persona 1: recognizes ## Quick Check / ## Exit Ticket inline activities, catches standalone [click here] & mid-line multi-image M2 defects upfront, guards P4/P5 All-of-the-above, and keeps Track 4 inst-* invariant under Path A', () => {
+    const peerLesson = `# Peer Tutoring Facilitation Guide
+## Learning Objectives
+- **LO1:** Apply open-ended Socratic prompts when tutees get stuck on multi-step algebra problems.
+
+## Core Facilitation Strategy
+**IF** a tutee freezes on the first step, **THEN** ask what quantities are known before modeling any formula.
+To read the campus tutoring handbook, [click here](https://example.edu/handbook).
+Also see ![](fig1.png) and ![IMG_002.png](fig2.png).
+
+## Quick Check (LO1)
+A tutee says "I have no idea where to start." Which tutor response best supports productive struggle?
+- A. Ask "What quantities does the problem give you, and what is it asking for?" *
+- B. Write out Step 1 and Step 2 on the whiteboard for them
+- C. All of the above
+Feedback: Correct / Incorrect.`;
+
+    const lV1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: peerLesson });
+    assert.deepEqual(
+      lV1.expectedUnitsByType.activity,
+      ['act-1'],
+      'P1-1: ## Quick Check (LO1) must be recognized as an inline activity (act-1)',
+    );
+    const sec1Findings = lV1.results.find((r: { unit: string }) => r.unit === 'sec-1')!.findings;
+    const m2Findings = sec1Findings.filter((f: { check: string }) => f.check === 'M2');
+    assert.equal(
+      m2Findings.length,
+      2,
+      `P1-2: Must surface BOTH standalone [click here] AND mid-line images on v1! Got: ${JSON.stringify(m2Findings)}`,
+    );
+
+    const act1Findings = lV1.results.find((r: { unit: string }) => r.unit === 'act-1')!.findings;
+    const p4 = act1Findings.find((f: { check: string }) => f.check === 'P4')!;
+    const p5 = act1Findings.find((f: { check: string }) => f.check === 'P5')!;
+    assert.ok(p5.replacement, 'P1-1: Custom P5 must provide a drop-in distractor replacement');
+    assert.ok(!p4.replacement.includes('All of the above'), 'P1-1: P4 must never echo "All of the above" into Feedback');
+
+    let lV2Md = peerLesson;
+    for (const f of [...m2Findings, p4, p5]) {
+      lV2Md = lV2Md.replace(f.quote, f.replacement);
+    }
+    const lV2 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: lV2Md });
+    const lV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: lV2.expectedUnitsByType,
+      unitResults: lV2.results,
+      questions: [],
+    });
+    assert.equal(lV2Score.displayScore, 94);
+    assert.equal(lV2Score.ready, true);
+
+    // P1-6: Track 4 Full Module keeps instructional_section count invariant when Prior Know. Path A refresher is inserted
+    const cleanModule = `# Module 2: Hospital HIPAA Triage SOP
+## Learning Objectives
+- **LO1:** Redact direct patient identifiers before submitting clinical triage notes to an approved tool.
+
+## Section 1: Safe Handoff Workflow
+**IF** a triage note contains any of the 18 HIPAA direct identifiers, **THEN** replace each identifier with a bracketed role token.
+
+## Exit Ticket (LO1)
+Which version of the triage note is safe to summarize?
+- A. "[Patient], age 45, reports 3 days of productive cough." *
+- B. "John Rivera (DOB 04/12/1980, MRN 88412) reports 3 days of cough."
+Feedback: **A (Correct):** Removes name, DOB, and MRN. **B (Incorrect):** Retains three direct HIPAA identifiers.`;
+
+    const mPlaced = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'Module 2 HIPAA',
+      currentDocMarkdown: cleanModule,
+      remediationMarkdown:
+        '### 1. Quick Bridge: Recognizing PHI\n- **Core Idea:** Distinguish direct personal identifiers from symptom timelines.\n- **Self-Check:** Explain why an MRN is treated as PHI.',
+    });
+    const mV2 = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: mPlaced.updatedCurrentDocMarkdown,
+    });
+    assert.deepEqual(
+      mV2.expectedUnitsByType.instructional_section,
+      ['inst-1'],
+      'P1-6: ## Prerequisite Refresher must not inflate Track 4 instructional_section units!',
+    );
+  });
+
+  it('P0-4, P1-3..P1-5 & P2-1..P2-2 · Google Docs <ol> Numbering Preservation, Proxy-Clear Offline Switch, Goals Edit Preservation, KLI KC aria-pressed Consistency & Version Compare Diff', () => {
+    // P1-3: Google Docs HTML <ol><li>1..3</li></ol> + <p>Answer: 1 -&gt; 2 -&gt; 3</p>
+    const gdocHtml = `<h1>Water Cycle Exit Ticket</h1><p>Purpose: Formative practice.</p><h2>Learning Objectives</h2><ul><li><strong>LO1:</strong> Order the stages of the water cycle.</li></ul><h3>Question 1 (LO1 · Ordering)</h3><p>Drag and drop the steps in order:</p><ol><li>Warm sunlight heats liquid ocean water.</li><li>Water vapor rises and cools in the sky.</li><li>Heavy droplets fall back as rain.</li></ol><p>Answer: 1 -&gt; 2 -&gt; 3</p>`;
+    const convertedMd = htmlToCleanMarkdown(gdocHtml);
+    assert.match(convertedMd, /1\. Warm sunlight heats liquid ocean water\./);
+    assert.match(convertedMd, /2\. Water vapor rises and cools in the sky\./);
+    assert.match(convertedMd, /3\. Heavy droplets fall back as rain\.\n\nAnswer: 1 -> 2 -> 3/);
+
+    // P1-4: Clearing proxyUrl to "" switches getConnectionStatus() to deterministic_engine
+    configureConnection({ proxyUrl: 'https://le-agent-llm-proxy.example.workers.dev' });
+    assert.equal(getConnectionStatus().mode, 'edge_proxy');
+    configureConnection({ proxyUrl: '' });
+    assert.equal(getConnectionStatus().mode, 'deterministic_engine');
+
+    // Static verification of P0-4, P1-4, P1-5, P2-1, P2-2 in web/app.js & index.html
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const indexHtmlText = readFileSync(resolve(__dirname, '../../../index.html'), 'utf8');
+
+    assert.ok(
+      appJsText.includes('applyGoalsPreservingFindingEdits') &&
+        appJsText.includes('savedGoalFindingCache'),
+      'P0-4: Saving or resetting Goals must preserve generated fixes, user edits, and staged/dismissed decisions',
+    );
+    assert.ok(
+      appJsText.includes("typeof proxyVal === 'string' ? { proxyUrl: proxyVal }") &&
+        appJsText.includes('btnUseOfflineMode') &&
+        indexHtmlText.includes('id="btn-use-offline-mode"'),
+      'P1-4: Connection modal must allow clearing proxyUrl to "" and switching to Offline Rubric in 1 click',
+    );
+    assert.ok(
+      appJsText.includes("const current = state.kcDecisions[kc.kcId] || 'in_scope';"),
+      'P1-5: KLI KC pills must default aria-pressed to in_scope matching ceiling count',
+    );
+    assert.ok(
+      appJsText.includes('openVersionComparisonModal') &&
+        indexHtmlText.includes('id="btn-compare-version"'),
+      'P2-1: Studio must provide a Compare Diff modal for saved versions (v1 -> v2)',
+    );
+    assert.ok(
+      indexHtmlText.includes('id="staged-bar-message" aria-live="polite"') &&
+        indexHtmlText.includes('id="recheck-bar-message" aria-live="polite"'),
+      'P2-2: Staged and Recheck banners must announce status politely to screen readers',
     );
   });
 });

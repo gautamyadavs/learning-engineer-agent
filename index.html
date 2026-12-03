@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Learning Engineer Agent — Rubric v0.8.4 Annotation Studio (Pilot)</title>
+    <title>Learning Engineer Agent — Rubric v0.8.5 Annotation Studio (Pilot)</title>
     <meta
       name="description"
       content="Password-protected Learning Engineer Agent pilot studio: upload Learning Objectives, Assessments/Quizzes, Lesson/Activity Pages, or Full Modules for inline annotations, deterministic 100-point scoring, KLI checks, and Prior Knowledge Audits."
@@ -180,7 +180,7 @@
         </div>
         <div class="brand-titles">
           <h1>Learning Engineer Agent</h1>
-          <span class="brand-subtitle">Rubric v0.8.4 · All 4 Tracks Live</span>
+          <span class="brand-subtitle">Rubric v0.8.5 · All 4 Tracks Live</span>
         </div>
       </div>
 
@@ -326,7 +326,7 @@
 
         <!-- Staged Changes Apply Bar (ADR-0003) -->
         <div id="staged-changes-bar" class="staged-bar" role="region" aria-label="Staged Document Fixes" hidden>
-          <span class="staged-bar__text" id="staged-bar-message">
+          <span class="staged-bar__text" id="staged-bar-message" aria-live="polite">
             0 accepted fixes staged for preview.
           </span>
           <div class="staged-bar__actions">
@@ -339,7 +339,7 @@
 
         <!-- Post-Apply Separate Recheck Bar (ADR-0003) -->
         <div id="recheck-bar" class="staged-bar staged-bar--recheck" role="region" aria-label="Recheck Updated Version" hidden>
-          <span class="staged-bar__text" id="recheck-bar-message">
+          <span class="staged-bar__text" id="recheck-bar-message" aria-live="polite">
             New version saved! Review, Apply, and Recheck stay under your control—click Recheck to update your /100 score.
           </span>
           <button type="button" id="btn-recheck-version" class="btn btn-primary btn-xs">
@@ -431,6 +431,15 @@
               <select id="version-select" class="version-select" aria-label="Document Version History">
                 <option value="0">v1 · Initial Draft</option>
               </select>
+              <button
+                type="button"
+                id="btn-compare-version"
+                class="btn btn-xs"
+                title="Compare line-by-line changes against the prior saved version"
+                hidden
+              >
+                Compare Diff
+              </button>
               <button
                 type="button"
                 id="btn-export-brief"
@@ -669,7 +678,7 @@
             Cancel
           </button>
         </div>
-        <p class="modal-lead">
+        <p class="modal-lead" id="modal-diff-lead">
           Applying accepted suggestions creates a new immutable document version (<strong>ADR-0003</strong>) without overwriting your earlier draft. You can switch back to any prior version at any time.
         </p>
         <div id="diff-preview-list" class="diff-preview-list"></div>
@@ -740,22 +749,27 @@
             Advanced · Shared Team Cloudflare Worker Proxy Settings
           </summary>
           <div class="field-group" style="margin-top:8px">
-            <label for="input-proxy-url">Cloudflare Worker Proxy URL (Shared 20-Fix Pilot Pool)</label>
+            <label for="input-proxy-url">Cloudflare Worker Proxy URL (Clear to run Offline Rubric only)</label>
             <input
               type="url"
               id="input-proxy-url"
-              placeholder="https://le-agent-llm-proxy.<your-subdomain>.workers.dev"
+              placeholder="Leave blank for Offline Deterministic Rubric, or paste https://...workers.dev"
             />
             <p class="field-hint">
-              Used automatically for your first 20 free pilot fixes when no personal API key is entered above.
+              Used automatically for your first 20 free pilot fixes when no personal API key is entered above. Clear this field or click <em>Use Offline Rubric</em> below for deterministic zero-network mode.
             </p>
           </div>
         </details>
 
         <div class="modal-footer-split">
-          <button type="button" id="btn-clear-creds" class="btn btn-xs">
-            Clear Personal Key
-          </button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="btn-clear-creds" class="btn btn-xs">
+              Clear Personal Key
+            </button>
+            <button type="button" id="btn-use-offline-mode" class="btn btn-xs" title="Disable cloud proxy and personal API key to run strictly local deterministic checks">
+              Use Offline Rubric
+            </button>
+          </div>
           <div class="modal-footer-end">
             <a
               href="https://github.com/gautamyadavs/learning-engineer-agent/blob/main/docs/llm-pilot-setup-guide.md"
@@ -766,7 +780,7 @@
               Security &amp; Setup Guide
             </a>
             <button type="button" id="btn-save-conn" class="btn btn-primary">
-              Unlock Unlimited Fixes
+              Save Connection Settings
             </button>
           </div>
         </div>

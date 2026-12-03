@@ -44,7 +44,21 @@ export function htmlToCleanMarkdown(html) {
       .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
       .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
       .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
-      .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
+      .replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, listHtml) => {
+        const items = Array.from(listHtml.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi))
+          .map((m, i) => `${i + 1}. ${m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()}`)
+          .filter((s) => !/^\d+\.\s*$/.test(s));
+        return items.length > 0 ? `\n\n${items.join('\n')}\n\n` : '';
+      })
+      .replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_, listHtml) => {
+        const items = Array.from(listHtml.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi))
+          .map((m) => `- ${m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()}`)
+          .filter((s) => s !== '-');
+        return items.length > 0 ? `\n\n${items.join('\n')}\n\n` : '';
+      })
+      .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1\n')
+      .replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, '\n$1\n')
+      .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tblHtml) => {
         const rows = Array.from(tblHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)).map((rm) =>
           Array.from(rm[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((cm) =>
@@ -58,6 +72,11 @@ export function htmlToCleanMarkdown(html) {
         return `\n\n${[pad(rows[0]), sep, ...rows.slice(1).map(pad)].join('\n')}\n\n`;
       })
       .replace(/<[^>]+>/g, '')
+      .replace(/&gt;/g, '>')
+      .replace(/&lt;/g, '<')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&amp;/g, '&')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
@@ -94,6 +113,22 @@ export function htmlToCleanMarkdown(html) {
       return `\n\n${[padRow(tableRows[0]), sep, ...tableRows.slice(1).map(padRow)].join('\n')}\n\n`;
     }
 
+    if (tag === 'ol' || tag === 'ul') {
+      const liNodes = Array.from(node.children).filter(
+        (ch) => ch.tagName && ch.tagName.toLowerCase() === 'li',
+      );
+      if (liNodes.length > 0) {
+        const items = liNodes
+          .map((li, idx) => {
+            const txt = walk(li).replace(/\s+/g, ' ').trim();
+            if (!txt) return '';
+            return tag === 'ol' ? `${idx + 1}. ${txt}` : `- ${txt}`;
+          })
+          .filter(Boolean);
+        return items.length > 0 ? `\n\n${items.join('\n')}\n\n` : '';
+      }
+    }
+
     const childrenText = Array.from(node.childNodes).map(walk).join('');
     if (tag === 'a') {
       const href = (node.getAttribute('href') || '').trim();
@@ -112,7 +147,7 @@ export function htmlToCleanMarkdown(html) {
     if (tag === 'strong' || tag === 'b') return childrenText.trim() ? `**${childrenText.trim()}**` : '';
     if (tag === 'em' || tag === 'i') return childrenText.trim() ? `*${childrenText.trim()}*` : '';
     if (tag === 'code') return childrenText.trim() ? `\`${childrenText.trim()}\`` : '';
-    if (tag === 'li') return `\n- ${childrenText.trim()}`;
+    if (tag === 'li') return `\n- ${childrenText.trim()}\n`;
     if (tag === 'p' || tag === 'div') return `\n${childrenText.trim()}\n`;
     if (tag === 'br') return '\n';
     return childrenText;
