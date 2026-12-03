@@ -35,6 +35,11 @@ import {
 } from './ai-service.js';
 import { getCheckGuidance } from './check-guidance.js';
 import {
+  foldCoResolvedFindings,
+  extractAuthorableProseForMetrics,
+  computeUnitBlockBounds,
+} from './heuristic-analyzer.js';
+import {
   isGateEnabled,
   isStudioUnlocked,
   verifyPilotPasscode,
@@ -82,6 +87,7 @@ const state = {
 let activeModalEl = null;
 let lastModalTriggerEl = null;
 let lastInlinePopoverTriggerEl = null;
+let lastInlinePopoverFindingId = null;
 
 // --- DOM Elements ---
 const els = {
@@ -607,8 +613,11 @@ function buildFlattenedFindings(docMarkdown, payload) {
     };
   });
 
+  // Fold co-resolved sibling checks (e.g., FB-M2/M3 into FB-M1, OE-06..08/A5 into S3, O1 into O3) so one rewrite = one card
+  const consolidated = foldCoResolvedFindings(built);
+
   // Strict Impact-First Sort: High (1, with Ready-Blockers S3/I1 first) -> Medium (2) -> Low (3) -> Track Point Weight -> Upstream
-  built.sort((a, b) => {
+  consolidated.sort((a, b) => {
     if (a.impactRank !== b.impactRank) return a.impactRank - b.impactRank;
     const blockerDiff = Number(b.isBlocker) - Number(a.isBlocker);
     if (blockerDiff !== 0) return blockerDiff;
@@ -618,7 +627,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
 
   // Assign 1-based rank index & mark shared-pilot 20-fix index on AI auto-fixes
   let autoFixOrdinal = 0;
-  built.forEach((f, i) => {
+  consolidated.forEach((f, i) => {
     f.rank = i + 1;
     if (typeof f.replacement === 'string' && f.range) {
       autoFixOrdinal += 1;
@@ -629,7 +638,7 @@ function buildFlattenedFindings(docMarkdown, payload) {
   });
 
   state.expandedImpactTiers = new Set();
-  state.findings = built;
+  state.findings = consolidated;
 }
 
 function locateBestQuoteRange(text, quote, blockedRanges = []) {
@@ -710,62 +719,36 @@ function hydrateFindingPointGains() {
     (state.scoreOutput.questionBreakdowns || []).map((q) => [q.questionId, q]),
   );
 
-  for (const f of state.findings) {
-    if (f.status === 'minor_risk') {
-      f.estimatedPointGain = 0;
-      continue;
-    }
-    const cb = checkMap.get(f.check);
+  const singleGain = (checkId, unit, status, checkPoints) => {
+    if (status === 'minor_risk') return 0;
+    const cb = checkMap.get(checkId);
     if (cb && cb.unitsApplicable > 0) {
-      f.estimatedPointGain = Number(
-        Math.max(0, cb.pointsAvailable / cb.unitsApplicable).toFixed(1),
-      );
-      continue;
+      return Math.max(0, cb.pointsAvailable / cb.unitsApplicable);
     }
-    const qb = qMap.get(f.unit);
+    const qb = qMap.get(unit);
     if (qb) {
-      if (/^FB-/i.test(f.check) && qb.feedbackChecksApplicable > 0) {
-        f.estimatedPointGain = Number(
-          Math.max(0, qb.feedbackPointsAvailable / qb.feedbackChecksApplicable).toFixed(1),
-        );
-      } else if (qb.itemChecksApplicable > 0) {
-        f.estimatedPointGain = Number(
-          Math.max(0, qb.itemPointsAvailable / qb.itemChecksApplicable).toFixed(1),
-        );
-      } else {
-        f.estimatedPointGain = 0;
+      if (/^FB-/i.test(checkId) && qb.feedbackChecksApplicable > 0) {
+        return Math.max(0, qb.feedbackPointsAvailable / qb.feedbackChecksApplicable);
       }
-      continue;
+      if (qb.itemChecksApplicable > 0) {
+        return Math.max(0, qb.itemPointsAvailable / qb.itemChecksApplicable);
+      }
+      return 0;
     }
-    f.estimatedPointGain = f.checkPoints > 0 ? Number(f.checkPoints.toFixed(1)) : 0;
+    return checkPoints > 0 ? checkPoints : 0;
+  };
+
+  for (const f of state.findings) {
+    let total = singleGain(f.check, f.unit, f.status, f.checkPoints);
+    for (const lc of f.linkedChecks || []) {
+      total += singleGain(lc.check, lc.unit, lc.status, lc.checkPoints || 0);
+    }
+    f.estimatedPointGain = Number(total.toFixed(1));
   }
 }
 
-function countWordSyllables(word) {
-  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
-  if (!clean) return 1;
-  if (clean.length <= 3) return 1;
-  const stripped = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
-  const groups = stripped.match(/[aeiouy]{1,2}/g);
-  return Math.max(1, groups ? groups.length : 1);
-}
-
 function estimateReadingGradeLevel(markdown) {
-  const prose = String(markdown || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/^\|.*\|$/gm, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[#*_>`~]/g, ' ');
-  const words = prose.match(/[A-Za-z]{2,}/g) || [];
-  if (words.length < 12) return null;
-  const sentences = Math.max(
-    1,
-    (prose.match(/[.!?]+(?:\s|$)|\n+/g) || []).filter(Boolean).length,
-  );
-  const syllables = words.reduce((acc, w) => acc + countWordSyllables(w), 0);
-  const fk = 0.39 * (words.length / sentences) + 11.8 * (syllables / words.length) - 15.59;
-  return Math.max(1, Math.min(18, Number(fk.toFixed(1))));
+  return extractAuthorableProseForMetrics(markdown).gradeLevel;
 }
 
 function renderGoalsPillAndDocMetrics(markdown) {
@@ -805,8 +788,9 @@ function renderGoalsPillAndDocMetrics(markdown) {
   }
 
   if (!els.docMetricsStrip) return;
-  const wordCount = (String(markdown || '').match(/[A-Za-z0-9]+/g) || []).length;
-  const grade = estimateReadingGradeLevel(markdown);
+  const metrics = extractAuthorableProseForMetrics(markdown);
+  const wordCount = metrics.wordCount;
+  const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
   const qCount =
     state.auditPayload?.questions?.length ||
@@ -946,18 +930,28 @@ function renderAll() {
 }
 
 function closeInlinePopover(restoreFocus = false) {
+  const targetFid = lastInlinePopoverFindingId;
   state.inlinePopoverFindingId = null;
   if (els.inlineHlPopover) {
     els.inlineHlPopover.hidden = true;
     els.inlineHlPopover.innerHTML = '';
   }
-  if (restoreFocus && lastInlinePopoverTriggerEl && document.contains(lastInlinePopoverTriggerEl)) {
-    lastInlinePopoverTriggerEl.focus({ preventScroll: true });
+  if (restoreFocus) {
+    const liveMark =
+      (targetFid &&
+        els.annotatedCanvas?.querySelector(
+          `mark[data-finding-id="${CSS.escape(targetFid)}"], mark[data-finding-ids~="${CSS.escape(targetFid)}"]`,
+        )) ||
+      (lastInlinePopoverTriggerEl && document.contains(lastInlinePopoverTriggerEl)
+        ? lastInlinePopoverTriggerEl
+        : null);
+    liveMark?.focus({ preventScroll: true });
   }
   lastInlinePopoverTriggerEl = null;
+  lastInlinePopoverFindingId = null;
 }
 
-function openInlineHighlightPopover(markEl, findingId) {
+function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = {}) {
   if (!els.inlineHlPopover || !els.paperDropzone) return;
   const f = state.findings.find((x) => x.id === findingId);
   if (!f || f.decision === 'dismissed') {
@@ -967,6 +961,39 @@ function openInlineHighlightPopover(markEl, findingId) {
 
   state.inlinePopoverFindingId = f.id;
   lastInlinePopoverTriggerEl = markEl;
+  lastInlinePopoverFindingId = f.id;
+
+  const groupIds = String(markEl.dataset.findingIds || f.id)
+    .split(/\s+/)
+    .filter(Boolean);
+  const groupFindings = groupIds
+    .map((gid) => state.findings.find((x) => x.id === gid))
+    .filter((x) => x && x.decision !== 'dismissed');
+
+  const multiTabsHtml =
+    groupFindings.length > 1
+      ? `<div class="inline-hl-popover__tabs" role="tablist" aria-label="Checks on this highlighted text">
+          ${groupFindings
+            .map(
+              (gf) =>
+                `<button type="button" role="tab" class="inline-hl-popover__tab ${
+                  gf.id === f.id ? 'is-active' : ''
+                }" aria-selected="${String(gf.id === f.id)}" data-popover-switch="${gf.id}">${escapeHtml(
+                  gf.check,
+                )}${gf.decision === 'accepted' ? ' ✓' : ''}</button>`,
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const linkedBadgeHtml =
+    Array.isArray(f.linkedChecks) && f.linkedChecks.length > 0
+      ? `<span class="linked-checks-pill" title="One rewrite here also resolves: ${escapeHtml(
+          f.linkedChecks.map((lc) => lc.check).join(', '),
+        )}">+${f.linkedChecks.length} linked: ${escapeHtml(
+          f.linkedChecks.map((lc) => lc.check).join(', '),
+        )}</span>`
+      : '';
 
   const quotaState = getPilotFixQuotaState();
   const stagedAiFixes = countUnchargedStagedAiFixes();
@@ -976,10 +1003,11 @@ function openInlineHighlightPopover(markEl, findingId) {
     : isQuotaExhaustedForNewAiFix(quotaState, stagedAiFixes);
   const isGenerating = state.generatingFindingIds.has(f.id);
 
-  els.inlineHlPopover.innerHTML = `<div class="inline-hl-popover__head">
+  els.inlineHlPopover.innerHTML = `${multiTabsHtml}<div class="inline-hl-popover__head">
       <div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">
           <span class="check-pill">${escapeHtml(f.check)}</span>
+          ${linkedBadgeHtml}
           <span class="impact-pill impact-pill--${f.impact}">Impact: ${escapeHtml(
             f.impact.charAt(0).toUpperCase() + f.impact.slice(1),
           )}</span>
@@ -1029,6 +1057,19 @@ function openInlineHighlightPopover(markEl, findingId) {
   els.inlineHlPopover.style.top = `${topPx}px`;
   els.inlineHlPopover.style.left = `${leftPx}px`;
 
+  els.inlineHlPopover.querySelectorAll('button[data-popover-switch]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const nextId = tabBtn.dataset.popoverSwitch;
+      focusFindingInRail(nextId, { preserveCanvasFocus: true });
+      const refreshedMark =
+        els.annotatedCanvas.querySelector(`mark[data-finding-ids~="${CSS.escape(nextId)}"]`) ||
+        els.annotatedCanvas.querySelector(`mark[data-finding-id="${CSS.escape(nextId)}"]`) ||
+        markEl;
+      openInlineHighlightPopover(refreshedMark, nextId, { focusInside: true });
+    });
+  });
+
   els.inlineHlPopover.querySelector('[data-popover-close]')?.addEventListener('click', () => {
     closeInlinePopover(true);
   });
@@ -1041,10 +1082,25 @@ function openInlineHighlightPopover(markEl, findingId) {
         document.getElementById(`card-${f.id}`)?.querySelector('button')?.focus();
         return;
       }
+      const restoreFid = f.id;
       closeInlinePopover(false);
-      handleFindingAction(act, f.id, btn);
+      handleFindingAction(act, restoreFid, btn);
+      if (act === 'accept' || act === 'unaccept' || act === 'dismiss') {
+        const nextMark =
+          els.annotatedCanvas?.querySelector(
+            `mark[data-finding-id="${CSS.escape(restoreFid)}"], mark[data-finding-ids~="${CSS.escape(restoreFid)}"]`,
+          ) || els.annotatedCanvas?.querySelector('mark.le-hl');
+        nextMark?.focus({ preventScroll: true });
+      }
     });
   });
+
+  if (focusInside) {
+    const primaryBtn =
+      els.inlineHlPopover.querySelector('button[data-popover-act]:not(:disabled)') ||
+      els.inlineHlPopover.querySelector('button[data-popover-close]');
+    primaryBtn?.focus({ preventScroll: true });
+  }
 }
 
 function renderAnnotatedDocument(markdown) {
@@ -1170,8 +1226,7 @@ function renderAnnotatedDocument(markdown) {
         els.annotatedCanvas.querySelector(`mark[data-finding-id="${fid}"]`) ||
         els.annotatedCanvas.querySelector(`mark[data-finding-ids~="${fid}"]`);
       if (refreshedMark) {
-        refreshedMark.focus({ preventScroll: true });
-        openInlineHighlightPopover(refreshedMark, fid);
+        openInlineHighlightPopover(refreshedMark, fid, { focusInside: true });
       }
     };
     markEl.addEventListener('click', activate);
@@ -1386,7 +1441,7 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.0.';
+    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.1.';
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -1592,17 +1647,85 @@ function renderFindingsToolbar() {
 function captureRailFocusDescriptor() {
   const active = document.activeElement;
   if (!active || !els.railContent || !els.railContent.contains(active)) return null;
+  const pkRow = active.closest('.pk-item');
+  const pkRows = pkRow ? Array.from(els.railContent.querySelectorAll('.pk-item')) : [];
   return {
+    buttonId: active.id || null,
     findingId:
       active.dataset?.id || active.closest('[data-finding-id]')?.dataset?.findingId || null,
     action: active.dataset?.action || null,
     tierToggle: active.dataset?.tierToggle || null,
     steer: active.dataset?.steer || null,
+    practiceMins: active.dataset?.practiceMins ?? null,
+    kcId: active.dataset?.kcId || null,
+    kcChoice: active.dataset?.kcChoice || null,
+    pkId: active.dataset?.pkId || null,
+    pkDec: active.dataset?.pkDec || null,
+    pkResolve: active.dataset?.pkResolve || null,
+    pkDeleteId: active.dataset?.pkDelete || null,
+    pkItemIndex: pkRow ? Math.max(0, pkRows.indexOf(pkRow)) : -1,
   };
 }
 
 function restoreRailFocusDescriptor(desc) {
   if (!desc || !els.railContent) return;
+  if (desc.buttonId) {
+    const byId = document.getElementById(desc.buttonId);
+    if (byId && els.railContent.contains(byId)) {
+      byId.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.practiceMins !== null && desc.practiceMins !== undefined) {
+    const pmBtn = els.railContent.querySelector(
+      `button[data-practice-mins="${CSS.escape(String(desc.practiceMins))}"]`,
+    );
+    if (pmBtn) {
+      pmBtn.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.kcId && desc.kcChoice) {
+    const kcBtn = els.railContent.querySelector(
+      `button[data-kc-id="${CSS.escape(desc.kcId)}"][data-kc-choice="${CSS.escape(desc.kcChoice)}"]`,
+    );
+    if (kcBtn) {
+      kcBtn.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.pkDeleteId) {
+    const remainingDeletes = Array.from(
+      els.railContent.querySelectorAll('button[data-pk-delete]'),
+    );
+    const nextDelete =
+      remainingDeletes[Math.min(Math.max(0, desc.pkItemIndex), remainingDeletes.length - 1)] ||
+      document.getElementById('btn-pk-restore-excluded') ||
+      document.getElementById('btn-pk-mark-rest-have');
+    if (nextDelete) {
+      nextDelete.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.pkId && desc.pkDec) {
+    const pkBtn = els.railContent.querySelector(
+      `button[data-pk-id="${CSS.escape(desc.pkId)}"][data-pk-dec="${CSS.escape(desc.pkDec)}"]`,
+    );
+    if (pkBtn) {
+      pkBtn.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (desc.pkId && desc.pkResolve) {
+    const resBtn =
+      els.railContent.querySelector(
+        `button[data-pk-id="${CSS.escape(desc.pkId)}"][data-pk-resolve="${CSS.escape(desc.pkResolve)}"]`,
+      ) || els.railContent.querySelector(`button[data-pk-id="${CSS.escape(desc.pkId)}"]`);
+    if (resBtn) {
+      resBtn.focus({ preventScroll: true });
+      return;
+    }
+  }
   if (desc.tierToggle) {
     const tBtn = els.railContent.querySelector(
       `button[data-tier-toggle="${CSS.escape(desc.tierToggle)}"]`,
@@ -1616,6 +1739,7 @@ function restoreRailFocusDescriptor(desc) {
     const card = document.getElementById(`card-${desc.findingId}`);
     if (card) {
       const targetBtn =
+        (desc.steer && card.querySelector(`button[data-steer="${CSS.escape(desc.steer)}"]`)) ||
         (desc.action && card.querySelector(`button[data-action="${CSS.escape(desc.action)}"]`)) ||
         card.querySelector('button[data-action="accept"]') ||
         card.querySelector('button');
@@ -1655,14 +1779,17 @@ function renderRailContent() {
 
   if (state.railTab === 'pk') {
     renderPriorKnowledgePanel();
+    if (focusDesc) restoreRailFocusDescriptor(focusDesc);
     return;
   }
   if (state.railTab === 'kcs') {
     renderKliKcPanel();
+    if (focusDesc) restoreRailFocusDescriptor(focusDesc);
     return;
   }
   if (state.railTab === 'rubric') {
     renderRubricBreakdownPanel();
+    if (focusDesc) restoreRailFocusDescriptor(focusDesc);
     return;
   }
 
@@ -1899,6 +2026,15 @@ function renderRailContent() {
       <div class="finding-card__top" style="margin-bottom:8px">
         <div class="finding-card__badges">
           <span class="check-pill ${pillMod}">${escapeHtml(statusText)}</span>
+          ${
+            Array.isArray(f.linkedChecks) && f.linkedChecks.length > 0 && f.decision !== 'dismissed'
+              ? `<span class="linked-checks-pill" title="One rewrite here also resolves: ${escapeHtml(
+                  f.linkedChecks.map((lc) => `${lc.check} (${lc.title})`).join('; '),
+                )}">+${f.linkedChecks.length} linked: ${escapeHtml(
+                  f.linkedChecks.map((lc) => lc.check).join(', '),
+                )}</span>`
+              : ''
+          }
           ${
             f.estimatedPointGain > 0 && f.decision !== 'dismissed'
               ? `<span class="pts-gain-pill" title="Estimated rubric score gain when resolved and verified">+${f.estimatedPointGain.toFixed(
@@ -2337,14 +2473,14 @@ function renderKliKcPanel() {
   els.railContent.querySelectorAll('button[data-practice-mins]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.practiceMinutesOverride = Number(btn.dataset.practiceMins);
-      renderKliKcPanel();
+      renderRailContent();
     });
   });
 
   els.railContent.querySelectorAll('button[data-kc-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.kcDecisions[btn.dataset.kcId] = btn.dataset.kcChoice;
-      renderKliKcPanel();
+      renderRailContent();
     });
   });
 
@@ -2623,94 +2759,11 @@ function formatReplacementPreservingListStructure(docText, range, replacement) {
 
 // --- Interactive Handlers ---
 function locateUnitBlockSlice(docMarkdown, f) {
-  const text = String(docMarkdown || '');
-  if (!text.trim()) {
-    return { sliceStart: 0, sliceEnd: 0, fallbackRange: null, fallbackQuote: '' };
-  }
-
-  // If finding already has an exact anchored range, expand a ~1,400-char line-snapped window around it
-  if (f.range && f.range.end > f.range.start) {
-    let sliceStart = Math.max(0, f.range.start - 650);
-    if (sliceStart > 0) {
-      const prevNl = text.lastIndexOf('\n', sliceStart);
-      sliceStart = prevNl === -1 ? 0 : prevNl + 1;
-    }
-    let sliceEnd = Math.min(text.length, f.range.end + 750);
-    if (sliceEnd < text.length) {
-      const nextNl = text.indexOf('\n', sliceEnd);
-      sliceEnd = nextNl === -1 ? text.length : nextNl;
-    }
-    return {
-      sliceStart,
-      sliceEnd,
-      fallbackRange: f.range,
-      fallbackQuote: text.slice(f.range.start, f.range.end),
-    };
-  }
-
-  // Otherwise locate the target Question, LO, Activity, or Section block so even unanchored cards can write & anchor fixes!
-  const unitRaw = `${f.unit || ''} ${f.unitLabel || ''}`;
-  let blockStart = 0;
-  let blockEnd = text.length;
-
-  const qMatch = /\b(?:p-)?q(?:uestion)?[-_\s]*(\d+)\b/i.exec(unitRaw);
-  const loMatch = /\blo[-_\s]*(\d+)\b/i.exec(unitRaw);
-  const actMatch = /\b(?:act|lbd|digt)[-_\s]*(\d+)\b/i.exec(unitRaw);
-
-  if (qMatch) {
-    const qNum = qMatch[1];
-    const qHeaderRe = new RegExp(
-      `(?:^|\\n)(?:#{1,4}\\s*|\\*\\*\\s*)?(?:Question|Item|Q)\\s*${qNum}\\b`,
-      'i',
-    );
-    const m = qHeaderRe.exec(text);
-    if (m) {
-      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
-      const after = text.slice(blockStart + 6);
-      const nextHeader = /\n(?:#{1,4}\s+|\*\*(?:Question|Item|Q)\s*\d+\b)/i.exec(after);
-      if (nextHeader) {
-        blockEnd = blockStart + 6 + nextHeader.index;
-      }
-    }
-  } else if (loMatch) {
-    const loNum = loMatch[1];
-    const loRe = new RegExp(`(?:^|\\n)[^\\n]*\\bLO\\s*${loNum}\\b[^\\n]*`, 'i');
-    const m = loRe.exec(text);
-    if (m) {
-      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
-      blockEnd = m.index + m[0].length;
-    }
-  } else if (actMatch) {
-    const actRe = /(?:^|\n)(?:#{1,4}\s*|\*\*\s*)?(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Activity|Practice)\b/gi;
-    const targetIdx = Math.max(0, Number(actMatch[1]) - 1);
-    const matches = Array.from(text.matchAll(actRe));
-    const chosen = matches[targetIdx] || matches[0];
-    if (chosen && typeof chosen.index === 'number') {
-      blockStart = chosen.index + (chosen[0].startsWith('\n') ? 1 : 0);
-      const after = text.slice(blockStart + 8);
-      const nextSec = /\n#{1,4}\s+/.exec(after);
-      if (nextSec) blockEnd = blockStart + 8 + nextSec.index;
-    }
-  }
-
-  // Pick the last non-empty line inside [blockStart, blockEnd] as clean anchor fallback
-  const sub = text.slice(blockStart, blockEnd);
-  const lines = sub.split('\n');
-  let cursor = blockStart;
-  let lastLineRange = null;
-  for (const line of lines) {
-    if (line.trim().length > 0) {
-      lastLineRange = { start: cursor, end: cursor + line.length };
-    }
-    cursor += line.length + 1;
-  }
-
-  return {
-    sliceStart: blockStart,
-    sliceEnd: Math.min(text.length, Math.max(blockEnd, blockStart + 1200)),
-    fallbackRange: lastLineRange,
-    fallbackQuote: lastLineRange ? text.slice(lastLineRange.start, lastLineRange.end) : '',
-  };
+  return computeUnitBlockBounds(
+    docMarkdown,
+    `${f.unit || ''} ${f.unitLabel || ''}`,
+    f.range || null,
+  );
 }
 
 async function generateAiFixForFinding(findingId, triggerBtn = null, steerInstruction = '') {
@@ -3299,10 +3352,31 @@ function bindEvents() {
       return;
     }
 
-    if (e.key === 'Escape' && els.inlineHlPopover && !els.inlineHlPopover.hidden) {
-      e.preventDefault();
-      closeInlinePopover(true);
-      return;
+    if (els.inlineHlPopover && !els.inlineHlPopover.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeInlinePopover(true);
+        return;
+      }
+      if (e.key === 'Tab' && els.inlineHlPopover.contains(document.activeElement)) {
+        const popButtons = Array.from(
+          els.inlineHlPopover.querySelectorAll('button:not(:disabled)'),
+        );
+        if (popButtons.length > 0) {
+          const firstBtn = popButtons[0];
+          const lastBtn = popButtons[popButtons.length - 1];
+          if (e.shiftKey && document.activeElement === firstBtn) {
+            e.preventDefault();
+            lastBtn.focus();
+            return;
+          }
+          if (!e.shiftKey && document.activeElement === lastBtn) {
+            e.preventDefault();
+            firstBtn.focus();
+            return;
+          }
+        }
+      }
     }
 
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {

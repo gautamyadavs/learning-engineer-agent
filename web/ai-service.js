@@ -198,7 +198,12 @@ export function buildEducatorGoalsDirective(goals = {}, steerInstruction = '', d
     parts.push('ASSESSMENT STAKES: Low-stakes formative multi-try practice (prioritize misconception repair without Attempt-1 answer spoilers).');
   }
   if (steerInstruction && String(steerInstruction).trim()) {
-    parts.push(`AUTHOR REWRITE STEER INSTRUCTION (HIGHEST PRIORITY): ${String(steerInstruction).trim()}`);
+    const cleanSteer = String(steerInstruction).trim();
+    const adultPlainGuard =
+      /\bsimpler\b/i.test(cleanSteer) && effectiveLevel !== 'k5_elementary'
+        ? ' (Use clear, direct, jargon-free domain prose appropriate for this learner cohort—do NOT use childish K–5 phrasing.)'
+        : '';
+    parts.push(`AUTHOR REWRITE STEER INSTRUCTION (HIGHEST PRIORITY): ${cleanSteer}${adultPlainGuard}`);
   }
   return parts.join(' ');
 }
@@ -1128,9 +1133,11 @@ export function synthesizeContextAwareFallbackFix(
   const checkId = String(extraContext?.checkId || '').toUpperCase();
   const steer = String(extraContext?.steerInstruction || '').trim();
   const goalsDirective = String(extraContext?.EDUCATOR_GOALS_DIRECTIVE || '');
-  const isYoungerAudience =
-    /\b(?:Elementary|Middle|High\s+School|K[–-]5|Grades\s+6[–-]12)\b/i.test(goalsDirective) ||
-    /\b(?:simpler|elementary|k-5|grade\s+[3-8]|plain\s+language)\b/i.test(steer);
+  const isElementaryAudience =
+    /\b(?:Elementary\s+Learners|K[–-]5)\b/i.test(goalsDirective) ||
+    /\b(?:elementary|k-5|grade\s+[1-5]|[2345]th[- ]grade)\b/i.test(steer);
+  const wantsPlainLanguage =
+    /\b(?:simpler|plain[ -]language|accessible\s+vocabulary|everyday\s+words)\b/i.test(steer);
   const wantsConcise = /\b(?:concise|shorter|brief|1-sentence|tighten)\b/i.test(steer);
   const wantsCataToMtf =
     checkId === 'CATA-01' || /\b(?:convert\s+cata|yes\/no|mtf|dropdown)\b/i.test(steer);
@@ -1202,7 +1209,7 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // Extract MCQ options if present in the excerpt
+  // Extract MCQ options strictly within the current excerpt
   const optionRe = /^\s*(?:[-*]\s*)?(?:\[([xX ])\]\s*)?([A-Ea-e])[.)]\s+(.+?)\s*(\*)?$/;
   const parsedOpts = [];
   for (const line of nonEmptyLines) {
@@ -1220,7 +1227,27 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
-  // 1. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-N1..N3, FB-O1..O4, FB-T1, FB-R1, FB-I1, P4)
+  // 1a. Numeric Feedback checks (FB-N1..FB-N3) — NEVER pull adjacent MCQ options!
+  if (/^FB-N/.test(checkId)) {
+    const parsedScalar =
+      String(docMarkdown || '')
+        .match(/Answer:[ \t]*([-+]?\d+(?:\.\d+)?(?:[ \t]*[a-zA-Z%/]+)?)/i)?.[1]
+        ?.trim() || 'the target value';
+    const numFb = isElementaryAudience
+      ? `Feedback:\n- **Step-by-Step Math:** Plug in the numbers from the question carefully with their labels to get **${parsedScalar}**.\n- **Common Slip:** Double-check your units and wait until the very last step to round.`
+      : wantsConcise
+        ? `Feedback: Substitute the prompt values with explicit units to obtain ${parsedScalar}, and round only at the final step.`
+        : wantsPlainLanguage
+          ? `Feedback:\n- **Worked Setup:** Plug the given numbers and units into the formula step-by-step to reach **${parsedScalar}**.\n- **Unit & Rounding Check:** Confirm unit conversions match before dividing/multiplying, and round only at the final step.`
+          : `Feedback:\n- **Worked steps:** Substitute the given values from the prompt step-by-step with explicit units to arrive at ${parsedScalar}.\n- **Common error check:** Verify unit conversions and round only at the final step rather than intermediate steps.`;
+    const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+    return {
+      quote: anchorLine,
+      replacement: isExistingFbLine ? numFb : `${anchorLine}\n\n${numFb}`,
+    };
+  }
+
+  // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-T1, FB-R1, FB-I1, P4)
   if (/^(?:FB-|P4$)/.test(checkId)) {
     const isTokamakFbRow = /^\s*\|\s*(?:Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
       anchorLine,
@@ -1230,40 +1257,56 @@ export function synthesizeContextAwareFallbackFix(
       return {
         quote: anchorLine,
         replacement: `| ${rowKey} | ${
-          isYoungerAudience
-            ? 'Check the clue in the question! Explain why this choice matches (or misses) the main rule.'
-            : 'Diagnostic check: Verify how this option aligns with the target rule and identify which constraint in the stem rules out competing choices.'
+          isElementaryAudience
+            ? 'Check the clue in the question! Explain why this choice matches (or misses) the main idea.'
+            : wantsPlainLanguage
+              ? 'Check how this choice fits the scenario details and why competing choices miss a required step.'
+              : 'Diagnostic check: Verify how this option aligns with the target rule and identify which constraint in the stem rules out competing choices.'
         } |`,
       };
     }
-    if (parsedOpts.length >= 2) {
+
+    const allowsMcqOptionFeedback =
+      /^FB-M/.test(checkId) ||
+      (checkId === 'P4' && !/^Self-Check\s+Guidance:/i.test(anchorLine));
+
+    if (allowsMcqOptionFeedback && parsedOpts.length >= 2) {
       const keyOpt = parsedOpts.find((o) => o.isKey) || parsedOpts[0];
       const parts = parsedOpts.map((o) =>
         o === keyOpt
-          ? isYoungerAudience
+          ? isElementaryAudience
             ? `**${o.letter} (Right!):** *${o.text}* matches the clue in the problem.`
             : wantsConcise
               ? `**${o.letter} (Correct):** *${o.text}* satisfies the target condition.`
-              : `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
-          : isYoungerAudience
-            ? `**${o.letter} (Not quite):** *${o.text}* misses an important step—check the numbers or clue again.`
+              : wantsPlainLanguage
+                ? `**${o.letter} (Correct):** *${o.text}* directly fits the key condition in the scenario.`
+                : `**${o.letter} (Correct):** *${o.text}* directly satisfies the governing principle and problem conditions.`
+          : isElementaryAudience
+            ? `**${o.letter} (Not quite):** *${o.text}* misses an important step—check the clue in the question again.`
             : wantsConcise
               ? `**${o.letter} (Incorrect):** *${o.text}* misses a required stem constraint.`
-              : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
+              : wantsPlainLanguage
+                ? `**${o.letter} (Incorrect):** *${o.text}* leaves out a key detail from the scenario—re-check the stated conditions before choosing.`
+                : `**${o.letter} (Incorrect):** *${o.text}* overlooks a key constraint in the stem; re-check how the target variable or condition applies before selecting.`,
       );
       const fbBlock = `Feedback: ${parts.join(' ')}`;
-      const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+      const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(anchorLine);
       return {
         quote: anchorLine,
         replacement: isExistingFbLine ? fbBlock : `${anchorLine}\n\n${fbBlock}`,
       };
     }
-    const openFb = isYoungerAudience
-      ? `Feedback / Self-Check:\n- **Main Idea:** Names the key science or math rule clearly in everyday words.\n- **Clue from the Problem:** Uses a specific example or number from the question.\n- **Double-Check:** Explains what happens when the starting condition changes.`
+
+    const isSelfCheckAnchor = /^Self-Check\s+Guidance:/i.test(anchorLine) || checkId === 'P4';
+    const headerPrefix = isSelfCheckAnchor ? 'Self-Check Criteria' : 'Model Response & Self-Check';
+    const openFb = isElementaryAudience
+      ? `${headerPrefix}:\n- **Main Idea:** Names the main idea from the lesson clearly in everyday words.\n- **Clue from the Question:** Uses a specific detail or example from the prompt.\n- **Double-Check:** Explains what changes and why.`
       : wantsConcise
-        ? `Feedback / Self-Check: Confirm your answer (1) states the core rule, (2) cites specific prompt evidence, and (3) verifies units/conditions.`
-        : `Feedback / Self-Check Criteria:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify units, boundary conditions, and alternative explanations.`;
-    const isExistingFbLine = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+        ? `${headerPrefix}: Verify your response (1) states the core principle, (2) cites specific scenario evidence, and (3) explains why the outcome follows.`
+        : wantsPlainLanguage
+          ? `${headerPrefix}:\n- **Key Takeaway:** State the main principle or approach from this section in clear, direct language.\n- **Scenario Evidence:** Point to the specific detail or cue in the scenario that guided your response.\n- **Impact Check:** Explain how your response supports a better outcome than the alternative.`
+          : `${headerPrefix}:\n- **Core Mechanism:** States the governing principle or relationship accurately.\n- **Evidence / Setup:** Connects the claim to specific values or features in the scenario.\n- **Next-Step Check:** Verify boundary conditions and explain why competing alternatives fall short.`;
+    const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(anchorLine);
     return {
       quote: anchorLine,
       replacement: isExistingFbLine ? openFb : `${anchorLine}\n\n${openFb}`,
@@ -1271,33 +1314,167 @@ export function synthesizeContextAwareFallbackFix(
   }
 
   // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended)
-  if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && parsedOpts.length === 0)) {
-    const rubricBlock = isYoungerAudience
-      ? `**Scoring Checklist (2 pts):**\n- **2 pts (Got It!):** Names the right rule AND uses a fact or number from the story to explain why.\n- **1 pt (Almost):** Names the rule OR gives a clue from the story, but hasn't connected them yet.\n- **0 pts (Try Again):** Repeats the question without explaining why.`
-      : `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
-    const isPlaceholderScoring = /\bGraded\s+by\s+TA|rubric\s+TBD|scoring\s+guide\b/i.test(
-      anchorLine,
-    );
+  const looksLikeOpenEnded =
+    parsedOpts.length === 0 ||
+    /\b(?:Open[- ]Ended|essay|short[- ]answer|explain\s+in\s+\d+|Graded\s+by)\b/i.test(docMarkdown);
+  if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && looksLikeOpenEnded)) {
+    const rubricBlock = isElementaryAudience
+      ? `**Scoring Checklist (2 pts):**\n- **2 pts (Got It!):** Explains the main idea clearly AND uses a specific detail from the question to tell why.\n- **1 pt (Almost):** Names the main idea OR gives a detail from the question, but hasn't connected them yet.\n- **0 pts (Try Again):** Repeats the question without explaining why.`
+      : wantsPlainLanguage
+        ? `**Scoring Criteria (2 pts):**\n- **Full Credit (2 pts):** Clearly states the main concept, cites a specific detail from the scenario, and explains why it applies.\n- **Partial Credit (1 pt):** Names the right concept OR cites a scenario detail, but leaves the explanation incomplete.\n- **Needs Revision (0 pts):** Restates the prompt without applying the concept or citing evidence.`
+        : `**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Accurately applies the target concept, cites specific evidence from the prompt, and justifies why the conclusion holds.\n- **Partial Credit (1 pt):** Identifies the relevant concept OR cites relevant evidence, but leaves the causal/analytic link incomplete.\n- **Needs Revision (0 pts):** Restates prompt surface features without applying the target concept or supporting evidence.`;
+    const isPlaceholderScoring =
+      /\b(?:Graded\s+by\s+(?:TA|teacher|instructor)|for\s+good\s+effort|rubric\s+TBD|scoring\s+guide\s*:\s*none)\b/i.test(
+        anchorLine,
+      );
     return {
       quote: anchorLine,
       replacement: isPlaceholderScoring ? rubricBlock : `${anchorLine}\n\n${rubricBlock}`,
     };
   }
 
-  // 3. Learning Objective checks (O1..O6)
+  // 2b. Direct Item-Writing Flaw Repairs (IWF-09, P5, IWF-03, IWF-04, CATA-02, NUM-02) — zero meta-blockquotes!
+  if ((checkId === 'IWF-09' || checkId === 'P5') && /\ball\s+of\s+the\s+above\b/i.test(anchorLine)) {
+    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- D. ';
+    const isMarkedKey = /\*\s*$/.test(anchorLine);
+    const otherOpts = parsedOpts.filter((o) => !/\ball\s+of\s+the\s+above\b/i.test(o.text));
+    if (isMarkedKey && otherOpts.length >= 2) {
+      const joined = otherOpts
+        .slice(0, 3)
+        .map((o) => o.text.replace(/[.]+$/, ''))
+        .join('; ');
+      return {
+        quote: anchorLine,
+        replacement: `${optPrefix}${
+          isElementaryAudience || wantsPlainLanguage
+            ? `Combines each key step together (${joined})`
+            : `Integrates each stated condition concurrently (${joined})`
+        } *`,
+      };
+    }
+    const refText = otherOpts[0]?.text?.replace(/[.]+$/, '') || 'the stated variable';
+    return {
+      quote: anchorLine,
+      replacement: `${optPrefix}${
+        isElementaryAudience
+          ? `Changes even when there is no heating, cooling, or change in conditions`
+          : `Applies the opposite relationship to ${refText.charAt(0).toLowerCase()}${refText.slice(1)}`
+      }`,
+    };
+  }
+
+  if (checkId === 'IWF-03' && /\bnone\s+of\s+the\s+above\b/i.test(anchorLine)) {
+    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- D. ';
+    const isMarkedKey = /\*\s*$/.test(anchorLine);
+    return {
+      quote: anchorLine,
+      replacement: `${optPrefix}${
+        isMarkedKey
+          ? 'Applies the target rule directly to the stated scenario constraints *'
+          : 'Confuses the target mechanism with an unrelated surface feature in the prompt'
+      }`,
+    };
+  }
+
+  if (checkId === 'IWF-04' && /^\s*[-*]\s*[A-Ea-e][.:)]/.test(anchorLine)) {
+    const optPrefix = anchorLine.match(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/)?.[0] || '- C. ';
+    const isMarkedKey = /\*\s*$/.test(anchorLine);
+    const body = anchorLine
+      .replace(/^\s*[-*]\s*[A-Ea-e][.:)]\s*/, '')
+      .replace(/\s*\*\s*$/, '')
+      .replace(/\s*(?:,\s*which\b|\s+because\b|\s+so\s+that\b|\s+in\s+order\s+to\b|\s*\([^)]+\)|—).*$/i, '')
+      .trim();
+    const words = body.split(/\s+/);
+    const conciseBody = words.length > 9 ? words.slice(0, 8).join(' ') : body;
+    return {
+      quote: anchorLine,
+      replacement: `${optPrefix}${conciseBody}${isMarkedKey ? ' *' : ''}`,
+    };
+  }
+
+  if (checkId === 'CATA-02' && anchorLine && !/select\s+all\s+that\s+apply/i.test(anchorLine)) {
+    if (/^\s*\|\s*Stem\s*\|/i.test(anchorLine)) {
+      return {
+        quote: anchorLine,
+        replacement: anchorLine.replace(/\s*\|\s*$/, ' (Select all that apply.) |'),
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine} *(Select all that apply.)*`,
+    };
+  }
+
+  if (checkId === 'NUM-02' && anchorLine) {
+    if (/^\s*Answer:/i.test(anchorLine)) {
+      return {
+        quote: anchorLine,
+        replacement: `${anchorLine.trim()} (Prompt: "Round final answer to 1–2 decimal places"; Grading tolerance: ±2%)`,
+      };
+    }
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine} *(Round your final answer to 1–2 decimal places; accepted tolerance ±2%.)*`,
+    };
+  }
+
+  // 3. Learning Objective checks (O1..O6) — preserve single LO prefix & capitalize leading verb!
   if (/^O[1-6]$/.test(checkId) && anchorLine) {
-    const targetVerb = isYoungerAudience ? 'identify and explain' : 'analyze and justify';
-    const cleaned = anchorLine
-      .replace(
-        /\b(?:understand|know\s+about|know|learn\s+about|appreciate|be\s+familiar\s+with)\b/gi,
-        targetVerb,
+    const prefixMatch = anchorLine.match(
+      /^(\s*(?:[-*•]|\d+[.)])?\s*(?:\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)[.:]?\*{0,2}\s*)?)(.*)$/i,
+    );
+    const rawPrefix = prefixMatch ? prefixMatch[1] : '';
+    let body = (prefixMatch ? prefixMatch[2] : anchorLine).trim();
+
+    body = body.replace(
+      /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review|demonstrate)(?:\s+how\s+to)?|this\s+(?:course|module|lesson|workshop|training)\s+(?:covers?|introduces?|teaches?|explores?)(?:\s+how\s+to)?|learners?\s+will\s+be\s+able\s+to)\s+/i,
+      '',
+    );
+
+    const targetVerb = isElementaryAudience
+      ? 'identify and explain'
+      : wantsPlainLanguage
+        ? 'identify and apply'
+        : wantsConcise
+          ? 'evaluate'
+          : 'analyze and justify';
+    body = body.replace(
+      /\b(?:understand|know\s+about|know|learn\s+about|appreciate|be\s+familiar\s+with)\b/gi,
+      targetVerb,
+    );
+
+    // If compound objective (3+ clauses/commas), split cleanly into sub-lettered bullets preserving all clauses!
+    const clauses = body
+      .replace(/[.]+$/, '')
+      .split(
+        /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate)\b)/i,
       )
-      .replace(
-        /\b(?:(?:Instructors?|Teachers?|(?:Staff\s+)?trainers?|Facilitators?)\s+will\s+(?:cover|teach|introduce|demonstrate)|This\s+(?:course|module|lesson|workshop)\s+(?:covers|introduces|explores))\b/gi,
-        '- **LO:** Learners will apply and justify',
-      );
-    if (cleaned !== anchorLine) {
-      return { quote: anchorLine, replacement: cleaned };
+      .map((c) => c.trim())
+      .filter((c) => c.length > 3);
+
+    if (clauses.length >= 3) {
+      const baseTagMatch = rawPrefix.match(/\b(LO[-_\s]?\d+|Objective\s+\d+)\b/i);
+      const baseTag = baseTagMatch ? baseTagMatch[1] : 'LO1';
+      const hasLeadingBullet = /^\s*(?:[-*•]|\d+[.)])\s+/.test(rawPrefix);
+      const splitLines = clauses.map((cl, ci) => {
+        const capClause = cl.charAt(0).toUpperCase() + cl.slice(1);
+        const suffix = String.fromCharCode(97 + ci);
+        const bullet = ci === 0 ? (hasLeadingBullet ? '- ' : '') : '- ';
+        return `${bullet}**${baseTag}${suffix}:** ${capClause}.`;
+      });
+      return { quote: anchorLine, replacement: splitLines.join('\n') };
+    }
+
+    if (wantsConcise) {
+      body = body.replace(/\s+(?:in\s+order\s+to|across\s+diverse)\b.*$/i, '');
+    }
+    if (body.length > 0) {
+      body = `${body.charAt(0).toUpperCase()}${body.slice(1).replace(/[.]+$/, '')}.`;
+      const effectivePrefix = rawPrefix || '- **LO:** ';
+      const candidate = `${effectivePrefix}${body}`;
+      if (candidate !== anchorLine) {
+        return { quote: anchorLine, replacement: candidate };
+      }
     }
   }
 
@@ -1320,14 +1497,16 @@ export function synthesizeContextAwareFallbackFix(
     return { quote: anchorLine, replacement: fixedAlt };
   }
 
-  // Generic concrete fallback preserving anchor line + explicit revision scaffold
+  // Generic concrete fallback preserving anchor line + clean asterisk-free LO hint
   const firstLo = String(linkedLoMarkdown || '')
     .split('\n')
     .find((l) => /\bLO\s*\d|[-*]\s+\S/.test(l));
-  const loHint = firstLo ? firstLo.replace(/^[-*\s]+/, '').trim() : 'the target Learning Objective';
+  const loHint = firstLo
+    ? firstLo.replace(/^[-*\s]+/, '').replace(/\*+/g, '').trim()
+    : 'the target Learning Objective';
   return {
     quote: anchorLine,
-    replacement: `${anchorLine}\n\n> **Suggested Revision (${checkId}${
+    replacement: `${anchorLine}\n\n> **Revision Note (${checkId}${
       steer ? ` · ${steer}` : ''
     }):** Align explicitly to ${loHint} (${
       extraContext?.doneWhen || 'satisfy observable rubric criteria'

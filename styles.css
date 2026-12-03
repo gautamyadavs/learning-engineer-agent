@@ -2217,6 +2217,20 @@ textarea {
   white-space: nowrap;
 }
 
+.linked-checks-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--brand-50);
+  border: 1px solid hsla(214, 72%, 38%, 0.22);
+  color: var(--brand-700);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .score-path-ready {
   margin: 8px 0 10px;
   padding: 8px 11px;
@@ -2303,6 +2317,34 @@ textarea {
   box-shadow: var(--shadow-card-active);
   padding: 12px 14px;
   font-family: var(--font-ui);
+}
+
+.inline-hl-popover__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 9px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.inline-hl-popover__tab {
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-700);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inline-hl-popover__tab.is-active {
+  background: var(--brand-600);
+  border-color: var(--brand-700);
+  color: #ffffff;
 }
 
 .inline-hl-popover__head {

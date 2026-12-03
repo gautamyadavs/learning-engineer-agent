@@ -45,6 +45,9 @@ import {
   runDeterministicAudit,
   generateDeterministicPriorKnowledge,
   convertTokamakCataTableToDropdown,
+  foldCoResolvedFindings,
+  extractAuthorableProseForMetrics,
+  computeUnitBlockBounds,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +56,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.0');
+    assert.equal(rubric.rubric_version, '0.8.1');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -2425,6 +2428,326 @@ Feedback: The answer is 21.0.`;
 function k5SampleStub(): string {
   return '5th grade water cycle evaporation condensation';
 }
+
+describe('Suite 13 · v0.8.1 Round-2 Retake Roundtrip Fixes, Co-Resolved Card Folding & WCAG 2.4.3 Polish', () => {
+  it('P0-1 & P2-2 · Persona 3 (OLI Tokamak CATA -> Dropdown): Recheck preserves multi_input & Ready=true (zero false S3) and extracts Tokamak prose readability', () => {
+    const tokamakQuiz = `## Target Learning Objectives
+- **LO1:** Identify equivalent fractions and reduce ratios to lowest terms.
+
+| CustomElement | MCQ |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | Which fraction is equivalent to 3/5? |
+| Choice1 | 2/5 |
+| Choice2 | 6/10 |
+| Correct | Choice2 |
+| Feedback1 | Multiply numerator and denominator by the same non-zero factor. |
+| Feedback2 | Correct — 3×2 = 6 and 5×2 = 10, preserving the ratio 3/5. |
+
+| CustomElement | CATA |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | Select every fraction equivalent to 1/2: |
+| Choice1 | 2/4 |
+| Choice2 | 3/5 |
+| Choice3 | 5/10 |
+| Correct | Choice1, Choice3 |
+| Feedback1 | 2 is half of 4. |
+| Feedback2 | 3 is more than half of 5. |
+| Feedback3 | 5 is half of 10. |`;
+
+    // P2-2: Readability & word metrics must extract Tokamak Stem/Choice/Feedback prose (gradeLevel !== null)
+    const metrics = extractAuthorableProseForMetrics(tokamakQuiz);
+    assert.ok(metrics.gradeLevel !== null && metrics.gradeLevel >= 1, 'Tokamak prose grade level must not be null');
+    assert.ok(!metrics.proseText.includes('CustomElement'), 'Tokamak schema keys must be excluded from proseText');
+
+    // v1 audit -> apply CATA-01 -> Dropdown table -> v2 Recheck
+    const v1Audit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: tokamakQuiz });
+    const cataFinding = v1Audit.questions[1].findings.find((f: { check: string }) => f.check === 'CATA-01');
+    assert.ok(cataFinding?.replacement?.includes('| CustomElement | Dropdown |'));
+
+    const v2Markdown = tokamakQuiz.replace(cataFinding.quote, cataFinding.replacement);
+    const v2Audit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: v2Markdown });
+    assert.equal(v2Audit.questions[1].rawFormat, 'multi_input');
+    assert.ok(
+      !v2Audit.questions[1].findings.some((f: { check: string }) => f.check === 'S3'),
+      'Converted OLI Tokamak Dropdown table must NEVER trigger false S3 open-ended rubric blocker on Recheck!',
+    );
+
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: v2Audit.questions,
+    });
+    assert.equal(v2Score.ready, true, 'v2 Recheck after CATA -> Dropdown conversion must remain Ready = true!');
+  });
+
+  it('P0-2 & P1-1 · Persona 1 (PLUS Equity Peer-Tutoring Lesson): P4 replacement deletes "None provided" so Recheck passes P4, and Simpler steer stays adult & domain-neutral', () => {
+    const plusLesson = `## Target Learning Objectives
+- **LO1:** Diagnose resource barriers without deficit assumptions during undergraduate peer-tutoring sessions.
+
+## Section 1: Recognizing Structural Access Barriers
+When a student submits a partial problem set, ask open process questions before assuming low effort.
+![image1.png](https://images.pexels.com/photos/4144095/student-laptop.jpg) For the mentor protocol, [click here](https://plus.tutoring.org/handbook).
+
+## Submit and Compare 1 (LO1)
+A tutee says they had to type their code on a phone on the bus because home Wi-Fi was out. Write a 2-sentence supportive response.
+Self-Check Guidance: None provided.`;
+
+    const v1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: plusLesson });
+    const actFindings = v1.results.find((r: { unit: string }) => r.unit === 'act-1')?.findings || [];
+    const p4 = actFindings.find((f: { check: string }) => f.check === 'P4');
+    assert.ok(p4 && !p4.replacement.includes('None provided'), 'P4 replacement must NOT retain "Self-Check Guidance: None provided."');
+
+    const v2Md = plusLesson.replace(p4.quote, p4.replacement);
+    const v2 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: v2Md });
+    const v2ActFindings = v2.results.find((r: { unit: string }) => r.unit === 'act-1')?.findings || [];
+    assert.ok(
+      !v2ActFindings.some((f: { check: string; status: string }) => f.check === 'P4' && f.status === 'revise'),
+      'P4 must pass cleanly on v2 Recheck after applying default P4 fix!',
+    );
+
+    // P1-1: Undergraduate + "Simpler for Learners" steer must NEVER inject "science or math rule" or childish K-5 words
+    const undergradDirective = buildEducatorGoalsDirective(
+      { learnerLevel: 'undergraduate', domain: 'Peer Tutoring & Equity', stakes: 'formative' },
+      'Simpler for Learners',
+      plusLesson,
+    );
+    const steeredP4 = synthesizeContextAwareFallbackFix(plusLesson, '', {
+      checkId: 'P4',
+      targetQuote: 'Self-Check Guidance: None provided.',
+      EDUCATOR_GOALS_DIRECTIVE: undergradDirective,
+      steerInstruction: 'Simpler for Learners',
+    });
+    assert.ok(
+      !steeredP4.replacement.includes('science or math') &&
+        !steeredP4.replacement.includes('Right!') &&
+        !steeredP4.replacement.includes('None provided'),
+      'Adult/Undergraduate Simpler steer must stay domain-neutral, respectful, and replace None provided cleanly',
+    );
+  });
+
+  it('P0-3, P1-1 & P1-2 · Persona 4 (BSN Clinical Sepsis Quiz): Numeric 28.13 never captures "\\nFeedback", and Q1 Numeric steer never leaks Q2 MCQ options or childish K-5 phrasing', () => {
+    const clinicalQuiz = `## Target Learning Objectives
+- **LO1:** Calculate weight-based IV infusion rates (mL/hr) and prioritize Hour-1 sepsis bundle actions.
+
+### Q1 (LO1 · Numeric Input)
+A 75 kg septic shock patient is ordered norepinephrine 0.05 mcg/kg/min (concentration 4 mg in 500 mL D5W). Calculate the IV pump rate in mL/hr.
+Answer: 28.13
+Feedback: The answer is 28.13.
+
+### Q2 (LO1 · Formative MCQ)
+Blood culture sensitivity results are still pending while MAP is 52 mmHg. Which action is appropriate?
+- A. Wait 4 hours for final blood culture sensitivity results
+- B. Start norepinephrine titration immediately to target MAP >= 65 mmHg *
+- C. Hold all IV fluids
+Feedback: Correct / Incorrect.`;
+
+    const audit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: clinicalQuiz });
+    const fbN1 = audit.questions[0].findings.find((f: { check: string }) => f.check === 'FB-N1');
+    assert.ok(fbN1?.replacement.includes('28.13'));
+    assert.ok(
+      !fbN1.replacement.includes('28.13\nFeedback') && !fbN1.replacement.includes('28.13 Feedback'),
+      'P0-3: Numeric scalar parser must NEVER swallow "\\nFeedback" from the next line!',
+    );
+
+    // P1-2: computeUnitBlockBounds for q1 must NOT include Q2's options!
+    const q1RangeIdx = clinicalQuiz.indexOf('Feedback: The answer is 28.13.');
+    const q1Bounds = computeUnitBlockBounds(clinicalQuiz, 'q1 Q1 (LO1 · Numeric Input)', {
+      start: q1RangeIdx,
+      end: q1RangeIdx + 'Feedback: The answer is 28.13.'.length,
+    });
+    const q1Slice = clinicalQuiz.slice(q1Bounds.sliceStart, q1Bounds.sliceEnd);
+    assert.ok(!q1Slice.includes('Wait 4 hours'), 'P1-2: Q1 slice must strictly stop before ### Q2!');
+
+    // P1-1 + P1-2: Grad/Clinical "Simpler for Learners" steer on FB-N1 must produce numeric setup, zero Q2 options, zero "Right!"
+    const clinicalDirective = buildEducatorGoalsDirective(
+      { learnerLevel: 'grad_clinical', domain: 'BSN Sepsis', stakes: 'formative' },
+      'Simpler for Learners',
+      q1Slice,
+    );
+    const steeredNum = synthesizeContextAwareFallbackFix(q1Slice, '', {
+      checkId: 'FB-N1',
+      targetQuote: 'Feedback: The answer is 28.13.',
+      EDUCATOR_GOALS_DIRECTIVE: clinicalDirective,
+      steerInstruction: 'Simpler for Learners',
+    });
+    assert.ok(steeredNum.replacement.includes('28.13'));
+    assert.ok(
+      !steeredNum.replacement.includes('Wait 4 hours') && !steeredNum.replacement.includes('Right!'),
+      'Clinical Numeric FB-N1 steer must never pull Q2 MCQ options or K-5 "Right!" wording',
+    );
+  });
+
+  it('P0-4 & P1-3 · Persona 5 (Workforce L&D Compound + Instructor LO): preserves all 4 clauses as sub-bullets, folds O1 into O3, passes v2 Recheck, and avoids double LO prefixes', () => {
+    const clinicLos = `## Outpatient Clinic Front-Desk AI Safety (15-Minute Huddle)
+- **LO1:** Understand patient privacy rules when using clinic AI drafting tools.
+- **LO2:** Staff trainers will cover how to spot hallucinated appointment policies, rewrite patient emails, configure EHR API webhooks, and audit server logs.`;
+
+    const v1 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: clinicLos });
+    const rawBuilt = v1.results.flatMap((r: { unit: string; findings: Array<Record<string, unknown>> }, ui: number) =>
+      (r.findings || [])
+        .filter((f) => f.status !== 'not_applicable' && f.status !== 'meets')
+        .map((f, fi) => ({ id: `f-${ui}-${fi}`, unit: r.unit, ...f })),
+    );
+    const folded = foldCoResolvedFindings(rawBuilt);
+    const lo2Cards = folded.filter((f: { unit: string }) => f.unit === 'lo-2');
+    assert.equal(lo2Cards.length, 1, 'O1 and O3 on the same LO2 quote must fold into 1 actionable card!');
+    assert.equal(lo2Cards[0].check, 'O3');
+    assert.equal(lo2Cards[0].linkedChecks.length, 1);
+    assert.equal(lo2Cards[0].linkedChecks[0].check, 'O1');
+
+    // Verify all 4 clauses are preserved as LO2a..LO2d bullets and pass v2 Recheck!
+    const o3Rep = String(lo2Cards[0].replacement);
+    assert.ok(
+      o3Rep.includes('LO2a') &&
+        o3Rep.includes('LO2b') &&
+        o3Rep.includes('LO2c') &&
+        o3Rep.includes('LO2d') &&
+        o3Rep.toLowerCase().includes('audit server logs'),
+      'P0-4: O3 split must preserve all 4 clauses as sub-lettered bullets instead of dropping clauses 2..4!',
+    );
+
+    const o2Card = folded.find((f: { unit: string; check: string }) => f.unit === 'lo-1' && f.check === 'O2');
+    const v2Los = clinicLos
+      .replace(String(o2Card.quote), String(o2Card.replacement))
+      .replace(String(lo2Cards[0].quote), o3Rep);
+    const v2 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: v2Los });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2.expectedUnitsByType,
+      unitResults: v2.results,
+    });
+    assert.equal(v2Score.displayScore, 94, 'v2 Recheck after applying O2 + folded O3 must reach 94/94 visible Ready!');
+    assert.equal(v2Score.ready, true);
+
+    // P1-3: Steer on LO1 & LO2 must never double-prefix "**LO2:** - **LO:**" or lowercase leading verb
+    const steeredLo1 = synthesizeContextAwareFallbackFix(clinicLos, '', {
+      checkId: 'O2',
+      targetQuote: '**LO1:** Understand patient privacy rules when using clinic AI drafting tools.',
+      steerInstruction: 'Simpler for Learners',
+    });
+    assert.ok(
+      !steeredLo1.replacement.includes('- **LO:**') &&
+        /\*\*LO1:\*\*\s+[A-Z]/.test(steeredLo1.replacement),
+      `Expected capitalized verb and single LO1 prefix, got: ${steeredLo1.replacement}`,
+    );
+  });
+
+  it('P1-2, P1-4 & P1-5 · Persona 2 (5th-Grade Water Cycle Exit Ticket): folds 12+ noisy satellite cards down to 4 1-to-1 cards, isolates Q2 open-ended fixes from Q1 MCQ options, and fixes IWF-09 directly', () => {
+    const k5Quiz = `## Learning Objectives
+- **LO1:** Explain how sunlight warms liquid water to evaporate and cooling air forms clouds in the 5th-grade water cycle.
+
+### Question 1 (LO1 · Formative MCQ)
+Where does puddle water go on a sunny afternoon?
+- A. It disappears into nothing
+- B. Sunlight warms the liquid water into invisible water vapor gas *
+- C. It turns straight into solid rock
+- D. All of the above
+Feedback: Correct / Incorrect.
+
+### Question 2 (LO1 · Open-Ended)
+Explain in 2 sentences why tiny water droplets form on the outside of an icy cup on a humid summer day.
+Scoring: Graded by teacher for good effort.`;
+
+    const v1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: k5Quiz });
+    const rawList = [
+      ...v1.results.flatMap((u: { unit: string; findings: Array<Record<string, unknown>> }) =>
+        u.findings.filter((f) => f.status !== 'not_applicable' && f.status !== 'meets').map((f) => ({ unit: u.unit, ...f })),
+      ),
+      ...v1.questions.flatMap((q: { id: string; findings: Array<Record<string, unknown>> }) =>
+        q.findings.filter((f) => f.status !== 'not_applicable' && f.status !== 'meets').map((f) => ({ unit: q.id, ...f })),
+      ),
+    ].map((x, idx) => ({ id: `f-${idx + 1}`, ...x }));
+
+    assert.equal(rawList.length, 12, `Expected 12 raw check findings before folding, got ${rawList.length}`);
+    const consolidated = foldCoResolvedFindings(rawList);
+    assert.equal(
+      consolidated.length,
+      4,
+      `P1-5: Co-resolved folding must reduce 12 noisy satellite cards to 4 focused 1-to-1 cards (got ${consolidated.length})`,
+    );
+
+    // Verify computeTrackScore() still evaluates 100% of underlying checks unchanged!
+    const score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v1.expectedUnitsByType,
+      unitResults: v1.results,
+      questions: v1.questions,
+    });
+    assert.equal(score.ready, false, 'Unrubriced Q2 S3 still blocks Ready identically');
+
+    // P1-2: Q2 slice must NOT contain Q1's puddle choices, so Q2 S3 & FB-O1 produce 5th-grade checklist/self-check!
+    const q2Bounds = computeUnitBlockBounds(k5Quiz, 'q2 Question 2 (LO1 · Open-Ended)', null);
+    const q2Slice = k5Quiz.slice(q2Bounds.sliceStart, q2Bounds.sliceEnd);
+    assert.ok(!q2Slice.includes('puddle'), 'Q2 slice must strictly exclude Question 1');
+
+    const k5Directive = buildEducatorGoalsDirective(
+      { learnerLevel: 'k5_elementary', domain: '5th-Grade Water Cycle', stakes: 'formative' },
+      '',
+      k5Quiz,
+    );
+    const q2S3Fix = synthesizeContextAwareFallbackFix(q2Slice, '', {
+      checkId: 'S3',
+      targetQuote: 'Scoring: Graded by teacher for good effort.',
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+    assert.ok(
+      q2S3Fix.replacement.includes('Scoring Checklist (2 pts)') &&
+        !q2S3Fix.replacement.includes('Revision Note') &&
+        !q2S3Fix.replacement.includes('LO1:**'),
+      'Q2 S3 must generate a drop-in 5th-grade Scoring Checklist replacing Graded by teacher for good effort',
+    );
+
+    // P1-4: Unmarked "- D. All of the above" on Q1 must get a direct option replacement, never a blockquote note!
+    const q1Bounds = computeUnitBlockBounds(k5Quiz, 'q1 Question 1 (LO1 · Formative MCQ)', null);
+    const q1Slice = k5Quiz.slice(q1Bounds.sliceStart, q1Bounds.sliceEnd);
+    const iwf09Fix = synthesizeContextAwareFallbackFix(q1Slice, '', {
+      checkId: 'IWF-09',
+      targetQuote: '- D. All of the above',
+      EDUCATOR_GOALS_DIRECTIVE: k5Directive,
+    });
+    assert.ok(
+      iwf09Fix.replacement.startsWith('- D.') &&
+        !iwf09Fix.replacement.toLowerCase().includes('all of the above') &&
+        !iwf09Fix.replacement.includes('> **'),
+      `Expected clean drop-in distractor replacement for IWF-09, got: ${iwf09Fix.replacement}`,
+    );
+  });
+
+  it('P1-6 & P2-1 · WCAG 2.4.3 static verification: KLI KCs & PK focus descriptors, multi-check popover tabs, and Tab focus cycling active in web/app.js', () => {
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const cssText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+
+    assert.ok(
+      appJsText.includes('pkDeleteId') &&
+        appJsText.includes('kcChoice') &&
+        appJsText.includes('practiceMins'),
+      'captureRailFocusDescriptor/restoreRailFocusDescriptor must cover PK and KLI KC controls',
+    );
+    assert.ok(
+      appJsText.includes('data-popover-switch') &&
+        appJsText.includes('inline-hl-popover__tabs') &&
+        appJsText.includes('els.inlineHlPopover.contains(document.activeElement)'),
+      '#inline-hl-popover must include multi-check pill switching and Tab focus cycling',
+    );
+    assert.ok(
+      /\.inline-hl-popover__tab\s*\{[\s\S]*?min-height:\s*28px/.test(cssText) &&
+        cssText.includes('.linked-checks-pill'),
+      'styles.css must define .linked-checks-pill and >= 28px .inline-hl-popover__tab targets',
+    );
+  });
+});
+
 
 
 

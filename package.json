@@ -1,9 +1,9 @@
 {
   "name": "learning-engineer-agent",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
-  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.8.0 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), Pedagogical Goals & Audience calibration, Steer Chips, Inline Highlight Quick-Popover, All-4-Track KLI KCs & DataShop CSV exporter, OLI Tokamak CustomElement & Torus 3F+3S alignment, and WCAG 2.2 AA compliance",
+  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.8.1 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), Co-Resolved Sibling Card Consolidation, Roundtrip Recheck Verification, Pedagogical Goals & Audience calibration, Steer Chips, Multi-Check Inline Popover, All-4-Track KLI KCs & DataShop CSV exporter, and WCAG 2.2 AA compliance",
   "scripts": {
     "sync:web": "node scripts/sync-browser-scorer.mjs",
     "set-passcode": "node scripts/set-passcode.mjs",

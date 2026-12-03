@@ -1,5 +1,5 @@
 /**
- * Public configuration for the Learning Engineer (LE) Agent Annotation Studio (`v0.8.0`).
+ * Public configuration for the Learning Engineer (LE) Agent Annotation Studio (`v0.8.1`).
  *
  * SECURITY NOTES:
  * 1. NEVER place a raw LLM API key (`GEMINI_API_KEY`, `LLM_API_KEY`) or plaintext passcode here!
@@ -10,7 +10,7 @@
  *    into `DEFAULT_PROXY_URL` below.
  */
 export const LE_CONFIG = {
-  RUBRIC_VERSION: '0.8.0',
+  RUBRIC_VERSION: '0.8.1',
   MAX_FREE_PILOT_FIXES: 20,
   ACCESS_GATE: {
     ENABLED: true,

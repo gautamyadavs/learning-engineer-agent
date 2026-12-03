@@ -167,7 +167,10 @@ function analyzeObjectivesTrack(docMarkdown) {
   for (const b of leafBlocks) {
     const met = [];
     const findings = [];
-    const cleanBody = b.text.replace(/^\*{0,2}(?:LO[-_\s]?\d+|Objective\s+\d+)[.:]?\*{0,2}\s*/i, '');
+    const cleanBody = b.text.replace(
+      /^\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)[.:]?\*{0,2}\s*/i,
+      '',
+    );
 
     // O1: Learner-centered framing
     if (INSTRUCTOR_FRAMING_REGEX.test(b.text)) {
@@ -201,7 +204,7 @@ function analyzeObjectivesTrack(docMarkdown) {
     // O2: Observable Bloom's action verb (flag both unobservable mental-state verbs AND verb-less topic/noun stubs!)
     const unobs = UNOBSERVABLE_VERB_MAP.find((u) => u.regex.test(cleanBody));
     const hasObservableVerb =
-      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b/i.test(
+      /\b(?:interpret|diagnose|classify|construct|compute|calculate|evaluate|analyze|analyse|design|implement|trace|compare|contrast|justify|explain|identify|distinguish|formulate|derive|apply|write|rewrite|configure|build|create|critique|select|predict|model|verify|debug|demonstrate|summarize|define|sequence|rank|order|solve|assess|audit|communicate|uphold|document|escalate|obtain|map|translate|specify|check|test|estimate|refactor|recognize|reduce|prioritize|spot|redact)\b/i.test(
         cleanBody,
       );
     const bodyWordCount = (cleanBody.match(/[A-Za-z]{2,}/g) || []).length;
@@ -237,19 +240,59 @@ function analyzeObjectivesTrack(docMarkdown) {
     const isCoupledPair = /\b(?:select|identify|evaluate)\s+and\s+(?:justify|explain)\b/i.test(cleanBody);
 
     if (!isUdlOr && !isCoupledPair && (matchedVerbs.length >= 3 || commaCount >= 3)) {
-      const baseForSplit = cleanBody.replace(
-        /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review)(?:\s+how\s+to)?\s*)/i,
-        '',
+      let baseForSplit = cleanBody
+        .replace(
+          /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review)(?:\s+how\s+to)?|this\s+(?:course|module|workshop|training)\s+(?:covers?|introduces?|teaches?)(?:\s+how\s+to)?|cover\s+how\s+to|teach\s+(?:students|learners|staff)(?:\s+how\s+to)?)\s*/i,
+          '',
+        )
+        .replace(/[.]+$/, '')
+        .trim();
+      for (const u of UNOBSERVABLE_VERB_MAP) {
+        if (u.regex.test(baseForSplit)) {
+          baseForSplit = baseForSplit.replace(u.regex, u.suggest);
+        }
+      }
+      const rawClauses = baseForSplit
+        .split(
+          /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate)\b)/i,
+        )
+        .map((c) => c.trim().replace(/[.]+$/, ''))
+        .filter((c) => c.length > 3);
+
+      const loPrefixMatch = b.text.match(
+        /^(\*{0,2}(LO[-_\s]?\d+|Objective\s+\d+)([.:]?)\*{0,2})\s*/i,
       );
-      const firstClause = baseForSplit.split(/,\s*(?:and\s+)?|\s+and\s+(?=design|write|create|build|audit|configure)/i)[0];
-      const capFirst = firstClause.trim().charAt(0).toUpperCase() + firstClause.trim().slice(1);
+      const hasBulletInRaw = /^(?:[-*•]|\d+[.)])\s+/.test(b.rawLine);
+      let multiSplitReplacement = '';
+      if (rawClauses.length >= 2) {
+        const baseTag = loPrefixMatch ? loPrefixMatch[2] : 'LO';
+        const punct = loPrefixMatch ? loPrefixMatch[3] || ':' : ':';
+        const useBold = loPrefixMatch ? loPrefixMatch[1].startsWith('**') : true;
+        multiSplitReplacement = rawClauses
+          .map((cl, ci) => {
+            const capClause = cl.charAt(0).toUpperCase() + cl.slice(1);
+            const suffix = String.fromCharCode(97 + ci);
+            const tagStr = useBold
+              ? `**${baseTag}${suffix}${punct}**`
+              : `${baseTag}${suffix}${punct}`;
+            if (ci === 0) {
+              return `${tagStr} ${capClause}.`;
+            }
+            return `${hasBulletInRaw ? '- ' : ''}${tagStr} ${capClause}.`;
+          })
+          .join('\n');
+      } else {
+        const capFirst = baseForSplit.charAt(0).toUpperCase() + baseForSplit.slice(1);
+        multiSplitReplacement = b.text.replace(cleanBody, `${capFirst}.`);
+      }
+
       findings.push({
         check: 'O3',
         status: 'revise',
         quote: b.text,
         principle: 'O3 · Specific content & single-target granularity',
         reason: `Bundles multiple separable capabilities (${matchedVerbs.slice(0, 4).join(', ')}) into a single objective, making alignment and scoring ambiguous when a learner masters one part but not the others (LLSS2 s.43–52). Split into focused leaf objectives.`,
-        replacement: b.text.replace(cleanBody, `${capFirst}.`),
+        replacement: multiSplitReplacement,
       });
     } else {
       met.push('O3');
@@ -495,7 +538,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     const firstLine = chunk.trim().split('\n')[0].replace(/^#{1,4}\s*/, '').trim();
     const tkAnchor = tokamakAnchors[idx] || null;
     const anchorQuote = tkAnchor ? tkAnchor.headerRow : firstLine;
-    const fmt = detectQuestionFormat(chunk);
+    const fmt = tkAnchor?.tq?.normalizedFormat || detectQuestionFormat(chunk);
     const role = /\bsummative|exam|final|graded\b/i.test(chunk) ? 'summative' : 'formative';
     const hasLoTag = tkAnchor ? tkAnchor.hasLo : /\bLO[-_\s]?\d+\b/i.test(firstLine);
     if (!hasLoTag) {
@@ -699,7 +742,13 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
 function detectQuestionFormat(chunk) {
   const firstLine = chunk.trim().split('\n')[0];
   const hasLetterChoices = /^\s*[-*]\s*[A-E][.:)]/m.test(chunk);
-  if (/\bLBD_TAF\b|\bYes\s+or\s+No\s+if\s+the\s+row\b/i.test(chunk)) return 'multi_input';
+  if (
+    /\bLBD_TAF\b|\bYes\s+or\s+No\s+if\s+the\s+row\b|\bDropdown\s*\/\s*Multi-Input\b|\[dropdown\d+\]/i.test(
+      chunk,
+    )
+  ) {
+    return 'multi_input';
+  }
   if (/\[[x\s]\]|\bCheck\s+All\s+That\s+Apply\b|\bSelect\s+all\s+that\s+apply\b|\bCATA\b|\bSATA\b/i.test(chunk)) {
     return 'cata';
   }
@@ -1118,7 +1167,8 @@ function evaluateNumericChunk(chunk, fallbackQuote, qMet, qFindings) {
   const isSampleResidualNum = /\b2\.5\s*\(\s*3\.3\s*\)|\b1\.35\b/.test(chunk);
   const ansQuote = chunk.match(/Answer:\s*[^\n]+/i)?.[0] || fallbackQuote;
   const parsedAnsScalar =
-    chunk.match(/Answer:\s*([-+]?\d+(?:\.\d+)?(?:\s*[a-zA-Z%/]+)?)/i)?.[1]?.trim() || 'the target value';
+    chunk.match(/Answer:[ \t]*([-+]?\d+(?:\.\d+)?(?:[ \t]*[a-zA-Z%/]+)?)/i)?.[1]?.trim() ||
+    'the target value';
 
   if (!/\bround|decimal\s+places|significant\s+figures|tolerance|\±|\+\/-/i.test(chunk)) {
     qFindings.push({
@@ -1705,7 +1755,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
             'Open "Submit and Compare" explanation prompt omits self-check criteria or an exemplar response, leaving learners unable to calibrate their reasoning (Sadler, 1989; Hattie & Timperley, 2007; CP-06).',
           replacement: isBayesSelfCheck
             ? 'Self-Check Criteria: Verify your explanation (1) compares the small group of true cases (~5 per 1,000) against the ~50 false positives from the 995 healthy patients, and (2) explains why ~50 false positives outnumber 5 true positives (~9% true-positive share).'
-            : `${missingSelfCheckLine.trim()}\nSelf-Check Criteria: Verify your response (1) names the governing concept or process from this section, (2) cites specific evidence from the scenario, and (3) explains how changing the key condition changes the outcome.`,
+            : 'Self-Check Criteria: Verify your response (1) names the governing concept or process from this section, (2) cites specific evidence from the scenario, and (3) explains how changing the key condition changes the outcome.',
         });
       } else {
         pMet.push('P4');
@@ -1881,7 +1931,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.1 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -2158,7 +2208,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.8.0 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.8.1 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -2323,3 +2373,299 @@ export function generateDeterministicPriorKnowledge({
 
   return candidates.slice(0, 8);
 }
+
+/**
+ * Co-Resolved Satellite Card Folding (`v0.8.1` · P1-5):
+ * Consolidates redundant satellite checks onto the single primary card whose rewrite
+ * resolves all of them together, preventing card overload and duplicate credit spend
+ * while leaving `auditPayload` and `computeTrackScore()` 100% untouched.
+ */
+export function foldCoResolvedFindings(builtFindings = []) {
+  const absorbedIds = new Set();
+  const byId = new Map(builtFindings.map((f) => [f.id, { ...f, linkedChecks: [] }]));
+  const items = Array.from(byId.values());
+
+  const tryAbsorb = (primary, predicate) => {
+    for (const cand of items) {
+      if (cand.id === primary.id || absorbedIds.has(cand.id)) continue;
+      if (predicate(cand)) {
+        absorbedIds.add(cand.id);
+        primary.linkedChecks.push({
+          id: cand.id,
+          check: cand.check,
+          unit: cand.unit,
+          status: cand.status,
+          checkPoints: cand.checkPoints || 0,
+          title: cand.title || cand.check,
+        });
+      }
+    }
+  };
+
+  for (const f of items) {
+    if (absorbedIds.has(f.id)) continue;
+    if (f.check === 'FB-M1') {
+      tryAbsorb(
+        f,
+        (c) =>
+          c.unit === f.unit &&
+          (c.check === 'FB-M2' || c.check === 'FB-M3') &&
+          !c.replacement &&
+          (!c.quote || c.quote === f.quote),
+      );
+    } else if (f.check === 'FB-N1') {
+      tryAbsorb(
+        f,
+        (c) =>
+          c.unit === f.unit &&
+          c.check === 'FB-N2' &&
+          !c.replacement &&
+          (!c.quote || c.quote === f.quote),
+      );
+    } else if (f.check === 'S3') {
+      tryAbsorb(
+        f,
+        (c) =>
+          !c.replacement &&
+          ((c.unit === f.unit && /^OE-0[678]$/.test(c.check)) ||
+            (c.unit === `p-${f.unit}` && c.check === 'A5' && c.status === 'unverified' && !c.quote)),
+      );
+    } else if (f.check === 'FB-O1') {
+      tryAbsorb(
+        f,
+        (c) =>
+          c.unit === f.unit &&
+          (c.check === 'FB-O2' || c.check === 'FB-O3') &&
+          !c.replacement &&
+          !c.quote,
+      );
+    } else if (f.check === 'FB-R1') {
+      tryAbsorb(
+        f,
+        (c) => c.unit === f.unit && c.check === 'FB-R2' && !c.replacement && !c.quote,
+      );
+    } else if (f.check === 'CATA-01') {
+      tryAbsorb(
+        f,
+        (c) =>
+          c.unit === f.unit &&
+          c.check === 'CATA-02' &&
+          !c.replacement &&
+          (!c.quote || c.quote === f.quote || Boolean(f.quote && f.quote.includes(c.quote))),
+      );
+    } else if (f.check === 'O3' && f.replacement) {
+      tryAbsorb(
+        f,
+        (c) =>
+          c.unit === f.unit &&
+          (c.check === 'O1' || c.check === 'O2') &&
+          c.quote === f.quote,
+      );
+    }
+  }
+
+  return items.filter((f) => !absorbedIds.has(f.id));
+}
+
+function countEnglishSyllables(word) {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return 1;
+  if (clean.length <= 3) return 1;
+  const stripped = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
+  const groups = stripped.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, groups ? groups.length : 1);
+}
+
+/**
+ * Extracts learner-facing prose from both standard Markdown AND CMU OLI Tokamak
+ * `| CustomElement |` key-value tables (`v0.8.1` · P2-2), excluding schema keys
+ * (`CustomElement`, `Choice1`, `dropdown1-Correct`, etc.) from word counts and
+ * Flesch-Kincaid grade estimates.
+ */
+export function extractAuthorableProseForMetrics(markdown = '') {
+  const raw = String(markdown || '').replace(/```[\s\S]*?```/g, ' ');
+  const lines = raw.split('\n');
+  const proseSegments = [];
+  let inTokamakTable = false;
+
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) {
+      inTokamakTable = false;
+      continue;
+    }
+    if (/^\|\s*CustomElement\s*\|/i.test(t)) {
+      inTokamakTable = true;
+      continue;
+    }
+    if (/^\|[\s\-:|]+\|$/.test(t)) {
+      continue;
+    }
+    if (inTokamakTable && /^\|.*\|$/.test(t)) {
+      const cells = t
+        .replace(/^\||\|$/g, '')
+        .split('|')
+        .map((c) => c.trim());
+      if (cells.length >= 2) {
+        const key = cells[0];
+        const val = cells.slice(1).join(' ').replace(/\[dropdown\d+\]/gi, '').trim();
+        if (
+          val &&
+          /^(?:Stem|Choice\d+|Feedback\d*|Correct_Feedback|Incorrect_Feedback|Hint|dropdown\d+-Feedback\d*)$/i.test(
+            key,
+          )
+        ) {
+          proseSegments.push(/[.!?]$/.test(val) ? val : `${val}.`);
+        }
+      }
+      continue;
+    }
+    inTokamakTable = false;
+    if (/^\|.*\|$/.test(t)) {
+      const rowText = t
+        .replace(/^\||\|$/g, '')
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .join('. ');
+      if (rowText) proseSegments.push(`${rowText}.`);
+      continue;
+    }
+    proseSegments.push(t);
+  }
+
+  const proseText = proseSegments
+    .join('\n')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_>`~]/g, ' ');
+
+  const wordTokens = proseText.match(/[A-Za-z0-9]+/g) || [];
+  const alphaWords = proseText.match(/[A-Za-z]{2,}/g) || [];
+  let gradeLevel = null;
+  if (alphaWords.length >= 10) {
+    const sentences = Math.max(
+      1,
+      (proseText.match(/[.!?]+(?:\s|$)|\n+/g) || []).filter(Boolean).length,
+    );
+    const syllables = alphaWords.reduce((acc, w) => acc + countEnglishSyllables(w), 0);
+    const fk = 0.39 * (alphaWords.length / sentences) + 11.8 * (syllables / alphaWords.length) - 15.59;
+    gradeLevel = Math.max(1, Math.min(18, Number(fk.toFixed(1))));
+  }
+
+  return {
+    proseText,
+    wordCount: wordTokens.length,
+    gradeLevel,
+  };
+}
+
+/**
+ * Strictly bounds `[sliceStart, sliceEnd]` to the target Question (`### Q...` or
+ * Tokamak `| CustomElement |`), Objective (`LO...`), or Activity block (`v0.8.1` · P1-2),
+ * preventing cross-question option/feedback bleed even when `range` is present.
+ */
+export function computeUnitBlockBounds(docMarkdown = '', unitRaw = '', range = null) {
+  const text = String(docMarkdown || '');
+  if (!text.trim()) {
+    return { sliceStart: 0, sliceEnd: 0, fallbackRange: null, fallbackQuote: '' };
+  }
+
+  let blockStart = 0;
+  let blockEnd = text.length;
+  let hasExplicitBounds = false;
+
+  const qMatch = /\b(?:p-)?q(?:uestion)?[-_\s]*(\d+)\b/i.exec(unitRaw);
+  const loMatch = /\blo[-_\s]*(\d+[a-z]?)\b/i.exec(unitRaw);
+  const actMatch = /\b(?:act|lbd|digt)[-_\s]*(\d+)\b/i.exec(unitRaw);
+
+  if (qMatch) {
+    const qNum = Number(qMatch[1]);
+    const qHeaderRe = new RegExp(
+      `(?:^|\\n)(?:#{1,4}\\s*|\\*\\*\\s*)?(?:Question|Item|OE|Q)\\s*${qNum}\\b`,
+      'i',
+    );
+    const m = qHeaderRe.exec(text);
+    if (m) {
+      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
+      const after = text.slice(blockStart + 4);
+      const nextHeader = /\n(?:#{1,4}\s+|\*\*(?:Question|Item|OE|Q)\s*\d+\b|---+\s*\n)/i.exec(after);
+      blockEnd = nextHeader ? blockStart + 4 + nextHeader.index : text.length;
+      hasExplicitBounds = true;
+    } else {
+      const tokamakRe =
+        /\|\s*CustomElement\s*\|[\s\S]*?(?=\n\s*\n\s*\|\s*CustomElement\s*\||\n#{1,4}\s|$)/gi;
+      const tables = Array.from(text.matchAll(tokamakRe));
+      const chosenTbl = tables[Math.max(0, qNum - 1)];
+      if (chosenTbl && typeof chosenTbl.index === 'number') {
+        blockStart = chosenTbl.index;
+        blockEnd = chosenTbl.index + chosenTbl[0].length;
+        hasExplicitBounds = true;
+      }
+    }
+  } else if (loMatch) {
+    const loToken = loMatch[1];
+    const loRe = new RegExp(`(?:^|\\n)[^\\n]*\\bLO[-_\\s]*${loToken}\\b[^\\n]*`, 'i');
+    const m = loRe.exec(text);
+    if (m) {
+      blockStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
+      blockEnd = m.index + m[0].length;
+      hasExplicitBounds = true;
+    }
+  } else if (actMatch) {
+    const actRe =
+      /(?:^|\n)(?:#{1,4}\s*|\*\*\s*)?(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Activity|Practice)\b/gi;
+    const targetIdx = Math.max(0, Number(actMatch[1]) - 1);
+    const matches = Array.from(text.matchAll(actRe));
+    const chosen = matches[targetIdx] || matches[0];
+    if (chosen && typeof chosen.index === 'number') {
+      blockStart = chosen.index + (chosen[0].startsWith('\n') ? 1 : 0);
+      const after = text.slice(blockStart + 8);
+      const nextSec = /\n(?:#{1,4}\s+|---+\s*\n)/.exec(after);
+      blockEnd = nextSec ? blockStart + 8 + nextSec.index : text.length;
+      hasExplicitBounds = true;
+    }
+  }
+
+  if (range && range.end > range.start) {
+    const minBound = hasExplicitBounds && range.start >= blockStart && range.end <= blockEnd ? blockStart : 0;
+    const maxBound =
+      hasExplicitBounds && range.start >= blockStart && range.end <= blockEnd ? blockEnd : text.length;
+
+    let sliceStart = Math.max(minBound, range.start - 650);
+    if (sliceStart > minBound) {
+      const prevNl = text.lastIndexOf('\n', sliceStart);
+      sliceStart = prevNl === -1 ? minBound : Math.max(minBound, prevNl + 1);
+    }
+    let sliceEnd = Math.min(maxBound, range.end + 750);
+    if (sliceEnd < maxBound) {
+      const nextNl = text.indexOf('\n', sliceEnd);
+      sliceEnd = nextNl === -1 ? maxBound : Math.min(maxBound, nextNl);
+    }
+    return {
+      sliceStart,
+      sliceEnd,
+      fallbackRange: range,
+      fallbackQuote: text.slice(range.start, range.end),
+    };
+  }
+
+  const sub = text.slice(blockStart, blockEnd);
+  const lines = sub.split('\n');
+  let cursor = blockStart;
+  let lastLineRange = null;
+  for (const line of lines) {
+    if (line.trim().length > 0) {
+      lastLineRange = { start: cursor, end: cursor + line.length };
+    }
+    cursor += line.length + 1;
+  }
+
+  return {
+    sliceStart: blockStart,
+    sliceEnd: hasExplicitBounds ? blockEnd : Math.min(text.length, blockStart + 1200),
+    fallbackRange: lastLineRange,
+    fallbackQuote: lastLineRange ? text.slice(lastLineRange.start, lastLineRange.end) : '',
+  };
+}
+
