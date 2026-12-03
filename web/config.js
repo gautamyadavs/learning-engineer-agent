@@ -10,7 +10,7 @@
  *    into `DEFAULT_PROXY_URL` below.
  */
 export const LE_CONFIG = {
-  RUBRIC_VERSION: '0.7.0',
+  RUBRIC_VERSION: '0.7.1',
   MAX_FREE_PILOT_FIXES: 20,
   ACCESS_GATE: {
     ENABLED: true,

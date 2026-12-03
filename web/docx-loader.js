@@ -1,7 +1,8 @@
 /**
- * Zero-dependency browser file reader supporting `.md`, `.txt`, `.html`, `.json`,
- * and Microsoft Word `.docx` (via native browser `DecompressionStream('deflate-raw')`
- * reading `word/document.xml` — zero external CDN dependencies or server uploads!).
+ * Zero-dependency browser & Node file reader supporting `.md`, `.txt`, `.html`, `.json`,
+ * and Microsoft Word `.docx` (via native `DecompressionStream('deflate-raw')` reading
+ * `word/document.xml` — preserving Word `<w:tbl>` tables such as CMU OLI Tokamak
+ * `| CustomElement | MCQ / Dropdown / CATA / Matching / Notebook |` authoring tables!).
  */
 
 export async function extractMarkdownFromFile(file) {
@@ -60,6 +61,103 @@ export function htmlToCleanMarkdown(html) {
     .trim();
 }
 
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function extractRunsTextFromParagraphXml(pXml) {
+  const texts = [];
+  const tRegex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
+  let m;
+  while ((m = tRegex.exec(pXml)) !== null) {
+    texts.push(decodeXmlEntities(m[1]));
+  }
+  return texts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Converts `word/document.xml` from a `.docx` archive into clean GitHub-Flavored Markdown,
+ * preserving both headings/lists (`<w:p>`) AND Word tables (`<w:tbl>`) in exact document order
+ * so CMU OLI Tokamak Google Docs exports (`| CustomElement | MCQ |`) and analytic rubrics stay intact.
+ */
+export function docxXmlToCleanMarkdown(xmlText, fallbackTitle = 'Uploaded Document') {
+  const bodyMatch = /<w:body(?:\s[^>]*)?>([\s\S]*?)<\/w:body>/.exec(String(xmlText || ''));
+  const bodyXml = bodyMatch ? bodyMatch[1] : String(xmlText || '');
+
+  // Tokenize top-level <w:tbl>...</w:tbl> and <w:p>...</w:p> blocks in document order
+  const blockRegex = /<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+  const mdBlocks = [];
+  let blockMatch;
+
+  while ((blockMatch = blockRegex.exec(bodyXml)) !== null) {
+    const block = blockMatch[0];
+    if (block.startsWith('<w:tbl')) {
+      const rowRegex = /<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g;
+      const tableRows = [];
+      let rowMatch;
+      while ((rowMatch = rowRegex.exec(block)) !== null) {
+        const rowXml = rowMatch[1];
+        const cellRegex = /<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g;
+        const cells = [];
+        let cellMatch;
+        while ((cellMatch = cellRegex.exec(rowXml)) !== null) {
+          const cellXml = cellMatch[1];
+          const pRegex = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g;
+          const cellParas = [];
+          let pMatch;
+          while ((pMatch = pRegex.exec(cellXml)) !== null) {
+            const pText = extractRunsTextFromParagraphXml(pMatch[0]);
+            if (pText) cellParas.push(pText);
+          }
+          cells.push(cellParas.join(' — ').replace(/\|/g, '\\|'));
+        }
+        if (cells.length > 0 && cells.some((c) => c.length > 0)) {
+          tableRows.push(cells);
+        }
+      }
+
+      if (tableRows.length > 0) {
+        const colCount = Math.max(...tableRows.map((r) => r.length));
+        const padRow = (r) => {
+          const copy = [...r];
+          while (copy.length < colCount) copy.push('');
+          return `| ${copy.join(' | ')} |`;
+        };
+        const sep = `| ${Array(colCount).fill('---').join(' | ')} |`;
+        const tableMd = [padRow(tableRows[0]), sep, ...tableRows.slice(1).map(padRow)].join('\n');
+        mdBlocks.push(tableMd);
+      }
+    } else {
+      const trimmed = extractRunsTextFromParagraphXml(block);
+      if (!trimmed) continue;
+      const styleMatch = /<w:pStyle[^>]*w:val="([^"]+)"/i.exec(block);
+      const pStyle = styleMatch ? styleMatch[1] : '';
+      const isList = /<w:numPr[\s>]/.test(block);
+
+      if (/Heading1|Title/i.test(pStyle)) {
+        mdBlocks.push(`# ${trimmed}`);
+      } else if (/Heading2/i.test(pStyle)) {
+        mdBlocks.push(`## ${trimmed}`);
+      } else if (/Heading3/i.test(pStyle)) {
+        mdBlocks.push(`### ${trimmed}`);
+      } else if (isList) {
+        mdBlocks.push(`- ${trimmed}`);
+      } else {
+        mdBlocks.push(trimmed);
+      }
+    }
+  }
+
+  return mdBlocks.length > 0
+    ? mdBlocks.join('\n\n')
+    : `# ${String(fallbackTitle || 'Uploaded Document').replace(/\.docx$/i, '')}\n`;
+}
+
 async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
@@ -73,7 +171,9 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
     }
   }
   if (eocdOffset === -1) {
-    throw new Error('Could not read .docx archive structure. Please export as Markdown (.md) or Plain Text (.txt).');
+    throw new Error(
+      'Could not read .docx archive structure. Please export as Markdown (.md) or Plain Text (.txt).',
+    );
   }
 
   const cdEntries = view.getUint16(eocdOffset + 10, true);
@@ -119,33 +219,5 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
   }
 
   const xmlText = decoder.decode(docXmlBytes);
-  const xmlDoc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  const paragraphs = Array.from(xmlDoc.getElementsByTagName('w:p'));
-  const mdLines = [];
-
-  for (const p of paragraphs) {
-    const pStyle = p.getElementsByTagName('w:pStyle')[0]?.getAttribute('w:val') || '';
-    const isList = p.getElementsByTagName('w:numPr').length > 0;
-    const runs = Array.from(p.getElementsByTagName('w:t'))
-      .map((t) => t.textContent || '')
-      .join('');
-    const trimmed = runs.trim();
-    if (!trimmed) continue;
-
-    if (/Heading1|Title/i.test(pStyle)) {
-      mdLines.push(`# ${trimmed}`);
-    } else if (/Heading2/i.test(pStyle)) {
-      mdLines.push(`## ${trimmed}`);
-    } else if (/Heading3/i.test(pStyle)) {
-      mdLines.push(`### ${trimmed}`);
-    } else if (isList) {
-      mdLines.push(`- ${trimmed}`);
-    } else {
-      mdLines.push(trimmed);
-    }
-  }
-
-  return mdLines.length > 0
-    ? mdLines.join('\n\n')
-    : `# ${fallbackTitle.replace(/\.docx$/i, '')}\n`;
+  return docxXmlToCleanMarkdown(xmlText, fallbackTitle);
 }

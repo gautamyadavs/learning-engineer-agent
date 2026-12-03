@@ -431,7 +431,7 @@ Return strict JSON:
   const tokenRule = `TOKEN & ACTIONABILITY RULE: Do NOT generate verbose 'principle' or generic 'reason' prose (the Studio renders canonical peer-reviewed Evidence and 'Done when:' guidance automatically!). Include a short 1-line 'note' ONLY when reporting a specific math/key calculation error (e.g., S3 or I1). Always provide a concrete, drop-in 'replacement' rewrite for every 'revise' finding.`;
 
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.0 — Track 1: Objectives Only).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 1: Objectives Only).
 Evaluate each leaf Learning Objective on O1, O2, O3, O4 (do not double-deduct O4 when O1/O2 already fails), O5, O6; evaluate unit 'set-1' on O7; evaluate unit 'sec-1' on C1 (flag non-LO orientation notes mixed into Objectives), C2, C3, C4, C5 (mark C5 not_applicable on pure LO lists).
 Every finding 'quote' MUST be an EXACT verbatim substring from the document, and 'replacement' a clean drop-in rewrite preserving bullet formatting.
 ${tokenRule}
@@ -439,27 +439,28 @@ Also propose 3-6 KLI Knowledge Components in kc_candidates.
 Return strict JSON: { "summary": "...", "results": [...], "kc_candidates": [...] }`;
   }
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.0 — Track 3: Lesson / Activity Page).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 3: Lesson / Activity Page).
 1. Independently solve every worked example, math/code step, domain claim, and inline activity key BEFORE trusting marked answers. Flag any error under I1 ('revise' — Ready Blocker) quoting the exact erroneous line!
-2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1).
-3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a concrete drop-in 'replacement'.
+2. Evaluate Alignment units ('pair-1', etc.) on [A1, A2, A3, A4] (omit A5); Instructional Section units ('inst-1', etc.) on [I1, I2, I3, I4] (honor BOTH Worked-Example -> Faded Practice AND Practice-First / Predict-Explain-Observe / Just-in-Time Consolidation — never penalize absence of upfront lecture!); Activity units ('act-1', etc.) on [P1, P2, P3, P4, P5] (fail P2 on pre-attempt answer/diagnosis spoilers; fail P4 on bare 'Correct/Incorrect' or missing open Submit-and-Compare self-check criteria; flag C5/A2 if an open prompt asks what evidence students 'would look for' without supplying a scenario/excerpt per Test Log I-03); and Clarity/Media/A11y unit 'sec-1' on [C1, C2, C3, C5, M1, M2] (omit C4; NEVER penalize synchronized captions/transcripts on M1).
+3. Status 'minor_risk' is ONLY allowed on minor P5 option-wording polish. Every 'quote' MUST be an exact verbatim substring, with a concrete drop-in 'replacement'. Also extract 3-6 KLI Knowledge Components in kc_candidates.
 ${tokenRule}
-Return strict JSON: { "summary": "...", "referenceOnlyResource": false, "results": [...] }`;
+Return strict JSON: { "summary": "...", "referenceOnlyResource": false, "results": [...], "kc_candidates": [...] }`;
   }
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.0 — Track 4: Full Module).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 4: Full Module).
 1. DUAL ACCURACY GATES: Independently solve every worked example/inline key ('I1' Ready Blocker on 'inst-*') AND every separate checkpoint quiz question ('S3' Ready Blocker on 'questions[]') before trusting marked answers!
-2. ZERO-OVERLAP & NON-MANDATORY CHECKPOINT QUIZ: Route inline formative practice EXCLUSIVELY to 'act-*' ([P1..P5]). Route separate end-of-module Quiz/Checkpoint items EXCLUSIVELY to 'questions[]' (+ 'quiz-set-1' on [S1,S2,S5,FB-S1,FB-S2]). Do NOT flag FB-S1 for bare 'Correct/Incorrect' wording (flag FB-M1/FB-O1/etc. on the question instead; FB-S1 is strictly for timing or cross-item key spoilers!). If the module has NO separate checkpoint quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' & A5 so 70 -> 94 renormalization applies!
-3. Evaluate leaf LOs ('lo-1', ...) on [O1..O6] + 'obj-set-1' on [O7] + kc_candidates; Triadic Alignment ('pair-1', ...) on [A1..A4] (+ A5 if questions[] non-empty); Instructional Sections ('inst-*') on [I1..I4]; Activities ('act-*') on [P1..P5]; and Module IA/Sequence/Media/A11y ('sec-1') on ALL SEVEN [C1..C5,M1,M2].
+2. ZERO-OVERLAP, NON-MANDATORY CHECKPOINT QUIZ & OLI TOKAMAK TABLES: Route inline formative practice (including OLI Tokamak '| CustomElement |' Formative tables) EXCLUSIVELY to 'act-*' ([P1..P5]). Route separate end-of-module Quiz/Checkpoint items (including '| CustomElement |' Summative tables; map Dropdown/Matching -> 'multi_input', Notebook -> 'open_ended', skip YouTube, include LO tags in 'label') EXCLUSIVELY to 'questions[]' (+ 'quiz-set-1' on [S1,S2,S5,FB-S1,FB-S2]). Do NOT flag FB-S1 for bare 'Correct/Incorrect' wording! If the module has NO separate checkpoint quiz (and did not promise an omitted inline quiz), return "questions": [] and omit 'quiz-set-1' & A5 so 70 -> 94 renormalization applies!
+3. Evaluate leaf LOs ('lo-1', ...) on [O1..O6] + 'obj-set-1' on [O7] + kc_candidates; Triadic Alignment ('pair-1', ...) on [A1..A4] (+ A5 if questions[] non-empty); Instructional Sections ('inst-*') on [I1..I4]; Activities ('act-*') on [P1..P5]; and Module IA/Sequence/Media/A11y ('sec-1') on ALL SEVEN [C1..C5,M1,M2]. Flag OE-03/C5 on prompts asking what evidence students 'would look for' without a supplied source (I-03).
 ${tokenRule}
 Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "referenceOnlyResource": false, "omittedClaimedAssessment": false, "results": [...], "questions": [...], "kc_candidates": [...] }`;
   }
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.0 — Track 2: Assessment / Quiz).
-1. Independently solve every question BEFORE checking any marked key ('*', '[x]', 'Answer:'). Flag wrong keys as S3 'revise' quoting the wrong option line; flag missing rubrics ('Graded by TA') as S3, OE-01, OE-03 'unverified'.
-2. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4 (conditional), A5; 'set-1' on S1, S2, S5 (conditional), FB-S1, FB-S2 (NOTE: FB-S1 is strictly for timing/Attempt-1 key spoilers or cross-item key leaks — NEVER flag FB-S1 for bare 'Correct/Incorrect' wording, which belongs solely to FB-M1/FB-O1/FB-N1 on the question!); 'sec-1' on C1..C5.
-3. Evaluate each question on S3, S4, format checks (mcq: IWF-01..19 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2).
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.7.1 — Track 2: Assessment / Quiz).
+1. Independently solve every question BEFORE checking any marked key ('*', '[x]', 'Answer:', 'Correct | Choice1'). Flag wrong keys as S3 'revise' quoting the wrong option/row; flag missing rubrics ('Graded by TA') as S3, OE-01, OE-03 'unverified'; flag ungrounded 'what evidence would you look for' prompts without supplied data/scenarios as OE-03 'revise' (Test Log I-03).
+2. CMU OLI TOKAMAK & DATASHOP SUPPORT: Treat each '| CustomElement | MCQ / Dropdown / CATA / Matching / Notebook |' table as one question (skip YouTube; map Dropdown/Matching -> 'multi_input', Notebook -> 'open_ended'; include '| LO | ... |' in question 'label' like 'Q1 (LO1 · MCQ)' and '| Purpose |' in 'role'; flag blank '| LO | |' cells under C1 on 'sec-1'; preserve '| Key | Value |' row syntax in 'replacement').
+3. Evaluate Alignment ('p-q1', etc.) on A1, A2, A4, A5; 'set-1' on S1, S2, S5, FB-S1, FB-S2 (NEVER flag FB-S1 for bare 'Correct/Incorrect' wording, which belongs solely to FB-M1/FB-O1/FB-N1 on the question!); 'sec-1' on C1..C5.
+4. Evaluate each question on S3, S4, format checks (mcq: SAQUET IWF-01..19 including stem cues IWF-05/06, convergence IWF-07, key length IWF-08, All/None IWF-12/13, K-type IWF-15 + FB-M1..M4; open_ended: OE-01..11 + FB-O1..O4; cata: CATA-01..04 + IWF core + FB-C1..C2; numeric_math: NUM-01..05 + FB-N1..N3; short_text: TXT-01..05 + FB-T1..T3; ordering: ORD-01..05 + FB-R1..R3; multi_input: MI-01..04 + FB-I1..I2). Also extract 3-6 KLI Knowledge Components in kc_candidates.
 ${tokenRule}
-Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "results": [...], "questions": [...] }`;
+Return strict JSON: { "summary": "...", "feedbackWithheldForSecureExam": false, "results": [...], "questions": [...], "kc_candidates": [...] }`;
 }
 
 function normalizeDraftedLosPayload(raw) {
@@ -725,7 +726,7 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       },
       results,
       questions: [],
-      kc_candidates: [],
+      kc_candidates: Array.isArray(raw?.kc_candidates) ? raw.kc_candidates : [],
     };
   }
 
@@ -910,7 +911,7 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
     },
     results,
     questions,
-    kc_candidates: [],
+    kc_candidates: Array.isArray(raw?.kc_candidates) ? raw.kc_candidates : [],
   };
 }
 

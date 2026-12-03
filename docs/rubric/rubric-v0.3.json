@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.7.0",
+  "rubric_version": "0.7.1",
   "updated_at": "2026-12-02",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",

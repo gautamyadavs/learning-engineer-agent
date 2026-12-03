@@ -2372,3 +2372,72 @@ export function formatKcLoInstrumentationCsv(params: {
   return rows.join('\n') + '\n';
 }
 
+export interface FixedTimeKcCeilingResult {
+  activeMinutes: number | null;
+  inScopeKcCount: number;
+  maxRecommendedKcs: number | null;
+  withinCeiling: boolean;
+  advisoryMessage: string;
+}
+
+export function detectPracticeMinutesInMarkdown(docMarkdown: string): number | null {
+  const m = /\b(\d{1,2})\s*(?:-|\s)?\s*(?:minute|min)\b(?:\s+(?:active\s+)?(?:practice|activity|module|lesson|quiz|session|window|exercise))?/i.exec(
+    String(docMarkdown || ''),
+  );
+  if (!m) return null;
+  const mins = Number(m[1]);
+  return mins >= 5 && mins <= 90 ? mins : null;
+}
+
+/**
+ * Enforces the KLI Fixed-Time KC Scope & Zero-Breadth-Confound Law:
+ * - <= 15 min active practice: 1–2 focal KCs max
+ * - 15–25 min active practice: 1–2 constructive/dialogue KCs max, or 2–3 fast selected-response KCs max
+ * - 30–45 min active practice: 3–4 focal KCs max
+ * - Cycle 1 must practice 100% of assessed KCs so faster finishers never gain unseen-KC breadth advantage.
+ */
+export function checkFixedTimeKcCeiling(params: {
+  inScopeKcCount: number;
+  activeMinutes: number | null;
+  taskMode?: 'constructive' | 'selected_response';
+}): FixedTimeKcCeilingResult {
+  const { inScopeKcCount, activeMinutes, taskMode = 'selected_response' } = params;
+  if (!activeMinutes || activeMinutes <= 0) {
+    return {
+      activeMinutes: null,
+      inScopeKcCount,
+      maxRecommendedKcs: null,
+      withinCeiling: true,
+      advisoryMessage:
+        'Select a fixed practice duration (15m / 20m / 30m) if running a timed A/B study or lab session to check KLI zero-breadth-confound KC ceilings.',
+    };
+  }
+
+  let maxKcs = 4;
+  if (activeMinutes <= 15) {
+    maxKcs = 2;
+  } else if (activeMinutes <= 25) {
+    maxKcs = taskMode === 'constructive' ? 2 : 3;
+  } else if (activeMinutes <= 45) {
+    maxKcs = 4;
+  } else {
+    maxKcs = 6;
+  }
+
+  const withinCeiling = inScopeKcCount <= maxKcs;
+  const advisoryMessage = withinCeiling
+    ? `Pass (${inScopeKcCount}/${maxKcs} focal KCs for ${activeMinutes} min): Keep 100% of assessed KCs inside Cycle 1 (first 25–35% of clock) and use later items purely as isomorphic transfer.`
+    : `KLI Fixed-Time Scope Alert (${inScopeKcCount} in-scope KCs > max ${maxKcs} for ${activeMinutes} min): Mark ${
+        inScopeKcCount - maxKcs
+      } KC(s) Out of Scope or Prerequisite so slower, deeper learners never miss assessed KCs.`;
+
+  return {
+    activeMinutes,
+    inScopeKcCount,
+    maxRecommendedKcs: maxKcs,
+    withinCeiling,
+    advisoryMessage,
+  };
+}
+
+

@@ -341,9 +341,10 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
           .filter((c) => /^\d+[.)]\s+/.test(c.trim()));
 
   const tokamakParsed = chunks.length === 0 ? parseOliTokamakQuestions(docMarkdown) : [];
+  const tokamakAnchors = [];
   if (tokamakParsed.length > 0) {
     chunks = tokamakParsed.map((tq, i) => {
-      const loBadge = tq.loText ? ` (LO${i + 1}: ${tq.loText})` : '';
+      const loBadge = tq.loText ? ` (${tq.loText})` : '';
       const roleBadge = tq.purpose === 'summative' ? 'Summative' : 'Formative';
       const fmtHeader =
         tq.normalizedFormat === 'cata'
@@ -367,13 +368,22 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       ]
         .filter(Boolean)
         .join(' ');
+
+      const rawLines = tq.rawTableMarkdown.split('\n');
+      const headerRow = rawLines[0] || '';
+      const loRow = rawLines.find((l) => /^\s*\|\s*LO\s*\|/i.test(l)) || headerRow;
+      const stemRow = rawLines.find((l) => /^\s*\|\s*Stem\s*\|/i.test(l)) || headerRow;
+      const fbRow =
+        rawLines.find((l) => /^\s*\|\s*(?:Feedback1|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(l)) ||
+        headerRow;
+      tokamakAnchors.push({ headerRow, loRow, stemRow, fbRow, hasLo: Boolean(tq.loText.trim()) });
+
       return [
         `### Q${i + 1}${loBadge} · ${roleBadge} ${fmtHeader}`,
         tq.stem,
         ...optLines,
         fbCombined ? `Feedback: ${fbCombined}` : '',
         tq.hint ? `Hint: ${tq.hint}` : '',
-        tq.rawTableMarkdown,
       ]
         .filter(Boolean)
         .join('\n');
@@ -384,14 +394,22 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
   const alignmentPairs = [];
   const results = [];
   let untaggedCount = 0;
+  let firstUntaggedQuote = '';
 
   chunks.forEach((chunk, idx) => {
     const qId = `q${idx + 1}`;
     const firstLine = chunk.trim().split('\n')[0].replace(/^#{1,4}\s*/, '').trim();
+    const tkAnchor = tokamakAnchors[idx] || null;
+    const anchorQuote = tkAnchor ? tkAnchor.headerRow : firstLine;
     const fmt = detectQuestionFormat(chunk);
     const role = /\bsummative|exam|final|graded\b/i.test(chunk) ? 'summative' : 'formative';
-    const hasLoTag = /\bLO[-_\s]?\d+\b/i.test(firstLine);
-    if (!hasLoTag) untaggedCount += 1;
+    const hasLoTag = tkAnchor ? tkAnchor.hasLo : /\bLO[-_\s]?\d+\b/i.test(firstLine);
+    if (!hasLoTag) {
+      untaggedCount += 1;
+      if (!firstUntaggedQuote) {
+        firstUntaggedQuote = tkAnchor ? tkAnchor.loRow : firstLine;
+      }
+    }
 
     const qMet = ['S4'];
     const qFindings = [];
@@ -403,7 +421,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       /\bpaste.*into\s+(?:ChatGPT|AI|Claude)|use\s+ChatGPT\b/i.test(chunk) &&
       /\bwithout\s+using\s+(?:another\s+)?AI\b/i.test(combinedLoText)
     ) {
-      const quoteMatch = chunk.match(/[^.\n]*(?:ChatGPT|AI)[^.\n]*\./i)?.[0]?.trim() || firstLine;
+      const quoteMatch = chunk.match(/[^.\n]*(?:ChatGPT|AI)[^.\n]*\./i)?.[0]?.trim() || anchorQuote;
       alignFindings.push({
         check: 'A4',
         status: 'revise',
@@ -418,20 +436,41 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     }
 
     if (fmt === 'mcq') {
-      evaluateMcqChunk(chunk, firstLine, qMet, qFindings);
+      evaluateMcqChunk(chunk, anchorQuote, qMet, qFindings);
     } else if (fmt === 'cata') {
-      evaluateCataChunk(chunk, firstLine, role, qMet, qFindings);
+      evaluateCataChunk(chunk, anchorQuote, role, qMet, qFindings);
     } else if (fmt === 'numeric_math') {
-      evaluateNumericChunk(chunk, firstLine, qMet, qFindings);
+      evaluateNumericChunk(chunk, anchorQuote, qMet, qFindings);
     } else if (fmt === 'ordering') {
-      evaluateOrderingChunk(chunk, firstLine, qMet, qFindings);
+      evaluateOrderingChunk(chunk, anchorQuote, qMet, qFindings);
     } else if (fmt === 'short_text') {
-      evaluateShortTextChunk(chunk, firstLine, qMet, qFindings);
+      evaluateShortTextChunk(chunk, anchorQuote, qMet, qFindings);
     } else if (fmt === 'multi_input') {
       qMet.push('S3', 'MI-01', 'MI-02', 'MI-03', 'MI-04', 'FB-I1');
       qFindings.push({ check: 'FB-I2', status: 'not_applicable', reason: 'Self-contained rows.' });
     } else {
-      evaluateOpenEndedChunk(chunk, firstLine, qMet, qFindings, alignMet, alignFindings);
+      evaluateOpenEndedChunk(
+        chunk,
+        tkAnchor ? tkAnchor.stemRow : anchorQuote,
+        qMet,
+        qFindings,
+        alignMet,
+        alignFindings,
+      );
+    }
+
+    // Re-anchor Tokamak bare-feedback & OE-03 findings onto the exact Tokamak table row if present
+    if (tkAnchor) {
+      for (const qf of qFindings) {
+        if (/^FB-/.test(qf.check) && qf.quote && !docMarkdown.includes(qf.quote)) {
+          qf.quote = tkAnchor.fbRow;
+          delete qf.replacement;
+        } else if (qf.check === 'OE-03' && qf.quote && !docMarkdown.includes(qf.quote)) {
+          qf.quote = tkAnchor.stemRow;
+        } else if (qf.check === 'CATA-01' && qf.quote === tkAnchor.headerRow) {
+          qf.replacement = '| CustomElement | Dropdown |';
+        }
+      }
     }
 
     alignmentPairs.push(`p-${qId}`);
@@ -469,18 +508,16 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     });
   }
 
-  const anyMissingFb = questions.some((q) =>
-    q.findings.some(
-      (f) => /^FB-(?:M1|C1|N1|O1|R1|T1|I1)$/.test(f.check) && f.status === 'revise',
-    ),
+  const hasTimingOrCrossLeak = /\brelease.*attempt\s*1|show\s+correct\s+answer\s+immediately\s+before\s+retry\b/i.test(
+    docMarkdown,
   );
-  if (anyMissingFb) {
+  if (hasTimingOrCrossLeak) {
     setFindings.push({
       check: 'FB-S1',
       status: 'revise',
       principle: 'FB-S1 · Purpose-matched feedback timing & answer-release policy',
       reason:
-        'Formative items reveal bare correctness or final answers without retry/misconception scaffolding (Shute, 2008; Van der Kleij et al., 2015).',
+        'Multi-try formative items reveal the final answer key on Attempt 1 before retry scaffolding (Shute, 2008; Van der Kleij et al., 2015).',
     });
   } else {
     setMet.push('FB-S1');
@@ -502,9 +539,9 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     secFindings.push({
       check: 'C1',
       status: 'revise',
-      quote: questions[0].label,
+      quote: firstUntaggedQuote || questions[0].label,
       principle: 'C1 · Explicit Question-to-LO instrumentation tags',
-      reason: `${untaggedCount} of ${questions.length} questions omit an explicit target LO tag (e.g., "(LO1)"), limiting alignment traceability and learning-analytics instrumentation (LLSS3 s.6–8).`,
+      reason: `${untaggedCount} of ${questions.length} questions omit an explicit target LO tag (e.g., "(LO1)"), limiting alignment traceability and PSLC DataShop / OLI Torus KC models (LLSS3 s.6–8).`,
     });
   } else {
     secMet.push('C1');
@@ -527,11 +564,24 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       0,
     );
 
+  // Extract KLI KC candidates from linked/embedded LOs (or fallback to questions) so DataShop KC-LO CSV works on Track 2!
+  const loAuditForKcs = analyzeObjectivesTrack(combinedLoText);
+  const track2Kcs =
+    loAuditForKcs.kc_candidates?.length > 0
+      ? loAuditForKcs.kc_candidates
+      : questions.slice(0, 6).map((q, qi) => ({
+          kcId: `kc-${qi + 1}`,
+          loUnit: `LO1`,
+          statement: q.label.replace(/^Q\d+\s*/i, '').slice(0, 100) || `Assessment skill ${qi + 1}`,
+          kliType: q.rawFormat === 'open_ended' ? 'principle' : 'skill',
+          origin: 'ai_proposed',
+        }));
+
   return {
     mode: 'deterministic_baseline',
     summary:
       questions.length === 0
-        ? 'No structured quiz questions were detected. Use headings like "### Q1" or numbered items.'
+        ? 'No structured quiz questions were detected. Use headings like "### Q1", numbered items, or OLI Tokamak | CustomElement | tables.'
         : `Audited ${questions.length} assessment questions across ${new Set(questions.map((q) => q.rawFormat)).size} item format(s) (1/N equal weight = ${(34 / questions.length).toFixed(1)} item pts + ${(10 / questions.length).toFixed(1)} feedback pts per question) and flagged ${flagCount} actionable improvements.`,
     expectedUnitsByType: {
       alignment_pair: alignmentPairs,
@@ -540,7 +590,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     },
     results,
     questions,
-    kc_candidates: [],
+    kc_candidates: track2Kcs,
   };
 }
 
@@ -986,8 +1036,31 @@ function evaluateShortTextChunk(chunk, fallbackQuote, qMet, qFindings) {
 
 function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet, alignFindings) {
   qMet.push('OE-01', 'OE-02', 'OE-04', 'OE-05', 'OE-11');
+
+  const promptOnly = chunk.split(/\n(?:Feedback|Rubric|Scoring):/i)[0] || chunk;
+  const ungroundedEvidencePrompt =
+    /\bwhat\s+(?:evidence|data|clues|features|indicators)\s+would\s+you\s+(?:look\s+for|examine|inspect|collect)\b/i.test(
+      promptOnly,
+    ) && !/(?:=|\bchi2\b|\bp\s*[=<]\s*0\.\d|\bn\s*=\s*\d|\btable\b|\bexcerpt\b)/i.test(promptOnly);
+
+  if (ungroundedEvidencePrompt) {
+    const stemLine =
+      chunk
+        .split('\n')
+        .find((l) => /\bwhat\s+(?:evidence|data|clues|features|indicators)\s+would\s+you\b/i.test(l))
+        ?.trim() || fallbackQuote;
+    qFindings.push({
+      check: 'OE-03',
+      status: 'revise',
+      quote: stemLine,
+      principle: 'OE-03 · Self-contained inspectable stimulus (Test Log I-03)',
+      reason:
+        'Prompt asks what evidence learners "would look for" in the abstract without supplying an inspectable dataset, scenario, or source excerpt to analyze.',
+    });
+  } else {
+    qFindings.push({ check: 'OE-03', status: 'meets', reason: 'Stimulus referenced.' });
+  }
   qFindings.push(
-    { check: 'OE-03', status: 'meets', reason: 'Stimulus referenced.' },
     { check: 'OE-09', status: 'not_applicable', reason: 'Standard case.' },
     { check: 'OE-10', status: 'not_applicable', reason: 'Formative.' },
   );
@@ -1535,12 +1608,24 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     0,
   );
 
+  const loAuditForLessonKcs = analyzeObjectivesTrack(`${linkedLoMarkdown}\n${docMarkdown}`);
+  const track3Kcs =
+    loAuditForLessonKcs.kc_candidates?.length > 0
+      ? loAuditForLessonKcs.kc_candidates
+      : actUnitIds.slice(0, 6).map((aid, ai) => ({
+          kcId: `kc-${ai + 1}`,
+          loUnit: 'LO1',
+          statement: `Inline active-learning practice target (${aid.toUpperCase()})`,
+          kliType: 'skill',
+          origin: 'ai_proposed',
+        }));
+
   return {
     mode: 'deterministic_baseline',
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.5.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.7.1 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -1550,7 +1635,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     },
     results,
     questions: [],
-    kc_candidates: [],
+    kc_candidates: track3Kcs,
   };
 }
 

@@ -1253,6 +1253,11 @@ textarea {
   color: var(--ready-ink);
 }
 
+.check-pill--resolved_unverified {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
 .blocker-tag {
   font-size: 10.5px;
   font-weight: 700;

@@ -20,9 +20,12 @@ import {
   parseOliTokamakQuestions,
   summarizeTorusLoCoverage,
   formatKcLoInstrumentationCsv,
+  detectPracticeMinutesInMarkdown,
+  checkFixedTimeKcCeiling,
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
+import { docxXmlToCleanMarkdown } from '../../../web/docx-loader.js';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
@@ -46,7 +49,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.7.0');
+    assert.equal(rubric.rubric_version, '0.7.1');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -2092,6 +2095,89 @@ describe('v0.7.0 LE Group Ecosystem Alignment: OLI Tokamak tables, Torus 3F+3S, 
 
     assert.ok(brief.includes('[USER MARKED RESOLVED — UNVERIFIED UNTIL RECHECK]'));
     assert.ok(brief.includes('[STAGED — UNVERIFIED UNTIL SAVE & RECHECK]'));
+  });
+
+  it('preserves Word <w:tbl> tables in .docx uploads (docxXmlToCleanMarkdown) so CMU OLI Tokamak Google Docs .docx exports stay intact', () => {
+    const sampleDocxXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Module 3 Quiz</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>CustomElement</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>MCQ</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>Purpose</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Formative</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>LO</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>LO1</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>Stem</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Which assumption fails when residual variance fans outward?</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`;
+
+    const md = docxXmlToCleanMarkdown(sampleDocxXml, 'oli-export.docx');
+    assert.ok(md.includes('## Module 3 Quiz'));
+    assert.ok(md.includes('| CustomElement | MCQ |'));
+    assert.ok(md.includes('| LO | LO1 |'));
+    const parsed = parseOliTokamakQuestions(md);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].normalizedFormat, 'mcq');
+    assert.equal(parsed[0].loText, 'LO1');
+  });
+
+  it('audits Studio Sample 6 (CMU OLI Tokamak Table) end-to-end: catches blank C1 LO row, CATA-01, Yue I-03 ungrounded Notebook stem, and extracts KCs across Tracks 2 & 3', () => {
+    const sample6 = SAMPLE_DOCUMENTS.find((s) => s.id === 'sample-oli-tokamak-torus');
+    assert.ok(sample6, 'Sample 6 must exist in SAMPLE_DOCUMENTS');
+
+    const audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: sample6.markdown,
+      linkedLoMarkdown: sample6.linkedLoMarkdown,
+    });
+    assert.equal(audit.questions.length, 4, 'Must parse MCQ, CATA, Dropdown, Notebook and skip YouTube');
+    assert.ok(audit.kc_candidates.length >= 2, 'Track 2 must populate kc_candidates for DataShop CSV export');
+
+    const secUnit = audit.results.find((r: { unit: string }) => r.unit === 'sec-1');
+    const c1Finding = secUnit?.findings.find((f: { check: string }) => f.check === 'C1');
+    assert.ok(c1Finding, 'Must flag C1 for blank | LO | | cell in Q1');
+    assert.ok(sample6.markdown.includes(c1Finding.quote), 'C1 quote must exist verbatim in sample6.markdown');
+
+    const cataQ = audit.questions[1];
+    assert.ok(cataQ.findings.some((f: { check: string }) => f.check === 'CATA-01'), 'Must flag CATA-01 on formative CATA');
+
+    const notebookQ = audit.questions[3];
+    const oe03 = notebookQ.findings.find((f: { check: string; status: string }) => f.check === 'OE-03' && f.status === 'revise');
+    assert.ok(oe03, 'Must flag OE-03 (Yue Test Log I-03) on ungrounded "What evidence would you look for" Notebook stem');
+    assert.ok(sample6.markdown.includes(oe03.quote), 'OE-03 quote must exist verbatim in sample6.markdown');
+
+    // Also verify Track 3 populates kc_candidates
+    const sample3 = SAMPLE_DOCUMENTS.find((s) => s.id === 'sample-lesson-active-page');
+    assert.ok(sample3);
+    const lessonAudit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: sample3.markdown,
+      linkedLoMarkdown: sample3.linkedLoMarkdown,
+    });
+    assert.ok(lessonAudit.kc_candidates.length >= 2, 'Track 3 must also populate kc_candidates');
+  });
+
+  it('enforces KLI Fixed-Time KC Ceiling Law (15m -> max 2, 20m constructive -> max 2 / selected-response -> max 3, 30m -> max 4)', () => {
+    assert.equal(
+      detectPracticeMinutesInMarkdown('# OLI Torus Module 3 (20-Minute Active Session)'),
+      20,
+    );
+    assert.equal(
+      checkFixedTimeKcCeiling({ inScopeKcCount: 3, activeMinutes: 15 }).withinCeiling,
+      false,
+    );
+    assert.equal(
+      checkFixedTimeKcCeiling({ inScopeKcCount: 3, activeMinutes: 20, taskMode: 'constructive' }).withinCeiling,
+      false,
+    );
+    assert.equal(
+      checkFixedTimeKcCeiling({ inScopeKcCount: 3, activeMinutes: 20, taskMode: 'selected_response' }).withinCeiling,
+      true,
+    );
+    assert.equal(
+      checkFixedTimeKcCeiling({ inScopeKcCount: 4, activeMinutes: 30 }).withinCeiling,
+      true,
+    );
   });
 });
 

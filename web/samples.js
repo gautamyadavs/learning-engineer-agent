@@ -258,6 +258,66 @@ Grading: Exact position match only (all-or-nothing). Drag cards with mouse to re
 Feedback: Correct order is 1, 2, 3, 4.
 `,
   },
+  {
+    id: 'sample-oli-tokamak-torus',
+    track: 'assessment_quiz',
+    title: 'CMU OLI Tokamak Authoring Table — Torus 3F+3S & DataShop Q-Matrix Demo',
+    badge: 'Track 2 · OLI Tokamak (Torus + DataShop)',
+    description:
+      'Authentic CMU OLI Tokamak Google Docs | CustomElement | table demonstrating DataShop C1 blank-LO detection, CATA-01 formative CATA repair, Yue I-03 ungrounded Notebook stimulus detection, Torus 3F+3S coverage banner, and 1-click KC–LO CSV export.',
+    linkedLoMarkdown: `## Target Learning Objectives
+- **LO1:** Diagnose heteroscedasticity in linear regression residual plots and select valid inference remedies.
+- **LO2:** Interpret Huber-White heteroscedasticity-consistent standard errors when testing regression slopes.`,
+    markdown: `# OLI Torus Module 3 Practice & Checkpoint Pool (20-Minute Active Session)
+
+| CustomElement | YouTube |
+| --- | --- |
+| URL | https://youtube.com/watch?v=oli-residual-demo |
+
+| CustomElement | MCQ |
+| --- | --- |
+| Purpose | Formative |
+| LO | |
+| Stem | A residual-vs-fitted plot fans outward as fitted values increase. Which ordinary least squares (OLS) assumption is violated? |
+| Choice1 | Constant error variance (homoscedasticity) |
+| Feedback1 | Correct. |
+| Choice2 | Zero conditional mean of predictors |
+| Feedback2 | Incorrect. |
+| Choice3 | Exact collinearity among predictors |
+| Feedback3 | Incorrect. |
+| Correct | Choice1 |
+
+| CustomElement | CATA |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | Which patterns in a residual plot indicate model misspecification? |
+| Choice1 | Funnel-shaped vertical spread across fitted values |
+| Choice2 | Systematic U-shaped curvature across fitted values |
+| Choice3 | Symmetric random cloud centered around zero |
+| Correct | Choice1, Choice2 |
+| Incorrect_Feedback | Incorrect — try again! |
+
+| CustomElement | Dropdown |
+| --- | --- |
+| Purpose | Summative |
+| LO | LO2 |
+| Stem | Under heteroscedasticity in large samples, [dropdown1] standard errors preserve valid confidence-interval coverage. |
+| dropdown1-Choice1 | Huber-White robust (HC3) |
+| dropdown1-Feedback1 | Correct — heteroscedasticity-consistent standard errors remain asymptotically valid under non-constant error variance. |
+| dropdown1-Choice2 | Unadjusted homoscedastic OLS |
+| dropdown1-Feedback2 | Unadjusted OLS standard errors assume constant variance and misstate Type I error rates under fan-shaped residuals. |
+| dropdown1-Correct | dropdown1-Choice1 |
+
+| CustomElement | Notebook |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO2 |
+| Stem | What evidence would you look for in a regression output to decide whether heteroscedasticity overturns a statistically significant slope? |
+| Correct_Feedback | Rubric (4 pts): (1) Compare OLS SE vs. HC3 robust SE (2 pts); (2) Recompute t-statistic and p-value against alpha = 0.05 (2 pts). |
+`,
+  },
 ];
+
 
 

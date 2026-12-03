@@ -19,6 +19,8 @@ import {
   formatFixBriefMarkdown,
   summarizeTorusLoCoverage,
   formatKcLoInstrumentationCsv,
+  detectPracticeMinutesInMarkdown,
+  checkFixedTimeKcCeiling,
 } from './scorer.js';
 import { SAMPLE_DOCUMENTS } from './samples.js';
 import { extractMarkdownFromFile, htmlToCleanMarkdown } from './docx-loader.js';
@@ -59,6 +61,7 @@ const state = {
   findings: [],
   activeFindingId: null,
   kcDecisions: {},
+  practiceMinutesOverride: null, // Optional fixed-time practice window (15 | 20 | 30 | 0)
   pkAudit: {
     auditHasRun: false,
     items: [],
@@ -322,7 +325,8 @@ function resetAuditStateForNewDoc() {
   state.editingFindingId = null;
   state.activeFindingId = null;
   state.kcDecisions = {};
-  state.pkAudit = { auditHasRun: false, items: [], triage: {} };
+  state.practiceMinutesOverride = null;
+  state.pkAudit = { auditHasRun: false, items: [], excludedItems: [], triage: {} };
   state.awaitingRecheck = false;
   state.viewMode = 'edit';
   els.missingLoBanner.hidden = true;
@@ -771,13 +775,28 @@ function renderAnnotatedDocument(markdown) {
   const groups = [];
   for (const f of anchored) {
     const prev = groups[groups.length - 1];
-    const crossesNewline = markdown.slice(f.range.start, f.range.end).includes('\n');
-    if (crossesNewline) continue;
+    let gStart = f.range.start;
+    let gEnd = f.range.end;
+    const rawSlice = markdown.slice(gStart, gEnd);
+    if (rawSlice.includes('\n')) continue;
 
-    if (prev && f.range.start < prev.end) {
+    // If a quote spans a full Markdown table row (e.g., '| LO | |' or '| Stem | ... |'), narrow to inner cell text so <table> stays intact!
+    if (/^\s*\|.*\|\s*$/.test(rawSlice)) {
+      const innerMatch = /^\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$/.exec(rawSlice);
+      if (innerMatch) {
+        const targetText = innerMatch[2].trim() ? innerMatch[2] : innerMatch[1].trim();
+        const relIdx = rawSlice.lastIndexOf(targetText);
+        if (relIdx > 0) {
+          gStart += relIdx;
+          gEnd = gStart + targetText.length;
+        }
+      }
+    }
+
+    if (prev && gStart < prev.end) {
       prev.items.push(f);
     } else {
-      groups.push({ start: f.range.start, end: f.range.end, items: [f] });
+      groups.push({ start: gStart, end: gEnd, items: [f] });
     }
   }
 
@@ -1321,11 +1340,13 @@ function renderRailContent() {
     const pillMod =
       f.decision === 'accepted'
         ? 'check-pill--accepted'
-        : f.status === 'unverified'
-          ? 'check-pill--unverified'
-          : f.status === 'minor_risk'
-            ? 'check-pill--minor_risk'
-            : '';
+        : f.decision === 'resolved_unverified'
+          ? 'check-pill--resolved_unverified'
+          : f.status === 'unverified'
+            ? 'check-pill--unverified'
+            : f.status === 'minor_risk'
+              ? 'check-pill--minor_risk'
+              : '';
     const statusText =
       f.decision === 'accepted'
         ? `${f.check} · Staged (Unverified)`
@@ -1739,11 +1760,34 @@ function renderRubricBreakdownPanel() {
 function renderKliKcPanel() {
   const candidates = state.auditPayload?.kc_candidates || [];
   if (candidates.length === 0) {
-    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit on a Learning Objectives or Full Module document to extract KLI Knowledge Components (Facts, Skills, Principles).</div>`;
+    els.railContent.innerHTML = `<div class="empty-rail-state">Run AI Audit on any document (Objectives, Assessment/Quiz, Lesson Page, or Full Module) to extract KLI Knowledge Components and export a DataShop KC–LO Q-Matrix CSV.</div>`;
     return;
   }
 
+  const v = currentVersion();
   const summary = reconcileKliKcScope(candidates, state.kcDecisions);
+  const inScopeCount = candidates.filter((kc) => {
+    const dec = state.kcDecisions[kc.kcId] || (kc.origin === 'author_authored' ? 'in_scope' : 'in_scope');
+    return dec === 'in_scope';
+  }).length;
+
+  const autoMins = detectPracticeMinutesInMarkdown(v?.markdown || '');
+  const effectiveMinutes =
+    state.practiceMinutesOverride !== null ? state.practiceMinutesOverride : autoMins;
+  const hasConstructive =
+    (state.auditPayload?.questions || []).some((q) => q.rawFormat === 'open_ended') ||
+    state.track === 'lesson_activity';
+  const fixedTimeCheck = checkFixedTimeKcCeiling({
+    inScopeKcCount: inScopeCount,
+    activeMinutes: effectiveMinutes || null,
+    taskMode: hasConstructive ? 'constructive' : 'selected_response',
+  });
+
+  const fixedTimeBannerStyle = !fixedTimeCheck.activeMinutes
+    ? 'background:var(--bg-canvas);border-color:var(--border-subtle)'
+    : fixedTimeCheck.withinCeiling
+      ? 'background:rgba(20,112,67,0.06);border-color:rgba(20,112,67,0.25)'
+      : 'background:rgba(217,119,6,0.08);border-color:rgba(217,119,6,0.4)';
 
   els.railContent.innerHTML = `<div class="panel-box">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
@@ -1751,6 +1795,27 @@ function renderKliKcPanel() {
       <button type="button" id="btn-export-kc-csv" class="btn btn-xs" title="Export KC–LO Q-Matrix CSV for CMU OLI Torus / PSLC DataShop instrumentation">Export KC–LO CSV</button>
     </div>
     <p>Confirm whether each inferred Knowledge Component is taught in scope, an assumed prerequisite (piped automatically into <em>Audit Prior Knowledge</em>), or out of scope.</p>
+    <div class="kc-item" style="${fixedTimeBannerStyle}">
+      <div class="kc-item__head">
+        <strong>KLI Fixed-Time Scope Guard (Zero-Breadth-Confound)</strong>
+        <div class="choice-group" role="group" aria-label="Active practice duration">
+          ${[
+            [0, 'Untimed'],
+            [15, '15 min'],
+            [20, '20 min'],
+            [30, '30 min'],
+          ]
+            .map(([mins, lbl]) => {
+              const selected = (effectiveMinutes || 0) === mins;
+              return `<button type="button" class="choice-pill ${
+                selected ? 'is-selected' : ''
+              }" data-practice-mins="${mins}" aria-pressed="${String(selected)}">${lbl}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div style="font-size:12px;color:var(--ink-700)">${escapeHtml(fixedTimeCheck.advisoryMessage)}</div>
+    </div>
     ${candidates
       .map((kc) => {
         const current =
@@ -1788,6 +1853,13 @@ function renderKliKcPanel() {
         : ''
     }
   </div>`;
+
+  els.railContent.querySelectorAll('button[data-practice-mins]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.practiceMinutesOverride = Number(btn.dataset.practiceMins);
+      renderKliKcPanel();
+    });
+  });
 
   els.railContent.querySelectorAll('button[data-kc-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
