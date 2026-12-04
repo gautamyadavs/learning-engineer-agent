@@ -21,6 +21,22 @@ export async function extractMarkdownFromFile(file) {
   return rawText.replace(/\r\n/g, '\n');
 }
 
+function formatOrderedItemMarker(typeOrStyle = '', zeroIdx = 0, startNum = 1) {
+  const n = Math.max(0, (Number(startNum) || 1) - 1 + zeroIdx);
+  const styleUpper = /\blist-style-type\s*:\s*(?:upper-alpha|upper-latin)\b/i.test(typeOrStyle);
+  const styleLower = /\blist-style-type\s*:\s*(?:lower-alpha|lower-latin)\b/i.test(typeOrStyle);
+  const typeMatch = /\btype\s*=\s*["']?([AaIi1])["']?/i.exec(typeOrStyle);
+  const explicitType = typeMatch ? typeMatch[1] : '';
+
+  if (explicitType === 'A' || styleUpper) {
+    return `${String.fromCharCode(65 + (n % 26))}.`;
+  }
+  if (explicitType === 'a' || styleLower) {
+    return `${String.fromCharCode(97 + (n % 26))}.`;
+  }
+  return `${n + 1}.`;
+}
+
 export function htmlToCleanMarkdown(html) {
   let doc = null;
   if (typeof DOMParser !== 'undefined') {
@@ -44,10 +60,16 @@ export function htmlToCleanMarkdown(html) {
       .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
       .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
       .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
-      .replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, listHtml) => {
-        const items = Array.from(listHtml.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi))
-          .map((m, i) => `${i + 1}. ${m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()}`)
-          .filter((s) => !/^\d+\.\s*$/.test(s));
+      .replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/gi, (_, olAttrs, listHtml) => {
+        const startVal = Number(/\bstart\s*=\s*["']?(\d+)["']?/i.exec(olAttrs || '')?.[1] || '1');
+        const items = Array.from(listHtml.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi))
+          .map((m, i) => {
+            const combinedAttrs = `${olAttrs || ''} ${m[1] || ''}`;
+            const marker = formatOrderedItemMarker(combinedAttrs, i, startVal);
+            const txt = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            return txt ? `${marker} ${txt}` : '';
+          })
+          .filter(Boolean);
         return items.length > 0 ? `\n\n${items.join('\n')}\n\n` : '';
       })
       .replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_, listHtml) => {
@@ -118,11 +140,20 @@ export function htmlToCleanMarkdown(html) {
         (ch) => ch.tagName && ch.tagName.toLowerCase() === 'li',
       );
       if (liNodes.length > 0) {
+        const olType = node.getAttribute('type') || '';
+        const olStyle = node.getAttribute('style') || '';
+        const startNum = Number(node.getAttribute('start') || '1') || 1;
+        const combinedOlSpec = `${olType ? `type="${olType}"` : ''} ${olStyle}`;
         const items = liNodes
           .map((li, idx) => {
             const txt = walk(li).replace(/\s+/g, ' ').trim();
             if (!txt) return '';
-            return tag === 'ol' ? `${idx + 1}. ${txt}` : `- ${txt}`;
+            if (tag === 'ol') {
+              const liStyle = li.getAttribute('style') || '';
+              const marker = formatOrderedItemMarker(`${combinedOlSpec} ${liStyle}`, idx, startNum);
+              return `${marker} ${txt}`;
+            }
+            return `- ${txt}`;
           })
           .filter(Boolean);
         return items.length > 0 ? `\n\n${items.join('\n')}\n\n` : '';
@@ -167,6 +198,49 @@ function decodeXmlEntities(str) {
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
+}
+
+function parseDocxNumberingFormats(numberingXml = '') {
+  const raw = String(numberingXml || '');
+  const abstractFmtMap = new Map();
+  const numIdFmtMap = new Map();
+  if (!raw.trim()) return numIdFmtMap;
+
+  const absRe = /<w:abstractNum\b[^>]*w:abstractNumId="([^"]+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/gi;
+  let absMatch;
+  while ((absMatch = absRe.exec(raw)) !== null) {
+    const absId = absMatch[1];
+    const absBody = absMatch[2];
+    const lvlRe = /<w:lvl\b[^>]*w:ilvl="([^"]+)"[^>]*>([\s\S]*?)<\/w:lvl>/gi;
+    let lvlMatch;
+    while ((lvlMatch = lvlRe.exec(absBody)) !== null) {
+      const ilvl = lvlMatch[1];
+      const fmt = /<w:numFmt\b[^>]*w:val="([^"]+)"/i.exec(lvlMatch[2])?.[1] || 'bullet';
+      abstractFmtMap.set(`${absId}:${ilvl}`, fmt);
+    }
+  }
+
+  const numRe = /<w:num\b[^>]*w:numId="([^"]+)"[^>]*>([\s\S]*?)<\/w:num>/gi;
+  let numMatch;
+  while ((numMatch = numRe.exec(raw)) !== null) {
+    const numId = numMatch[1];
+    const numBody = numMatch[2];
+    const absId = /<w:abstractNumId\b[^>]*w:val="([^"]+)"/i.exec(numBody)?.[1];
+    if (absId !== undefined) {
+      for (let l = 0; l <= 8; l++) {
+        const inherited = abstractFmtMap.get(`${absId}:${l}`);
+        if (inherited) numIdFmtMap.set(`${numId}:${l}`, inherited);
+      }
+    }
+    const ovrRe = /<w:lvlOverride\b[^>]*w:ilvl="([^"]+)"[^>]*>([\s\S]*?)<\/w:lvlOverride>/gi;
+    let ovrMatch;
+    while ((ovrMatch = ovrRe.exec(numBody)) !== null) {
+      const fmt = /<w:numFmt\b[^>]*w:val="([^"]+)"/i.exec(ovrMatch[2])?.[1];
+      if (fmt) numIdFmtMap.set(`${numId}:${ovrMatch[1]}`, fmt);
+    }
+  }
+
+  return numIdFmtMap;
 }
 
 function extractRunsTextFromParagraphXml(pXml, preserveInlineBold = true) {
@@ -225,21 +299,37 @@ function extractRunsTextFromParagraphXml(pXml, preserveInlineBold = true) {
 
 /**
  * Converts `word/document.xml` from a `.docx` archive into clean GitHub-Flavored Markdown,
- * preserving headings/lists (`<w:p>`), inline bold (`<w:b/>`), AND Word tables (`<w:tbl>`)
- * so CMU OLI Tokamak Google Docs exports (`| CustomElement | MCQ |`) and analytic rubrics stay intact.
+ * preserving headings/lists (`<w:p>`), Word numbering formats (`word/numbering.xml` -> `A.` / `1.` / `-`),
+ * inline bold (`<w:b/>`), AND Word tables (`<w:tbl>`).
  */
-export function docxXmlToCleanMarkdown(xmlText, fallbackTitle = 'Uploaded Document') {
+export function docxXmlToCleanMarkdown(
+  xmlText,
+  fallbackTitle = 'Uploaded Document',
+  numberingXmlText = '',
+) {
   const bodyMatch = /<w:body(?:\s[^>]*)?>([\s\S]*?)<\/w:body>/.exec(String(xmlText || ''));
   const bodyXml = bodyMatch ? bodyMatch[1] : String(xmlText || '');
+  const numFmtMap = parseDocxNumberingFormats(numberingXmlText);
 
   // Tokenize top-level <w:tbl>...</w:tbl> and <w:p>...</w:p> blocks in document order
   const blockRegex = /<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
   const mdBlocks = [];
+  let activeListKey = null;
+  let activeListItems = [];
   let blockMatch;
+
+  const flushActiveList = () => {
+    if (activeListItems.length > 0) {
+      mdBlocks.push(activeListItems.join('\n'));
+      activeListItems = [];
+      activeListKey = null;
+    }
+  };
 
   while ((blockMatch = blockRegex.exec(bodyXml)) !== null) {
     const block = blockMatch[0];
     if (block.startsWith('<w:tbl')) {
+      flushActiveList();
       const rowRegex = /<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g;
       const tableRows = [];
       let rowMatch;
@@ -285,22 +375,81 @@ export function docxXmlToCleanMarkdown(xmlText, fallbackTitle = 'Uploaded Docume
       const isList = /<w:numPr[\s>]/.test(block);
 
       if (/Heading1|Title/i.test(pStyle)) {
+        flushActiveList();
         mdBlocks.push(`# ${trimmed}`);
       } else if (/Heading2/i.test(pStyle)) {
+        flushActiveList();
         mdBlocks.push(`## ${trimmed}`);
       } else if (/Heading3/i.test(pStyle)) {
+        flushActiveList();
         mdBlocks.push(`### ${trimmed}`);
       } else if (isList) {
-        mdBlocks.push(`- ${trimmed}`);
+        const numId = /<w:numId\b[^>]*w:val="([^"]+)"/i.exec(block)?.[1] || 'default';
+        const ilvl = /<w:ilvl\b[^>]*w:val="([^"]+)"/i.exec(block)?.[1] || '0';
+        const listKey = `${numId}:${ilvl}`;
+        if (activeListKey && activeListKey !== listKey) {
+          flushActiveList();
+        }
+        activeListKey = listKey;
+        const idx = activeListItems.length;
+
+        let numFmt = numFmtMap.get(listKey) || '';
+        if (!numFmt && numFmtMap.size === 0) {
+          // Context fallback when word/numbering.xml was omitted: preserve 1..N inside Ordering questions
+          const recentCtx = mdBlocks.slice(-2).join('\n');
+          if (
+            /\b(?:Ordering|Parsons|Sequence|Drag\s+and\s+drop|Put\s+(?:the\s+|these\s+)?(?:steps|items|events|stages)\s+in\s+(?:the\s+)?(?:right\s+|correct\s+)?order)\b/i.test(
+              recentCtx,
+            )
+          ) {
+            numFmt = 'decimal';
+          }
+        }
+
+        let prefix = '- ';
+        if (/^(?:upperLetter|upperAlpha)$/i.test(numFmt)) {
+          prefix = `${String.fromCharCode(65 + (idx % 26))}. `;
+        } else if (/^(?:lowerLetter|lowerAlpha)$/i.test(numFmt)) {
+          prefix = `${String.fromCharCode(97 + (idx % 26))}. `;
+        } else if (/^(?:decimal|decimalZero|ordinal)$/i.test(numFmt)) {
+          prefix = `${idx + 1}. `;
+        }
+        activeListItems.push(`${prefix}${trimmed}`);
       } else {
+        flushActiveList();
         mdBlocks.push(trimmed);
       }
     }
   }
 
+  flushActiveList();
+
   return mdBlocks.length > 0
     ? mdBlocks.join('\n\n')
     : `# ${String(fallbackTitle || 'Uploaded Document').replace(/\.docx$/i, '')}\n`;
+}
+
+async function extractZipEntryText(bytes, view, ptr, decoder) {
+  const compressionMethod = view.getUint16(ptr + 10, true);
+  const compressedSize = view.getUint32(ptr + 20, true);
+  const localHeaderOffset = view.getUint32(ptr + 42, true);
+  const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+  const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+  const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+  const slice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+  if (compressionMethod === 0) {
+    return decoder.decode(slice);
+  }
+  if (compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(slice);
+    writer.close();
+    const outBuf = await new Response(ds.readable).arrayBuffer();
+    return decoder.decode(new Uint8Array(outBuf));
+  }
+  return null;
 }
 
 async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
@@ -325,44 +474,28 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
   const cdOffset = view.getUint32(eocdOffset + 16, true);
 
   let ptr = cdOffset;
-  let docXmlBytes = null;
+  let docXmlText = null;
+  let numberingXmlText = '';
   const decoder = new TextDecoder('utf-8');
 
   for (let e = 0; e < cdEntries; e++) {
     if (view.getUint32(ptr, true) !== 0x02014b50) break;
-    const compressionMethod = view.getUint16(ptr + 10, true);
-    const compressedSize = view.getUint32(ptr + 20, true);
     const fileNameLen = view.getUint16(ptr + 28, true);
     const extraLen = view.getUint16(ptr + 30, true);
     const commentLen = view.getUint16(ptr + 32, true);
-    const localHeaderOffset = view.getUint32(ptr + 42, true);
     const entryName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + fileNameLen));
 
     if (entryName === 'word/document.xml') {
-      const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-      const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-      const slice = bytes.subarray(dataStart, dataStart + compressedSize);
-
-      if (compressionMethod === 0) {
-        docXmlBytes = slice;
-      } else if (compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(slice);
-        writer.close();
-        const outBuf = await new Response(ds.readable).arrayBuffer();
-        docXmlBytes = new Uint8Array(outBuf);
-      }
-      break;
+      docXmlText = await extractZipEntryText(bytes, view, ptr, decoder);
+    } else if (entryName === 'word/numbering.xml') {
+      numberingXmlText = (await extractZipEntryText(bytes, view, ptr, decoder)) || '';
     }
     ptr += 46 + fileNameLen + extraLen + commentLen;
   }
 
-  if (!docXmlBytes) {
+  if (!docXmlText) {
     throw new Error('Could not extract word/document.xml from .docx file.');
   }
 
-  const xmlText = decoder.decode(docXmlBytes);
-  return docxXmlToCleanMarkdown(xmlText, fallbackTitle);
+  return docxXmlToCleanMarkdown(docXmlText, fallbackTitle, numberingXmlText);
 }

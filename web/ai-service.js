@@ -21,8 +21,10 @@ import {
   convertTokamakCataTableToDropdown,
   convertMarkdownCataChunkToMtf,
   resolveMcqAnswerKeyLetter,
+  isTrueFalseItemChunk,
+  resolveTrueFalseAnswerKey,
 } from './heuristic-analyzer.js';
-import { parseOliTokamakQuestions } from './scorer.js';
+import { parseOliTokamakQuestions, normalizeQuestionFormat } from './scorer.js';
 
 // Private closure memory — never persisted to Web Storage!
 let ephemeralApiKey = '';
@@ -607,6 +609,23 @@ function normalizeDraftedLosPayload(raw) {
   return { candidateLosMarkdown: md };
 }
 
+export function safeNormalizeLlmQuestionFormat(rawFmt) {
+  try {
+    return normalizeQuestionFormat(String(rawFmt || 'mcq'));
+  } catch {
+    const s = String(rawFmt || '').toLowerCase();
+    if (/\b(?:cata|check[_\s-]*all|multi[_\s-]*select|select[_\s-]*all)\b/.test(s)) return 'cata';
+    if (/\b(?:open|essay|free|written|long|rubric|constructed)\b/.test(s)) return 'open_ended';
+    if (/\b(?:num|math|calc|quant|formula)\b/.test(s)) return 'numeric_math';
+    if (/\b(?:order|seq|rank|drag|sort)\b/.test(s)) return 'ordering';
+    if (/\b(?:multi[_\s-]*input|multi[_\s-]*part|dropdown|match|matrix|table)\b/.test(s)) {
+      return 'multi_input';
+    }
+    if (/\b(?:short|blank|cloze|text[_\s-]*entry|fill)\b/.test(s)) return 'short_text';
+    return 'mcq';
+  }
+}
+
 export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
   const validCheckIds = new Set(rubric.checks.map((c) => c.id));
   const validStatuses = new Set(['revise', 'unverified', 'not_applicable', 'meets', 'minor_risk']);
@@ -679,7 +698,7 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
   const rawQuestions = Array.isArray(raw?.questions) ? raw.questions : [];
   const questions = rawQuestions.map((q, i) => {
     const base = sanitizeUnit(q, `q${i + 1}`);
-    const rawFormat = String(q.rawFormat || 'mcq');
+    const rawFormat = safeNormalizeLlmQuestionFormat(q.rawFormat);
     const s3Unverified = base.findings.find((f) => f.check === 'S3' && f.status === 'unverified');
 
     if (rawFormat === 'open_ended' && s3Unverified) {
@@ -1284,10 +1303,10 @@ export function synthesizeContextAwareFallbackFix(
     // Ordering sequence precondition feedback (FB-R1 / FB-R2)
     if (/^FB-R/.test(checkId)) {
       const stepLines = nonEmptyLines
-        .filter((l) => /^\s*\d+[.)]\s+/.test(l))
+        .filter((l) => /^\s*(?:\d+[.)]|[-*•])\s+/.test(l) && !/^\s*[-*•]?\s*Feedback\b/i.test(l))
         .map((l) =>
           l
-            .replace(/^\s*\d+[.)]\s+(?:(?:First|Second|Third|Finally|Lastly),\s*)?/i, '')
+            .replace(/^\s*(?:\d+[.)]|[-*•])\s+(?:(?:First|Second|Third|Next|Then|Finally|Lastly),\s*)?/i, '')
             .replace(/[.]+$/, '')
             .trim(),
         );
@@ -1385,6 +1404,21 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
 
+    if (allowsMcqOptionFeedback && isTrueFalseItemChunk(docMarkdown)) {
+      const tfRight = resolveTrueFalseAnswerKey(docMarkdown) || 'True';
+      const tfWrong = tfRight === 'True' ? 'False' : 'True';
+      const tfBlock = isElementaryAudience
+        ? `Feedback: **${tfRight} (Right!):** Matches the science clue in the statement. **${tfWrong} (Not quite):** Flips the clue—re-read what happens in the statement!`
+        : wantsConcise
+          ? `Feedback: **${tfRight} (Correct):** Matches the governing condition in the statement. **${tfWrong} (Incorrect):** Reverses the stated condition.`
+          : `Feedback: **${tfRight} (Correct):** Evaluates the statement accurately against the governing condition in the prompt. **${tfWrong} (Incorrect):** Reverses or overlooks a required condition in the statement.`;
+      const isExistingFbLine = /^\s*(?:\*\*)?(?:Feedback|Self-Check\s+Guidance)\b/i.test(anchorLine);
+      return {
+        quote: anchorLine,
+        replacement: isExistingFbLine ? tfBlock : `${anchorLine}\n\n${tfBlock}`,
+      };
+    }
+
     const isSelfCheckAnchor = /^Self-Check\s+Guidance:/i.test(anchorLine) || checkId === 'P4';
     const headerPrefix = isSelfCheckAnchor ? 'Self-Check Criteria' : 'Model Response & Self-Check';
     const openFb = isElementaryAudience
@@ -1419,8 +1453,11 @@ export function synthesizeContextAwareFallbackFix(
   }
 
   // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended)
+  const isTfExcerpt = parsedOpts.length < 2 && isTrueFalseItemChunk(docMarkdown);
   const looksLikeOpenEnded =
-    parsedOpts.length === 0 ||
+    (!isTfExcerpt &&
+      parsedOpts.length === 0 &&
+      !/\b(?:Numeric|Ordering|Matching|Fill[- ]in)\b/i.test(docMarkdown)) ||
     /\b(?:Open[- ]Ended|essay|short[- ]answer|explain\s+in\s+\d+|Graded\s+by)\b/i.test(docMarkdown);
   if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && looksLikeOpenEnded)) {
     const rubricBlock = isElementaryAudience
@@ -1443,7 +1480,14 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 2a. Unkeyed MCQ S3 fallback (P2-2): mark candidate key option with * instead of emitting a blockquote note
+  // 2a. Unkeyed MCQ / True-False S3 fallback (P2-2, P0-2): mark candidate key without blockquote notes
+  if (checkId === 'S3' && isTfExcerpt && !resolveTrueFalseAnswerKey(docMarkdown)) {
+    const lastSliceLine = nonEmptyLines[nonEmptyLines.length - 1]?.trim() || anchorLine;
+    return {
+      quote: lastSliceLine,
+      replacement: `${lastSliceLine}\nAnswer: True`,
+    };
+  }
   if (checkId === 'S3' && parsedOpts.length >= 2 && !parsedOpts.some((o) => o.isKey)) {
     const rawOptLines = nonEmptyLines.filter((l) => optionRe.test(l));
     const candidateOptLine =
@@ -1491,14 +1535,30 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  if (checkId === 'IWF-03' && /\bnone\s+of\s+the\s+above\b/i.test(anchorLine)) {
+  if ((checkId === 'IWF-03' || checkId === 'P5') && /\bnone\s+of\s+the\s+above\b/i.test(anchorLine)) {
     const optPrefix = anchorLine.match(optPrefixExtractRe)?.[0] || '- D. ';
     const hasInlineStar = /\*\s*$/.test(anchorLine);
+    const notaLet =
+      anchorLine.match(/(?:\(([A-Ea-e])\)|([A-Ea-e])[.:)])/)?.slice(1).find(Boolean)?.toUpperCase() ||
+      'D';
+    const isNotaKey = hasInlineStar || (Boolean(explicitKeyLetter) && explicitKeyLetter === notaLet);
+    const otherOpts = parsedOpts.filter((o) => !/\bnone\s+of\s+the\s+above\b/i.test(o.text));
+    if (isNotaKey) {
+      return {
+        quote: anchorLine,
+        replacement: `${optPrefix}${
+          isElementaryAudience || wantsPlainLanguage
+            ? 'Applies the main rule directly to the clue given in the scenario'
+            : 'Applies the target rule directly to the stated scenario constraints'
+        }${hasInlineStar ? ' *' : ''}`,
+      };
+    }
+    const refText = otherOpts[0]?.text?.replace(/[.]+$/, '') || '';
     return {
       quote: anchorLine,
       replacement: `${optPrefix}${
-        hasInlineStar
-          ? 'Applies the target rule directly to the stated scenario constraints *'
+        refText
+          ? `Applies the opposite relationship to ${refText.charAt(0).toLowerCase()}${refText.slice(1)}`
           : 'Confuses the target mechanism with an unrelated surface feature in the prompt'
       }`,
     };
@@ -1563,14 +1623,18 @@ export function synthesizeContextAwareFallbackFix(
   }
 
   if (checkId === 'ORD-05' && anchorLine) {
-    const stepBlockMatch = String(docMarkdown || '').match(/(?:^\d+[.)]\s+[^\n]+(?:\n|$))+/m)?.[0]?.trim();
-    const targetBlock = /\d+[.)]\s+/.test(anchorLine) ? anchorLine : stepBlockMatch || anchorLine;
+    const stepBlockMatch = String(docMarkdown || '')
+      .match(/(?:^(?:\d+[.)]|[-*•])\s+[^\n]+(?:\n|$))+/m)?.[0]
+      ?.trim();
+    const targetBlock = /^(?:\d+[.)]|[-*•])\s+/.test(anchorLine)
+      ? anchorLine
+      : stepBlockMatch || anchorLine;
     let cleaned = targetBlock
       .split('\n')
       .map((line) =>
         line
           .replace(
-            /^(\s*\d+[.)]\s+)(?:First|Second|Third|Next|Then|Finally|Lastly),\s*([a-zA-Z])?/i,
+            /^(\s*(?:\d+[.)]|[-*•])\s+)(?:First|Second|Third|Next|Then|Finally|Lastly),\s*([a-zA-Z])?/i,
             (_m, prefix, ch) => `${prefix}${ch ? ch.toUpperCase() : ''}`,
           )
           .replace(/\bDrag\s+cards\s+with\s+mouse\b/gi, 'Order the steps using drag-and-drop or keyboard rank menus'),
@@ -1739,7 +1803,7 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 3. Learning Objective checks (O1..O6) — preserve single LO prefix & capitalize leading verb!
+  // 3. Learning Objective checks (O1..O6) — preserve single LO prefix & ensure observable Bloom verb!
   if (/^O[1-6]$/.test(checkId) && anchorLine) {
     const prefixMatch = anchorLine.match(
       /^(\s*(?:[-*•]|\d+[.)])?\s*(?:\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)[.:]?\*{0,2}\s*)?)(.*)$/i,
@@ -1764,22 +1828,55 @@ export function synthesizeContextAwareFallbackFix(
       targetVerb,
     );
 
-    // If compound objective (3+ clauses/commas), split cleanly into sub-lettered bullets preserving all clauses!
+    if (/^(?:how|why|whether|what|when|where)\b/i.test(body)) {
+      const leadVerb = isElementaryAudience
+        ? 'Identify and explain'
+        : wantsPlainLanguage
+          ? 'Explain and apply'
+          : wantsConcise
+            ? 'Explain'
+            : 'Explain and analyze';
+      body = `${leadVerb} ${body.charAt(0).toLowerCase()}${body.slice(1)}`;
+    } else if (
+      /^(?:the|a|an|basic|core|key|principles?\s+of|fundamentals?\s+of|concepts?\s+of|overview\s+of)\b/i.test(
+        body,
+      )
+    ) {
+      const leadVerb = isElementaryAudience
+        ? 'Identify and explain'
+        : wantsPlainLanguage
+          ? 'Identify and apply'
+          : 'Analyze and apply';
+      body = `${leadVerb} ${body.charAt(0).toLowerCase()}${body.slice(1)}`;
+    }
+
+    // If compound objective (3+ clauses/commas), split cleanly into sub-lettered items preserving bullet or numbered style!
     const clauses = body
       .replace(/[.]+$/, '')
       .split(
-        /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate)\b)/i,
+        /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate|identify|measure|graph)\b)/i,
       )
       .map((c) => c.trim())
       .filter((c) => c.length > 3);
 
     if (clauses.length >= 3) {
+      const numberedPrefix = rawPrefix.match(/^(\s*)(\d+)([.)])\s+/);
       const baseTagMatch = rawPrefix.match(/\b(LO[-_\s]?\d+|Objective\s+\d+)\b/i);
-      const baseTag = baseTagMatch ? baseTagMatch[1] : 'LO1';
-      const hasLeadingBullet = /^\s*(?:[-*•]|\d+[.)])\s+/.test(rawPrefix);
+      const baseTag = baseTagMatch
+        ? baseTagMatch[1]
+        : numberedPrefix
+          ? `LO${numberedPrefix[2]}`
+          : 'LO1';
+      const hasLeadingBullet = /^\s*[-*•]\s+/.test(rawPrefix);
       const splitLines = clauses.map((cl, ci) => {
         const capClause = cl.charAt(0).toUpperCase() + cl.slice(1);
         const suffix = String.fromCharCode(97 + ci);
+        if (numberedPrefix) {
+          const indent = numberedPrefix[1] || '';
+          const num = Number(numberedPrefix[2]) + ci;
+          const punc = numberedPrefix[3];
+          return `${indent}${num}${punc} **${baseTag}${suffix}:** ${capClause}.`;
+        }
         const bullet = ci === 0 ? (hasLeadingBullet ? '- ' : '') : '- ';
         return `${bullet}**${baseTag}${suffix}:** ${capClause}.`;
       });
@@ -1818,7 +1915,7 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
-  // 3a. Short-text normalization variants (TXT-03) & Assessment Purpose header (S1)
+  // 3a. Short-text normalization variants (TXT-03) & Assessment Purpose / Sampling headers (S1, S2)
   if (checkId === 'TXT-03') {
     const ansLineInSlice = nonEmptyLines.find((l) => /^\s*Answer:/i.test(l));
     const effectiveAns = ansLineInSlice ? ansLineInSlice.trim() : anchorLine;
@@ -1867,6 +1964,42 @@ export function synthesizeContextAwareFallbackFix(
     return {
       quote: anchorLine,
       replacement: `${anchorLine}\n\n${purposeLine}`,
+    };
+  }
+
+  if (checkId === 'S2' && anchorLine) {
+    const omittedLoMatch = anchorLine.match(/\b(LO[-_\s]?\d+[a-z]?)\b/i);
+    const targetLoTag = omittedLoMatch
+      ? omittedLoMatch[1].replace(/\s+/g, '').toUpperCase()
+      : 'LO2';
+    const loSourceLines = String(linkedLoMarkdown || docMarkdown || '').split('\n');
+    const matchedLoLine = loSourceLines.find((l) =>
+      new RegExp(`\\b${targetLoTag}\\b`, 'i').test(l),
+    );
+    const cleanLoClaim = matchedLoLine
+      ? matchedLoLine
+          .replace(/^[-*•\d.)\s]+/, '')
+          .replace(/\*{0,2}LO[-_\s]?\d+[a-z]?:?\*{0,2}\s*/i, '')
+          .replace(/[.]+$/, '')
+          .trim()
+      : `the target capability specified in ${targetLoTag}`;
+    const existingQCount = (
+      String(docMarkdown || '').match(/^(?:#{2,4}\s*|\*\*\s*)?(?:Question|Item|Problem|Q)\s*\d+\b/gim) ||
+      []
+    ).length;
+    const nextQNum = existingQCount + 1;
+    const draftedItem = [
+      `### Question ${nextQNum} (${targetLoTag})`,
+      `Given a scenario testing how learners ${cleanLoClaim.charAt(0).toLowerCase()}${cleanLoClaim.slice(1)}, which action best satisfies all governing conditions?`,
+      `- A. Verify the governing conditions in the scenario and justify the conclusion with specific evidence *`,
+      `- B. Rely on surface keywords without checking the underlying boundary conditions`,
+      `- C. Reverse the governing relationship between the input condition and outcome`,
+      `Feedback: **A (Correct):** Directly verifies the governing conditions for ${targetLoTag} using scenario evidence. **B (Incorrect):** Surface cues fail when boundary conditions shift. **C (Incorrect):** Reverses the target relationship.`,
+    ].join('\n');
+    const isScopeOmissionNote = /^Scope\s+Note:[^\n]*omitted/i.test(anchorLine);
+    return {
+      quote: anchorLine,
+      replacement: isScopeOmissionNote ? draftedItem : `${anchorLine}\n\n${draftedItem}`,
     };
   }
 

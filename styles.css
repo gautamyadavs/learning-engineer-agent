@@ -556,7 +556,7 @@ textarea {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sheet);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .sheet-toolbar {
@@ -568,6 +568,7 @@ textarea {
   padding: 11px 20px;
   background: hsl(40, 22%, 98.5%);
   border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 .sheet-toolbar__left,
@@ -677,6 +678,7 @@ textarea {
   min-height: 610px;
   padding: 28px 36px;
   border: none;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   background: var(--bg-sheet);
   color: var(--ink-900);
   font-family: var(--font-mono);
@@ -694,6 +696,7 @@ textarea {
 .annotated-canvas {
   padding: 32px 42px 46px;
   min-height: 580px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   font-family: var(--font-doc);
   font-size: 16.5px;
   line-height: 1.76;
@@ -2388,9 +2391,9 @@ textarea {
   margin: 2px 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
+  background: var(--bg-elevated);
   color: var(--ink-900);
-  font-family: var(--font-sans);
+  font-family: var(--font-ui);
   font-size: 12.5px;
   line-height: 1.45;
   vertical-align: baseline;
@@ -2402,7 +2405,7 @@ textarea {
 }
 
 .annotated-ext-link {
-  color: var(--accent-700, #175cd3);
+  color: var(--brand-700);
   text-decoration: underline;
   text-underline-offset: 2px;
   font-weight: 500;
@@ -2419,7 +2422,7 @@ textarea {
   padding: 12px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--bg-subtle);
+  background: var(--bg-code);
   color: var(--ink-900);
   font-family: var(--font-mono);
   font-size: 12.5px;

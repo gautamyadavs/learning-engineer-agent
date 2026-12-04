@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.8.4 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.8.6 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -39,6 +39,7 @@ import {
   extractAuthorableProseForMetrics,
   computeUnitBlockBounds,
   resolveUnitScopedQuoteRange,
+  computeSequentialBlockDiffHunks,
 } from './heuristic-analyzer.js';
 import {
   isGateEnabled,
@@ -559,6 +560,7 @@ async function triggerAudit(actionType = 'review') {
     v.savedAuditSnapshot = {
       auditPayload: structuredClone(state.auditPayload),
       findings: structuredClone(state.findings),
+      pkAudit: structuredClone(state.pkAudit),
       scoredMarkdown: v.markdown,
       scoredLinkedLoMarkdown: v.linkedLoMarkdown,
       stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
@@ -1155,12 +1157,18 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
 
   els.inlineHlPopover.hidden = false;
 
-  // Position cleanly below the clicked <mark> inside .paper-sheet (clamped on 390px mobile screens!)
+  // Position cleanly below (or flip above near bottom edge) inside .paper-sheet (clamped on 390px mobile screens!)
   const sheetRect = els.paperDropzone.getBoundingClientRect();
   const markRect = markEl.getBoundingClientRect();
   const popWidth =
     els.inlineHlPopover.offsetWidth || Math.min(390, Math.max(220, sheetRect.width - 24));
-  const topPx = Math.max(54, markRect.bottom - sheetRect.top + 8);
+  const popHeight = els.inlineHlPopover.offsetHeight || 195;
+  const belowTopPx = markRect.bottom - sheetRect.top + 8;
+  const aboveTopPx = markRect.top - sheetRect.top - popHeight - 8;
+  const topPx =
+    belowTopPx + popHeight > sheetRect.height - 12 && aboveTopPx >= 48
+      ? aboveTopPx
+      : Math.max(54, belowTopPx);
   const maxLeft = Math.max(12, sheetRect.width - popWidth - 12);
   const leftPx = Math.max(12, Math.min(maxLeft, markRect.left - sheetRect.left));
   els.inlineHlPopover.style.top = `${topPx}px`;
@@ -2988,14 +2996,18 @@ function isPurePostAnchorAppend(f) {
 }
 
 function areFindingsMutuallyCombinableOnSameRange(a, b) {
-  if (!a?.range || !b?.range) return false;
-  return (
-    a.range.start === b.range.start &&
-    a.range.end === b.range.end &&
-    a.check !== b.check &&
-    isPurePostAnchorAppend(a) &&
-    isPurePostAnchorAppend(b)
-  );
+  if (!a?.range || !b?.range || a.check === b.check) return false;
+  const aPost = isPurePostAnchorAppend(a);
+  const bPost = isPurePostAnchorAppend(b);
+  if (aPost && bPost) {
+    return a.range.start === b.range.start && a.range.end === b.range.end;
+  }
+  if (aPost !== bPost) {
+    const post = aPost ? a : b;
+    const base = aPost ? b : a;
+    return base.range.end === post.range.end && base.range.start <= post.range.start;
+  }
+  return false;
 }
 
 function unstageOverlappingFindings(targetFinding) {
@@ -3018,13 +3030,18 @@ function unstageOverlappingFindings(targetFinding) {
 }
 
 function formatReplacementPreservingListStructure(docText, range, replacement) {
-  if (!replacement || !replacement.includes('\n')) return replacement;
+  if (!replacement || !replacement.includes('\n') || /\n\s*\n/.test(replacement)) {
+    return replacement;
+  }
   const lineStart = docText.lastIndexOf('\n', Math.max(0, range.start - 1)) + 1;
   const prefixBeforeRange = docText.slice(lineStart, range.start);
-  const bulletMatch = prefixBeforeRange.match(/^(\s*[-*•]\s+)/);
-  if (!bulletMatch) return replacement;
+  const listMatch = prefixBeforeRange.match(/^(\s*)(?:([-*•])|(\d+)([.)]))\s+/);
+  if (!listMatch) return replacement;
 
-  const bulletIndentPrefix = bulletMatch[1];
+  const indent = listMatch[1] || '';
+  const bulletChar = listMatch[2] || '';
+  const baseNum = listMatch[3] ? Number(listMatch[3]) : null;
+  const numPunc = listMatch[4] || '.';
   const lines = replacement.split('\n').filter((l, i) => i === 0 || l.trim().length > 0);
   if (lines.length <= 1) return replacement;
 
@@ -3032,10 +3049,13 @@ function formatReplacementPreservingListStructure(docText, range, replacement) {
     .map((line, idx) => {
       if (idx === 0) return line;
       const trimmed = line.trim();
-      if (/^[-*•]\s+/.test(trimmed)) {
-        return `${bulletIndentPrefix.match(/^\s*/)?.[0] || ''}${trimmed}`;
+      if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed)) {
+        return `${indent}${trimmed}`;
       }
-      return `${bulletIndentPrefix}${trimmed}`;
+      if (baseNum !== null) {
+        return `${indent}${baseNum + idx}${numPunc} ${trimmed}`;
+      }
+      return `${indent}${bulletChar} ${trimmed}`;
     })
     .join('\n');
 }
@@ -3354,32 +3374,7 @@ function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
 }
 
 function computeBlockDiffHunks(beforeText = '', afterText = '', sectionPrefix = 'Document Block') {
-  const beforeBlocks = String(beforeText || '')
-    .trim()
-    .split(/\n{2,}/)
-    .map((b) => b.trim())
-    .filter(Boolean);
-  const afterBlocks = String(afterText || '')
-    .trim()
-    .split(/\n{2,}/)
-    .map((b) => b.trim())
-    .filter(Boolean);
-
-  const afterSet = new Set(afterBlocks);
-  const beforeSet = new Set(beforeBlocks);
-  const removedOnly = beforeBlocks.filter((b) => !afterSet.has(b));
-  const addedOnly = afterBlocks.filter((b) => !beforeSet.has(b));
-
-  const pairCount = Math.max(removedOnly.length, addedOnly.length);
-  const hunks = [];
-  for (let i = 0; i < pairCount; i++) {
-    hunks.push({
-      heading: `${sectionPrefix} · Change ${i + 1}`,
-      del: removedOnly[i] || '',
-      add: addedOnly[i] || '',
-    });
-  }
-  return hunks;
+  return computeSequentialBlockDiffHunks(beforeText, afterText, sectionPrefix);
 }
 
 function openVersionComparisonModal(triggerEl = els.btnCompareVersion) {
@@ -3435,7 +3430,7 @@ function openVersionComparisonModal(triggerEl = els.btnCompareVersion) {
 
 function applyAcceptedChangesAsNewVersion() {
   const v = currentVersion();
-  // Snapshot source version's open findings (including any generated ✨ Write Fix rewrites) before dismissing
+  // Snapshot source version's open findings + PK state (including any generated ✨ Write Fix rewrites) before dismissing
   if (v && state.auditPayload && state.scoredVersionId === v.id) {
     v.savedAuditSnapshot = {
       auditPayload: structuredClone(state.auditPayload),
@@ -3444,28 +3439,34 @@ function applyAcceptedChangesAsNewVersion() {
           item.decision === 'accepted' ? { ...item, decision: 'pending' } : item,
         ),
       ),
+      pkAudit: structuredClone(state.pkAudit),
       scoredMarkdown: v.markdown,
       scoredLinkedLoMarkdown: v.linkedLoMarkdown,
       stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
     };
   }
 
+  // Sort bottom-up by end offset first (and wider base range first on identical end offsets) so indices never drift!
   const accepted = state.findings
     .filter((f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range)
-    .sort((a, b) => b.range.start - a.range.start || a.rank - b.rank); // Apply bottom-up so indices never drift!
+    .sort((a, b) => b.range.end - a.range.end || a.range.start - b.range.start || a.rank - b.rank);
 
   let updatedMd = v.markdown;
   let sharedAiFixesApplied = 0;
 
-  // Group findings that share the exact same range when both are pure post-anchor appends
+  // Group findings that are mutually combinable (same-range post-anchor appends OR end-aligned base + post-anchor append)
   const spliceGroups = [];
   for (const f of accepted) {
     if (!f.userEdited && !f.quotaPreCharged) sharedAiFixesApplied += 1;
     const prev = spliceGroups[spliceGroups.length - 1];
-    if (prev && areFindingsMutuallyCombinableOnSameRange(prev.items[0], f)) {
+    if (prev && prev.items.every((existing) => areFindingsMutuallyCombinableOnSameRange(existing, f))) {
       prev.items.push(f);
+      prev.range = {
+        start: Math.min(prev.range.start, f.range.start),
+        end: Math.max(prev.range.end, f.range.end),
+      };
     } else {
-      spliceGroups.push({ range: f.range, items: [f] });
+      spliceGroups.push({ range: { start: f.range.start, end: f.range.end }, items: [f] });
     }
   }
 
@@ -3474,12 +3475,15 @@ function applyAcceptedChangesAsNewVersion() {
     if (grp.items.length === 1) {
       rawCombinedReplacement = grp.items[0].replacement;
     } else {
-      const anchorQuote = grp.items[0].quote;
-      const appendedParts = grp.items
-        .slice()
-        .sort((a, b) => a.rank - b.rank)
-        .map((item) => item.replacement.slice(item.quote.length + 2).trim());
-      rawCombinedReplacement = `${anchorQuote}\n\n${appendedParts.join('\n\n')}`;
+      const baseItem = grp.items.find((x) => !isPurePostAnchorAppend(x));
+      const postItems = grp.items
+        .filter((x) => isPurePostAnchorAppend(x))
+        .sort((a, b) => a.rank - b.rank);
+      const appendedParts = postItems.map((item) =>
+        item.replacement.slice(item.quote.length + 2).trim(),
+      );
+      const leadText = baseItem ? baseItem.replacement : grp.items[0].quote;
+      rawCombinedReplacement = `${leadText}\n\n${appendedParts.join('\n\n')}`;
     }
     const safeReplacement = formatReplacementPreservingListStructure(
       updatedMd,
@@ -3502,6 +3506,7 @@ function applyAcceptedChangesAsNewVersion() {
     title: v.title,
     markdown: updatedMd.replace(/\n{3,}/g, '\n\n'),
     linkedLoMarkdown: v.linkedLoMarkdown,
+    savedPkAudit: structuredClone(state.pkAudit),
   });
   state.currentVersionIdx = state.versions.length - 1;
 
@@ -3571,6 +3576,9 @@ async function runPriorKnowledgeAuditFlow() {
       state.railTab = 'pk';
     } else {
       recomputeDeterministicScore();
+      if (v?.savedAuditSnapshot) {
+        v.savedAuditSnapshot.pkAudit = structuredClone(state.pkAudit);
+      }
     }
     renderAll();
     showToast(
@@ -3591,10 +3599,12 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
   const v = currentVersion();
 
   const snapshotOutgoingVersion = () => {
+    if (v) v.savedPkAudit = structuredClone(state.pkAudit);
     if (v && state.auditPayload && state.scoredVersionId === v.id && !state.awaitingRecheck) {
       v.savedAuditSnapshot = {
         auditPayload: structuredClone(state.auditPayload),
         findings: structuredClone(state.findings),
+        pkAudit: structuredClone(state.pkAudit),
         scoredMarkdown: v.markdown,
         scoredLinkedLoMarkdown: v.linkedLoMarkdown,
         stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
@@ -3613,13 +3623,14 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     });
 
     const nextNum = state.versions.length + 1;
-    state.versions.push({
+    const newVer = {
       id: `v${nextNum}`,
       label: `v${nextNum} · Promoted PK to LO`,
       title: v.title,
       markdown: usesExternalLoDoc ? v.markdown : preview.afterMarkdown,
       linkedLoMarkdown: usesExternalLoDoc ? preview.afterMarkdown : v.linkedLoMarkdown,
-    });
+    };
+    state.versions.push(newVer);
     state.currentVersionIdx = state.versions.length - 1;
     state.awaitingRecheck = true;
 
@@ -3633,6 +3644,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
         appliedVersionId: `v${nextNum}`,
       },
     };
+    newVer.savedPkAudit = structuredClone(state.pkAudit);
     recomputeDeterministicScore();
     renderAll();
     showToast(
@@ -3662,13 +3674,14 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     });
 
     const nextNum = state.versions.length + 1;
-    state.versions.push({
+    const newVer = {
       id: `v${nextNum}`,
       label: `v${nextNum} · Added PK Refresher`,
       title: v.title,
       markdown: placement.updatedCurrentDocMarkdown,
       linkedLoMarkdown: v.linkedLoMarkdown,
-    });
+    };
+    state.versions.push(newVer);
     state.currentVersionIdx = state.versions.length - 1;
     state.awaitingRecheck = true;
 
@@ -3682,6 +3695,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
         recheckStatus: 'meets',
       },
     };
+    newVer.savedPkAudit = structuredClone(state.pkAudit);
     recomputeDeterministicScore();
     renderAll();
     showToast(
@@ -3851,6 +3865,9 @@ function bindEvents() {
   els.versionSelect.addEventListener('change', (e) => {
     syncEditorToCurrentVersion();
     const outgoingVer = currentVersion();
+    if (outgoingVer) {
+      outgoingVer.savedPkAudit = structuredClone(state.pkAudit);
+    }
     if (
       outgoingVer &&
       state.auditPayload &&
@@ -3860,6 +3877,7 @@ function bindEvents() {
       outgoingVer.savedAuditSnapshot = {
         auditPayload: structuredClone(state.auditPayload),
         findings: structuredClone(state.findings),
+        pkAudit: structuredClone(state.pkAudit),
         scoredMarkdown: outgoingVer.markdown,
         scoredLinkedLoMarkdown: outgoingVer.linkedLoMarkdown,
         stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
@@ -3875,6 +3893,11 @@ function bindEvents() {
       snap.scoredLinkedLoMarkdown === selectedVer.linkedLoMarkdown
     ) {
       state.auditPayload = structuredClone(snap.auditPayload);
+      if (snap.pkAudit) {
+        state.pkAudit = structuredClone(snap.pkAudit);
+      } else if (selectedVer?.savedPkAudit) {
+        state.pkAudit = structuredClone(selectedVer.savedPkAudit);
+      }
       state.scoredVersionId = selectedVer.id;
       state.awaitingRecheck = false;
       state.activeFindingId = null;
@@ -3886,8 +3909,14 @@ function bindEvents() {
         buildFlattenedFindings(selectedVer.markdown, state.auditPayload);
       }
       recomputeDeterministicScore();
-    } else if (state.scoreOutput) {
-      state.awaitingRecheck = state.scoredVersionId !== selectedVer?.id;
+    } else {
+      if (selectedVer?.savedPkAudit) {
+        state.pkAudit = structuredClone(selectedVer.savedPkAudit);
+      }
+      if (state.scoreOutput) {
+        state.awaitingRecheck = state.scoredVersionId !== selectedVer?.id;
+        recomputeDeterministicScore();
+      }
     }
     renderAll();
   });
@@ -4310,7 +4339,7 @@ async function ingestUploadedFile(file) {
         md,
       );
     const bulletlessChoiceLines = (
-      md.match(/^\s*(?:\([A-D]\)|[A-D][.:)])\s+\S+/gm) || []
+      md.match(/^\s*(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S+/gm) || []
     ).length;
     const looksLikeFullModule =
       (hasLessonPractice && hasModuleCheckpointQuiz) || /\bFull\s+Module\b/i.test(md);
@@ -4318,7 +4347,7 @@ async function ingestUploadedFile(file) {
     const looksLikeQuiz =
       !looksLikeFullModule &&
       !looksLikeLesson &&
-      (/\b(?:Q(?:uestion)?\s*1|Quiz|Exit\s+Ticket|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop)\b/i.test(
+      (/\b(?:Q(?:uestion)?\s*1|Quiz|Exit\s+Ticket|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop|True\s*(?:\/|\s+or\s+)\s*False)\b/i.test(
         md,
       ) ||
         /\|\s*CustomElement\s*\|\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)\b/i.test(md) ||
@@ -4326,7 +4355,7 @@ async function ingestUploadedFile(file) {
         /^\s*(?:Correct\s+)?Answer(?:\s+Key)?\s*:\s*\S+/im.test(md) ||
         /_{3,}/.test(md) ||
         bulletlessChoiceLines >= 2 ||
-        /^\s*[-*]\s*(?:\[[xX ]\]\s+|[A-D][.:)])/m.test(md));
+        /^\s*[-*]\s*(?:\[[xX ]\]\s+|[A-Ea-e][.:)])/m.test(md));
 
     state.track = looksLikeFullModule
       ? 'full_module'

@@ -136,11 +136,23 @@ export interface QuestionEvaluationInput {
 
 const FORMAT_ALIAS_MAP: Record<string, QuestionFormatId> = {
   mcq: 'mcq',
+  multiple_choice: 'mcq',
+  multiple_choice_question: 'mcq',
+  multiple_choice_single_select: 'mcq',
   single_select: 'mcq',
+  single_choice: 'mcq',
   lbd_mcq: 'mcq',
   digt_mcq: 'mcq',
   true_false: 'mcq',
+  true_or_false: 'mcq',
+  t_f: 'mcq',
+  tf: 'mcq',
   open_ended: 'open_ended',
+  open_response: 'open_ended',
+  short_answer: 'open_ended',
+  free_response: 'open_ended',
+  written_response: 'open_ended',
+  long_answer: 'open_ended',
   essay: 'open_ended',
   paragraph: 'open_ended',
   constructed_response: 'open_ended',
@@ -150,10 +162,16 @@ const FORMAT_ALIAS_MAP: Record<string, QuestionFormatId> = {
   cata: 'cata',
   sata: 'cata',
   multiple_select: 'cata',
+  multi_select: 'cata',
+  select_all: 'cata',
   select_all_that_apply: 'cata',
   check_all_that_apply: 'cata',
   numeric_math: 'numeric_math',
   numeric: 'numeric_math',
+  numeric_input: 'numeric_math',
+  numeric_response: 'numeric_math',
+  calculation: 'numeric_math',
+  quantitative: 'numeric_math',
   number: 'numeric_math',
   numbers: 'numeric_math',
   math: 'numeric_math',
@@ -161,21 +179,34 @@ const FORMAT_ALIAS_MAP: Record<string, QuestionFormatId> = {
   formula: 'numeric_math',
   short_text: 'short_text',
   fill_in_the_blank: 'short_text',
+  fill_in_the_blanks: 'short_text',
+  fill_in_blank: 'short_text',
+  fill_in_blanks: 'short_text',
   fitb: 'short_text',
+  cloze: 'short_text',
   completion: 'short_text',
   cloze_text: 'short_text',
+  text_entry: 'short_text',
   ordering: 'ordering',
   sequencing: 'ordering',
+  sequence: 'ordering',
   ranking: 'ordering',
+  rank_order: 'ordering',
+  drag_and_drop: 'ordering',
+  put_in_order: 'ordering',
   parsons: 'ordering',
   multi_input: 'multi_input',
+  multi_part: 'multi_input',
   dropdown: 'multi_input',
   oli_dropdown: 'multi_input',
   dropdown_cloze: 'multi_input',
   matching: 'multi_input',
+  matching_pairs: 'multi_input',
   oli_matching: 'multi_input',
+  fill_in_table: 'multi_input',
   mtf: 'multi_input',
   multiple_true_false: 'multi_input',
+  true_false_matrix: 'multi_input',
   lbd_taf: 'multi_input',
   digt_taf: 'multi_input',
   yes_no_matrix: 'multi_input',
@@ -184,7 +215,11 @@ const FORMAT_ALIAS_MAP: Record<string, QuestionFormatId> = {
 };
 
 export function normalizeQuestionFormat(rawFormat: string): QuestionFormatId {
-  const normalizedKey = rawFormat.trim().toLowerCase().replace(/[\s\-]+/g, '_');
+  const normalizedKey = String(rawFormat || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-/()–—·]+/g, '_')
+    .replace(/^_+|_+$/g, '');
   const mapped = FORMAT_ALIAS_MAP[normalizedKey];
   if (!mapped) {
     throw new Error(`Unsupported question format: "${rawFormat}"`);
@@ -1059,20 +1094,32 @@ export function buildPromotePrerequisiteToLoPreview(params: {
   newLoId: string;
   proposedLoStatement: string;
 }): PromoteToLoPreviewResult {
-  const promotedLoLine = `- **${params.newLoId}:** ${params.proposedLoStatement.trim()}`;
-  const headingMatch = params.loDocMarkdown.match(
-    /(^|\n)(#{1,4}\s*(?:Learning\s+Objectives?|Objectives?)\s*\n+)/i,
+  const cleanStmt = params.proposedLoStatement.trim();
+  const normalizedStmt = /[.!?]$/.test(cleanStmt) ? cleanStmt : `${cleanStmt}.`;
+  const promotedLoLine = `- **${params.newLoId}:** ${normalizedStmt}`;
+  const doc = String(params.loDocMarkdown || '');
+  const headingMatch = doc.match(
+    /(^|\n)(#{1,4}\s*[^\n]*\b(?:Learning\s+Objectives?|Objectives?|Target\s+LOs?|Learning\s+Goals?)\b[^\n]*\n+(?:(?:By\s+the\s+end\s+of|Upon\s+completion\s+of)[^\n]*\n+)?)/i,
   );
 
   let afterMarkdown: string;
   if (headingMatch && headingMatch.index !== undefined) {
     const insertAt = headingMatch.index + headingMatch[0].length;
     afterMarkdown =
-      params.loDocMarkdown.slice(0, insertAt) +
+      doc.slice(0, insertAt) +
       `${promotedLoLine}\n` +
-      params.loDocMarkdown.slice(insertAt);
+      doc.slice(insertAt);
   } else {
-    afterMarkdown = `## Learning Objectives\n\n${promotedLoLine}\n\n${params.loDocMarkdown}`;
+    const h1Match = /^\s*#\s+[^\n]+\n*/.exec(doc);
+    if (h1Match) {
+      const before = h1Match[0].trimEnd();
+      const after = doc.slice(h1Match[0].length).trimStart();
+      afterMarkdown = after
+        ? `${before}\n\n## Learning Objectives\n\n${promotedLoLine}\n\n${after}`
+        : `${before}\n\n## Learning Objectives\n\n${promotedLoLine}\n`;
+    } else {
+      afterMarkdown = `## Learning Objectives\n\n${promotedLoLine}\n\n${doc}`;
+    }
   }
 
   return {

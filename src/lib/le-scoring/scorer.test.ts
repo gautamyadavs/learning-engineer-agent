@@ -29,6 +29,7 @@ import { docxXmlToCleanMarkdown, htmlToCleanMarkdown } from '../../../web/docx-l
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
+  safeNormalizeLlmQuestionFormat,
   normalizeSingleFixPayload,
   extractSingleFixFromReviewPayload,
   synthesizeContextAwareFallbackFix,
@@ -50,6 +51,7 @@ import {
   extractAuthorableProseForMetrics,
   computeUnitBlockBounds,
   resolveUnitScopedQuoteRange,
+  computeSequentialBlockDiffHunks,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -58,7 +60,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.5');
+    assert.equal(rubric.rubric_version, '0.8.6');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3492,7 +3494,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.5/);
+    assert.match(normTrack3.summary, /Rubric v0\.8\.6/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3866,11 +3868,11 @@ Feedback:
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.8.5'") &&
+      workerText.includes("rubricVersion: '0.8.6'") &&
         !workerText.includes('0.7.1') &&
         workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
         aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.5 single-line Tokamak & multi-format repair rules',
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.6 single-line Tokamak & multi-format repair rules',
     );
 
     // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
@@ -4300,15 +4302,551 @@ Feedback: **A (Correct):** Removes name, DOB, and MRN. **B (Incorrect):** Retain
   });
 });
 
+describe('Suite 18 · v0.8.6 Round-7 Bottom-Anchored Feedback, Live-LLM Format Safety, True/False & Zero-Feedback P4, PK Path C, Word/GDocs Lists & LCS Diff', () => {
+  it('P0-1 · Persona 2 & Persona 3: missing-Feedback items splice Feedback at the bottom (never above stem or colliding with C1), and built-in Sample 2 (sample-quiz-mixed-formats) stages S3 + FB-O1 on Q6 to reach 94/94 Ready in 1 pass', () => {
+    const noFeedbackQuiz = `# 5th-Grade Weather Quiz
+Purpose: Formative practice.
 
+## Learning Objectives
+- **LO1:** Explain how solar heating drives ocean evaporation.
 
+### Question 1
+What drives liquid ocean water to evaporate into invisible water vapor?
+- A. Solar energy warming the surface water *
+- B. Earth's magnetic field pulling water upward
+- C. Wind freezing droplets at the surface`;
 
+    const qV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: noFeedbackQuiz });
+    const c1 = qV1.results
+      .find((r: { unit: string }) => r.unit === 'sec-1')!
+      .findings.find((f: { check: string }) => f.check === 'C1')!;
+    const fbM1 = qV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-M1')!;
 
+    assert.equal(c1.quote, 'Question 1');
+    assert.equal(
+      fbM1.quote,
+      '- C. Wind freezing droplets at the surface',
+      'P0-1: Missing FB-M1 must anchor onto the LAST line of the question chunk, never Question 1!',
+    );
+    assert.notEqual(c1.quote, fbM1.quote);
 
+    const qV2Md = noFeedbackQuiz
+      .replace(fbM1.quote, fbM1.replacement)
+      .replace(c1.quote, c1.replacement);
+    assert.ok(
+      qV2Md.indexOf('What drives liquid ocean water') < qV2Md.indexOf('Feedback:'),
+      'P0-1: Appended Feedback block must appear BELOW the question stem and options!',
+    );
+    const qV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: qV2Md });
+    const qV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: qV2.expectedUnitsByType,
+      unitResults: qV2.results,
+      questions: qV2.questions,
+    });
+    assert.equal(qV2Score.displayScore, 94);
+    assert.equal(qV2Score.ready, true);
 
+    // Built-in Sample 2 (sample-quiz-mixed-formats): full v1 -> v2 single-pass repair hits 94/94 Ready!
+    const sample2 = SAMPLE_DOCUMENTS.find((s: { id: string }) => s.id === 'sample-quiz-mixed-formats')!;
+    const s2V1 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: sample2.markdown,
+      linkedLoMarkdown: sample2.linkedLoMarkdown,
+    });
+    const rawFindings = [
+      ...s2V1.results.flatMap((r: { unit: string; label: string; findings: Array<Record<string, unknown>> }) =>
+        r.findings
+          .filter((f) => f.status !== 'not_applicable' && f.status !== 'meets')
+          .map((f) => ({ ...f, unit: r.unit, unitLabel: r.label })),
+      ),
+      ...s2V1.questions.flatMap((q: { id: string; label: string; findings: Array<Record<string, unknown>> }) =>
+        q.findings
+          .filter((f) => f.status !== 'not_applicable' && f.status !== 'meets')
+          .map((f) => ({ ...f, unit: q.id, unitLabel: q.label })),
+      ),
+    ].map((f, idx) => ({ ...f, id: `s2-${idx + 1}`, rank: idx }));
+    const folded = foldCoResolvedFindings(rawFindings);
 
+    const occupiedByCheckUnit = new Map<string, Array<{ start: number; end: number }>>();
+    const positioned = folded.map((f: Record<string, unknown>) => {
+      const key = `${f.unit}::${f.check}`;
+      const occ = occupiedByCheckUnit.get(key) || [];
+      const range = resolveUnitScopedQuoteRange(
+        sample2.markdown,
+        String(f.unit || ''),
+        String(f.unitLabel || ''),
+        String(f.quote || ''),
+        occ,
+      );
+      if (range) {
+        occ.push(range);
+        occupiedByCheckUnit.set(key, occ);
+      }
+      let replacement = typeof f.replacement === 'string' ? f.replacement : '';
+      let quote = String(f.quote || '');
+      if (!replacement && range) {
+        const bounds = computeUnitBlockBounds(
+          sample2.markdown,
+          `${f.unit} ${f.unitLabel}`,
+          range,
+        );
+        const slice = sample2.markdown.slice(bounds.sliceStart, bounds.sliceEnd);
+        const synth = synthesizeContextAwareFallbackFix(slice, sample2.linkedLoMarkdown, {
+          checkId: String(f.check),
+          targetQuote: quote,
+        });
+        quote = synth.quote;
+        replacement = synth.replacement;
+      }
+      const finalRange = resolveUnitScopedQuoteRange(
+        sample2.markdown,
+        String(f.unit || ''),
+        String(f.unitLabel || ''),
+        quote,
+        [],
+      );
+      return { ...f, quote, replacement, range: finalRange };
+    });
 
+    const q6S3 = positioned.find((f) => f.unit === 'q6' && f.check === 'S3')!;
+    const q6FbO1 = positioned.find((f) => f.unit === 'q6' && f.check === 'FB-O1')!;
+    assert.ok(q6S3.range && q6FbO1.range && q6FbO1.replacement);
+    assert.ok(
+      q6FbO1.range.end <= q6S3.range.start,
+      `P0-1: Sample 2 Q6 FB-O1 (${JSON.stringify(q6FbO1.range)}) must not overlap inside S3's rubric table (${JSON.stringify(q6S3.range)})!`,
+    );
 
+    // Apply all Sample 2 fixes bottom-up in a single pass
+    const isPostAppend = (x: { quote: string; replacement: string }) =>
+      Boolean(x.quote && x.replacement.startsWith(`${x.quote}\n\n`));
+    const sorted = positioned
+      .filter((x) => x.range && x.replacement)
+      .sort(
+        (a, b) =>
+          b.range!.end - a.range!.end || a.range!.start - b.range!.start || Number(a.rank) - Number(b.rank),
+      );
+    let s2V2Md = sample2.markdown;
+    let i = 0;
+    while (i < sorted.length) {
+      const grp = [sorted[i]];
+      let grpStart = sorted[i].range!.start;
+      const grpEnd = sorted[i].range!.end;
+      while (
+        i + 1 < sorted.length &&
+        sorted[i + 1].range!.end === grpEnd &&
+        sorted[i + 1].range!.start >= grpStart &&
+        isPostAppend(sorted[i + 1] as { quote: string; replacement: string })
+      ) {
+        i += 1;
+        grp.push(sorted[i]);
+        grpStart = Math.min(grpStart, sorted[i].range!.start);
+      }
+      const base = grp.find((x) => !isPostAppend(x as { quote: string; replacement: string }));
+      const posts = grp.filter((x) => isPostAppend(x as { quote: string; replacement: string }));
+      const combined =
+        grp.length === 1
+          ? grp[0].replacement
+          : `${base ? base.replacement : grp[0].quote}\n\n${posts
+              .map((p) => p.replacement.slice(p.quote.length + 2).trim())
+              .join('\n\n')}`;
+      s2V2Md = s2V2Md.slice(0, grpStart) + combined + s2V2Md.slice(grpEnd);
+      i += 1;
+    }
 
+    const s2V2 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: s2V2Md,
+      linkedLoMarkdown: sample2.linkedLoMarkdown,
+    });
+    const s2V2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: s2V2.expectedUnitsByType,
+      unitResults: s2V2.results,
+      questions: s2V2.questions,
+    });
+    assert.equal(s2V2Score.displayScore, 94, `Expected Sample 2 v2 displayScore=94, got ${s2V2Score.displayScore}`);
+    assert.equal(s2V2Score.ready, true, 'Sample 2 must reach Ready=true in a single pass!');
+  });
 
+  it('P0-2 · Persona 2 & Persona 3: normalizeQuestionFormat + normalizeModelReviewPayload safely handle Live Gemini format strings without crashing, and True/False items score as mcq (94/94 Ready on v2)', () => {
+    for (const [rawFmt, expected] of [
+      ['Multiple Choice', 'mcq'],
+      ['Multiple Choice (Single Select)', 'mcq'],
+      ['True/False', 'mcq'],
+      ['True or False', 'mcq'],
+      ['T/F', 'mcq'],
+      ['Short Answer', 'open_ended'],
+      ['Free Response', 'open_ended'],
+      ['Numeric Input', 'numeric_math'],
+      ['Drag and Drop', 'ordering'],
+      ['Cloze', 'short_text'],
+      ['Fill-in-the-Blank', 'short_text'],
+      ['Fill-in-Table', 'multi_input'],
+      ['Multi-Select', 'cata'],
+    ] as const) {
+      assert.equal(normalizeQuestionFormat(rawFmt), expected, `Failed alias: ${rawFmt}`);
+      assert.equal(safeNormalizeLlmQuestionFormat(rawFmt), expected);
+    }
+    assert.equal(
+      safeNormalizeLlmQuestionFormat('Unrecognized Experimental Widget'),
+      'mcq',
+      'Unknown LLM format strings must fall back safely rather than throwing inside normalizeModelReviewPayload',
+    );
 
+    const liveNormalized = normalizeModelReviewPayload(
+      {
+        results: [
+          { unit: 'set-1', met: ['S1', 'S2', 'FB-S1', 'FB-S2'], findings: [{ check: 'S5', status: 'not_applicable' }] },
+          { unit: 'sec-1', met: ['C1', 'C2', 'C3', 'C4'], findings: [{ check: 'C5', status: 'not_applicable' }] },
+          { unit: 'p-q1', met: ['A1', 'A2', 'A5'], findings: [{ check: 'A4', status: 'not_applicable' }] },
+        ],
+        questions: [
+          {
+            id: 'q1',
+            label: 'Q1 (LO1)',
+            rawFormat: 'Multiple Choice',
+            role: 'formative',
+            met: [
+              'S3', 'S4',
+              'IWF-01', 'IWF-02', 'IWF-03', 'IWF-04', 'IWF-05', 'IWF-06', 'IWF-07', 'IWF-08', 'IWF-09',
+              'IWF-10', 'IWF-11', 'IWF-12', 'IWF-13', 'IWF-14', 'IWF-15', 'IWF-16', 'IWF-17', 'IWF-18', 'IWF-19',
+              'FB-M1', 'FB-M2', 'FB-M3', 'FB-M4',
+            ],
+            findings: [],
+          },
+        ],
+      },
+      'assessment_quiz',
+      rubric,
+      'Live Gemini',
+    );
+    const liveScore = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: { alignment_pair: ['p-q1'], assessment_set: ['set-1'], section: ['sec-1'] },
+      unitResults: liveNormalized.results,
+      questions: liveNormalized.questions,
+    });
+    assert.equal(liveScore.displayScore, 94);
+    assert.equal(liveScore.ready, true);
+
+    // Offline True / False item -> classifies as mcq (never open_ended essay!), repairs FB-M1 -> 94/94 Ready on v2!
+    const tfQuiz = `# 5th-Grade Cloud Formation Quiz
+Purpose: Formative exit ticket.
+
+## Learning Objectives
+- **LO1:** Explain how cooling water vapor condenses into liquid cloud droplets.
+
+### Question 1 (LO1)
+True or False: Clouds form when rising water vapor cools and condenses into tiny liquid droplets.
+Answer: True`;
+
+    const tfV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: tfQuiz });
+    assert.equal(tfV1.questions.length, 1);
+    assert.equal(tfV1.questions[0].rawFormat, 'mcq', 'P0-2: True/False item must route to mcq, never open_ended');
+    assert.ok(tfV1.questions[0].met.includes('S3'), 'P0-2: Answer: True must satisfy S3');
+    const tfFb = tfV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-M1')!;
+    assert.equal(tfFb.quote, 'Answer: True');
+    assert.match(tfFb.replacement, /True \(Correct\)/);
+    assert.match(tfFb.replacement, /False \(Incorrect\)/);
+
+    const tfV2Md = tfQuiz.replace(tfFb.quote, tfFb.replacement);
+    const tfV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: tfV2Md });
+    const tfV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: tfV2.expectedUnitsByType,
+      unitResults: tfV2.results,
+      questions: tfV2.questions,
+    });
+    assert.equal(tfV2Score.displayScore, 94);
+    assert.equal(tfV2Score.ready, true);
+  });
+
+  it('P0-3 & P1-5 · Persona 1 & Persona 4: Track 3 inline activity omitting Feedback fails P4 (never 94/100 Ready with zero feedback) and reaches 94/94 Ready on v2; IWF-03 "None of the above" preserves Answer: D key without inversion', () => {
+    const zeroFbLesson = `# Peer Tutoring Socratic Prompts
+## Learning Objectives
+- **LO1:** Apply open-ended Socratic questions during peer tutoring sessions.
+
+## Core Strategy
+**IF** a tutee pauses on a multi-step problem, **THEN** ask what quantities are known before modeling any formula.
+
+## Quick Check (LO1)
+Which tutor prompt best supports tutee metacognition?
+- A. "What information does the problem give us, and what step could we test first?" *
+- B. "Watch me solve the whole problem on your paper."`;
+
+    const zV1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: zeroFbLesson });
+    const act1 = zV1.results.find((r: { unit: string }) => r.unit === 'act-1')!;
+    const p4 = act1.findings.find((f: { check: string }) => f.check === 'P4');
+    assert.ok(p4 && p4.status === 'revise', 'P0-3: Inline activity with zero Feedback line MUST fail P4!');
+    assert.equal(p4.quote, '- B. "Watch me solve the whole problem on your paper."');
+
+    const zV1Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: zV1.expectedUnitsByType,
+      unitResults: zV1.results,
+      questions: [],
+    });
+    assert.ok(zV1Score.displayScore < 94, 'Zero-feedback inline check must deduct P4 points on v1');
+
+    const zV2Md = zeroFbLesson.replace(p4.quote, p4.replacement);
+    const zV2 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: zV2Md });
+    const zV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: zV2.expectedUnitsByType,
+      unitResults: zV2.results,
+      questions: [],
+    });
+    assert.equal(zV2Score.displayScore, 94);
+    assert.equal(zV2Score.ready, true);
+
+    // P1-5: Keyed "D. None of the above" + "Answer: D" vs Distractor "D. None of the above" + "Answer: C"
+    const notaKeyedQuiz = `# BSN Pharmacology Quiz
+Purpose: Formative practice.
+## Learning Objectives
+- **LO1:** Select first-line anaphylaxis pharmacotherapy.
+### Question 1 (LO1)
+A patient develops stridor and hypotension (BP 78/44 mmHg) 4 minutes after IV antibiotic start. Which medication should be given first?
+- A. Oral diphenhydramine 25 mg
+- B. IV famotidine 20 mg
+- C. Inhaled albuterol nebulizer only
+- D. None of the above
+Answer: D
+Feedback: Correct / Incorrect.`;
+
+    const nkV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: notaKeyedQuiz });
+    const iwf03Keyed = nkV1.questions[0].findings.find((f: { check: string }) => f.check === 'IWF-03')!;
+    assert.ok(
+      iwf03Keyed.replacement &&
+        !/confuses|opposite\s+relationship|unrelated/i.test(iwf03Keyed.replacement),
+      `P1-5: When Answer: D is the marked key, IWF-03 replacement MUST be a positive target-rule key, never a wrong distractor! Got: ${iwf03Keyed.replacement}`,
+    );
+    const aiSynthKeyed = synthesizeContextAwareFallbackFix(notaKeyedQuiz, '', {
+      checkId: 'IWF-03',
+      targetQuote: '- D. None of the above',
+    });
+    assert.ok(
+      !/confuses|opposite\s+relationship|unrelated/i.test(aiSynthKeyed.replacement),
+      `P1-5: ai-service IWF-03 with Answer: D must synthesize a positive target-rule option! Got: ${aiSynthKeyed.replacement}`,
+    );
+
+    const notaDistractorQuiz = notaKeyedQuiz.replace('Answer: D', 'Answer: A');
+    const ndV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: notaDistractorQuiz });
+    const iwf03Dist = ndV1.questions[0].findings.find((f: { check: string }) => f.check === 'IWF-03')!;
+    assert.ok(
+      iwf03Dist.replacement && !/none\s+of\s+the\s+above/i.test(iwf03Dist.replacement),
+      'P1-5: Non-key IWF-03 must provide a drop-in misconception distractor',
+    );
+  });
+
+  it('P0-4, P1-2 & P1-3 · Persona 1, 2, 4 & 5: PK Path C inserts LO0 inside ## Module Learning Objectives without dropping LO1..LO2, O1 "Teachers will cover how..." passes O2 on v2, Track 4 surfaces checkpoint C1 & S2 fix, and Proctored Exam passes S1', () => {
+    // P0-4: Track 4 with "## Module Learning Objectives" -> Path C keeps # Title at line 1 and retains LO0 + LO1 + LO2!
+    const track4Mod = `# Peer Tutoring Module
+## Module Learning Objectives
+By the end of this module, learners will be able to:
+- **LO1:** Diagnose tutee conceptual bottlenecks using open-ended Socratic questions.
+- **LO2:** Scaffold multi-step problem decomposition without giving away answers.
+
+## Section 1: Diagnostic Prompting
+**IF** a tutee stalls, **THEN** ask which relationship connects the knowns to the target unknown.
+
+## Quick Check (LO1)
+Which prompt diagnoses the bottleneck without spoiling the step?
+- A. "Which given value connects to what we need to find?" *
+- B. "Multiply 4 by 12 first."
+Feedback: **A (Correct):** Prompts relational retrieval. **B (Incorrect):** Gives away the procedure.`;
+
+    const promoted = buildPromotePrerequisiteToLoPreview({
+      loDocMarkdown: track4Mod,
+      newLoId: 'LO0 (Foundational)',
+      proposedLoStatement: 'Distinguish open-ended diagnostic questions from direct procedural hints',
+    });
+    assert.equal(
+      promoted.afterMarkdown.indexOf('# Peer Tutoring Module'),
+      0,
+      'P0-4: # Title must remain at character 0 (no duplicate ## Learning Objectives prepended above # Title!)',
+    );
+    const mAudit = runDeterministicAudit({ track: 'full_module', docMarkdown: promoted.afterMarkdown });
+    assert.equal(
+      mAudit.expectedUnitsByType.objective.length,
+      3,
+      `P0-4: Track 4 must retain all 3 LOs (LO0, LO1, LO2)! Got: ${JSON.stringify(mAudit.expectedUnitsByType.objective)}`,
+    );
+
+    // P1-2: "2. Teachers will cover how clouds form rain." -> O1 fix passes O2 on v2 Recheck, and numbered O3 keeps numbered prefixes!
+    const teacherLos = `# 5th-Grade Weather Unit
+## Learning Objectives
+1. Measure daily air temperature in degrees Celsius using an alcohol thermometer.
+2. Teachers will cover how clouds form rain.
+3. Identify cloud types, measure rainfall depth, graph weekly totals, and build a rain gauge.`;
+
+    const tV1 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: teacherLos });
+    const lo2O1 = tV1.results
+      .find((r: { unit: string }) => r.unit === 'lo-2')!
+      .findings.find((f: { check: string }) => f.check === 'O1')!;
+    const lo3O3 = tV1.results
+      .find((r: { unit: string }) => r.unit === 'lo-3')!
+      .findings.find((f: { check: string }) => f.check === 'O3')!;
+    assert.ok(lo2O1.replacement && /^(?:Explain|Identify|Analyze)/i.test(lo2O1.replacement));
+
+    const tV2Md = teacherLos
+      .replace(lo3O3.quote, lo3O3.replacement)
+      .replace(lo2O1.quote, lo2O1.replacement);
+    const numberedObjectiveLines = tV2Md
+      .split('\n')
+      .filter((line: string) => !line.startsWith('#') && line.trim().length > 0);
+    assert.ok(
+      numberedObjectiveLines.length === 6 &&
+        numberedObjectiveLines.every((line: string) => /^\d+\.\s+/.test(line.trim())),
+      `P1-2: Numbered O1 + O3 fixes must preserve numbered list markers on all 6 lines! Got:\n${tV2Md}`,
+    );
+    const tV2 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: tV2Md });
+    const tV2Score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: tV2.expectedUnitsByType,
+      unitResults: tV2.results,
+      questions: [],
+    });
+    assert.equal(tV2Score.displayScore, 94, `Expected 94/94 on v2 Objectives Recheck, got ${tV2Score.displayScore}`);
+    assert.equal(tV2Score.ready, true);
+
+    // P1-3: Proctored Exam passes S1; Track 4 merges checkpoint quiz C1 untagged question findings + S2 Write Fix resolves orphan LO!
+    const proctoredQuiz = `# State Board BSN Licensing Exam (Proctored)
+## Learning Objectives
+- **LO1:** Prioritize septic shock vasopressor titration.
+### Question 1 (LO1)
+Which vasopressor is first-line in septic shock?
+- A. Norepinephrine *
+- B. Dopamine
+Feedback:
+- A (Correct): Norepinephrine restores MAP via alpha-1 vasoconstriction.
+- B (Incorrect): Dopamine carries higher tachyarrhythmia risk.`;
+    const prAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: proctoredQuiz });
+    assert.ok(
+      prAudit.results.find((r: { unit: string }) => r.unit === 'set-1')!.met.includes('S1'),
+      'P1-3: Proctored Licensing Exam title must satisfy S1!',
+    );
+
+    const modWithUntaggedQuiz = `${track4Mod}
+
+## Checkpoint Quiz
+Scope Note: LO2 omitted from this checkpoint quiz.
+### Question 1
+Which tutor prompt checks known quantities first?
+- A. "What values are given in the stem?" *
+- B. "Write 24 on line 1."
+Feedback:
+- A (Correct): Prompts tutee identification of knowns.
+- B (Incorrect): Supplies a direct procedural command.`;
+
+    const mqV1 = runDeterministicAudit({ track: 'full_module', docMarkdown: modWithUntaggedQuiz });
+    const modSec1 = mqV1.results.find((r: { unit: string }) => r.unit === 'sec-1')!;
+    const modC1 = modSec1.findings.find((f: { check: string }) => f.check === 'C1');
+    assert.ok(modC1 && modC1.quote === 'Question 1', 'P1-3: Track 4 sec-1 must surface untagged checkpoint quiz C1!');
+
+    const quizSet1 = mqV1.results.find((r: { unit: string }) => r.unit === 'quiz-set-1')!;
+    const modS2 = quizSet1.findings.find((f: { check: string }) => f.check === 'S2')!;
+    const s2Fix = synthesizeContextAwareFallbackFix(modWithUntaggedQuiz, '', {
+      checkId: 'S2',
+      targetQuote: modS2.quote,
+    });
+    assert.match(s2Fix.replacement, /### Question 2 \(LO2\)/);
+  });
+
+  it('P1-1, P1-4, P1-6, P2-1 & P2-2 · Google Docs <ol type="A"> & Word .docx numbering.xml Lists, Sequential LCS Diff on Duplicate Lines, PK Snapshot Isolation & CSS Token Hygiene', () => {
+    // P1-1a: Google Docs <ol type="A"> / upper-alpha paste -> preserves A. / B. / C. / D. MCQ options!
+    const gdocAlphaHtml = `<h1>5th-Grade Science Quiz</h1><p>Purpose: Formative check.</p><h2>Learning Objectives</h2><ul><li><strong>LO1:</strong> Explain cloud condensation.</li></ul><h3>Question 1 (LO1)</h3><p>What forms clouds when warm water vapor rises and cools?</p><ol style="list-style-type: upper-alpha"><li>Condensation into tiny liquid water droplets *</li><li>Melting of solid rock</li><li>Boiling of nitrogen gas</li><li>Sublimation of dry sand</li></ol>`;
+    const alphaMd = htmlToCleanMarkdown(gdocAlphaHtml);
+    assert.match(alphaMd, /A\. Condensation into tiny liquid water droplets \*/);
+    assert.match(alphaMd, /D\. Sublimation of dry sand/);
+    const alphaAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: alphaMd });
+    assert.equal(alphaAudit.questions[0].rawFormat, 'mcq', 'P1-1: Google Docs upper-alpha <ol> must classify as mcq!');
+
+    // P1-1b: Word .docx with word/numbering.xml (numId 1 = upperLetter, numId 2 = decimal) -> contiguous A..C & 1..3 lists!
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="upperLetter"/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
+    </w:numbering>`;
+    const documentXml = `<w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>SBAR Escalation Quiz</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Learning Objectives</w:t></w:r></w:p>
+      <w:p><w:r><w:t>- LO1: Sequence SBAR clinical escalation handoffs.</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>Question 1 (LO1)</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Which SBAR component comes first?</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Situation *</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Background</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Recommendation</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>Question 2 (LO1 · Ordering)</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Put the SBAR steps in order:</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>First, state the patient Situation.</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Next, summarize relevant Background.</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Finally, state your Recommendation.</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Answer: 1 -&gt; 2 -&gt; 3</w:t></w:r></w:p>
+    </w:body>`;
+    const docxMd = docxXmlToCleanMarkdown(documentXml, 'SBAR Quiz', numberingXml);
+    assert.match(docxMd, /A\. Situation \*\nB\. Background\nC\. Recommendation/);
+    assert.match(docxMd, /1\. First, state the patient Situation\.\n2\. Next, summarize relevant Background\.\n3\. Finally, state your Recommendation\./);
+    const docxAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: docxMd });
+    assert.equal(docxAudit.questions.length, 2);
+    assert.equal(docxAudit.questions[0].rawFormat, 'mcq');
+    assert.equal(docxAudit.questions[1].rawFormat, 'ordering');
+    assert.ok(
+      docxAudit.questions[1].findings.some((f: { check: string }) => f.check === 'ORD-05'),
+      'P1-1: Contiguous .docx numbered Ordering steps must trigger ORD-05 temporal cue detection!',
+    );
+
+    // P1-6: Sequential LCS diff preserves deleted duplicate "Feedback: Correct / Incorrect." and aligns top insertions
+    const v1Doc = `# Quiz\n\n### Q1\n\nFeedback: Correct / Incorrect.\n\n### Q2\n\nFeedback: Correct / Incorrect.`;
+    const v2Doc = `## Prerequisite Refresher\nBridge text.\n\n# Quiz\n\n### Q1\n\nFeedback: **A (Correct):** Explains why.\n\n### Q2\n\nFeedback: Correct / Incorrect.`;
+    const hunks = computeSequentialBlockDiffHunks(v1Doc, v2Doc, 'Document');
+    assert.equal(hunks.length, 2);
+    assert.equal(hunks[0].del, '');
+    assert.match(hunks[0].add, /^## Prerequisite Refresher/);
+    assert.equal(hunks[1].del, 'Feedback: Correct / Incorrect.');
+    assert.match(hunks[1].add, /^Feedback: \*\*A \(Correct\):\*\*/);
+
+    // Static verification of P1-4, P2-1, and P2-2 in web/app.js & styles.css
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const cssText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+
+    assert.ok(
+      appJsText.includes('pkAudit: structuredClone(state.pkAudit)') &&
+        appJsText.includes('state.pkAudit = structuredClone(snap.pkAudit)'),
+      'P1-4: savedAuditSnapshot must isolate and restore per-version pkAudit across #version-select',
+    );
+    assert.ok(
+      /\.paper-sheet\s*\{[\s\S]*?overflow:\s*visible;/.test(cssText) &&
+        appJsText.includes('aboveTopPx') &&
+        appJsText.includes('belowTopPx + popHeight > sheetRect.height - 12'),
+      'P2-1: .paper-sheet must allow overflow: visible and openInlineHighlightPopover must flip above bottom-edge marks',
+    );
+    const definedVars = new Set(
+      Array.from(cssText.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)).map((m) => m[1]),
+    );
+    const referencedVars = Array.from(cssText.matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g)).map(
+      (m) => m[1],
+    );
+    const undefinedVars = referencedVars.filter((v) => !definedVars.has(v));
+    assert.deepEqual(
+      undefinedVars,
+      [],
+      `P2-2: styles.css must have zero undefined CSS custom properties! Found: ${undefinedVars.join(', ')}`,
+    );
+  });
+});
