@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.8.7 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.8.8 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -41,7 +41,9 @@ import {
   resolveUnitScopedQuoteRange,
   computeSequentialBlockDiffHunks,
   stripEmbeddedObjectivesBlockForQuiz,
+  stripWorksheetMetadataLinesForQuiz,
   buildExportableDocumentMarkdown,
+  resolveGeneratedFixReplacement,
 } from './heuristic-analyzer.js';
 import {
   isGateEnabled,
@@ -884,7 +886,9 @@ function renderGoalsPillAndDocMetrics(markdown) {
   const wordCount = metrics.wordCount;
   const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
-  const mdWithoutLos = stripEmbeddedObjectivesBlockForQuiz(markdown)
+  const mdWithoutLos = stripWorksheetMetadataLinesForQuiz(
+    stripEmbeddedObjectivesBlockForQuiz(markdown),
+  )
     .replace(/^\s*#\s+[^\n]+(?:\n|$)/, '')
     .trim();
   const headedOrTokamakCount = (
@@ -900,8 +904,11 @@ function renderGoalsPillAndDocMetrics(markdown) {
     headedOrTokamakCount === 0 &&
     numberedQuizCount === 0 &&
     state.track === 'assessment_quiz' &&
-    (/\?|_{3,}|\bTrue\s*(?:\/|\s+or\s+)\s*False\b/i.test(mdWithoutLos) ||
-      /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S/m.test(mdWithoutLos) ||
+    (/\?|_{3,}|[☐☑☒]|\bTrue\s*(?:\/|\s+or\s+)\s*False\b/i.test(mdWithoutLos) ||
+      /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*|[☐☑☒]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S/m.test(
+        mdWithoutLos,
+      ) ||
+      /^(?:[-*•]\s*)?(?:\[[xX ]\]|[☐☑☒])\s+\S/m.test(mdWithoutLos) ||
       /^\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Answer)\*{0,2}\s*:/im.test(mdWithoutLos))
       ? 1
       : 0;
@@ -1294,12 +1301,13 @@ function renderAnnotatedDocument(markdown) {
         }
       }
     } else if (gStart === 0 || markdown[gStart - 1] === '\n') {
-      // Preserve list marker ('- ', '1. ', 'A. ', '(A) ') outside <mark> so <ul>/<ol>/<ol type="A"> items stay unbroken!
-      const listPrefixMatch = /^(\s*(?:[-*•]|\d+[.)]|(?:\([A-Ea-e]\)|[A-Ea-e][.)]))\s+)/.exec(
-        lineSlice,
-      );
-      if (listPrefixMatch && listPrefixMatch[1].length < lineSlice.length) {
-        gStart += listPrefixMatch[1].length;
+      // Preserve heading ('### '), blockquote ('> '), and list markers ('- ', '1. ', 'A. ', '(A) ') outside <mark> so <h1>-<h4>, <blockquote>, and <ul>/<ol> stay unbroken!
+      const blockPrefixMatch =
+        /^(\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+))/.exec(
+          lineSlice,
+        );
+      if (blockPrefixMatch && blockPrefixMatch[1].length < lineSlice.length) {
+        gStart += blockPrefixMatch[1].length;
       }
     }
 
@@ -1356,7 +1364,10 @@ function renderAnnotatedDocument(markdown) {
       acceptedItem && (acceptedItem.quote.includes('\n') || String(acceptedItem.replacement).includes('\n')),
     );
     const stripLeadingMarker = (s) =>
-      String(s || '').replace(/^\s*(?:[-*•]|\d+[.)]|(?:\([A-Ea-e]\)|[A-Ea-e][.)]))\s+/, '');
+      String(s || '').replace(
+        /^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+)/,
+        '',
+      );
     const displaySpan =
       acceptedItems.length > 1
         ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged ${acceptedItems.length} Combined Fixes ✓]</strong>`
@@ -1380,7 +1391,7 @@ function renderAnnotatedDocument(markdown) {
       badgeLabel,
     )}: ${escapeHtml(primary.title)}">${displaySpan}<span class="le-hl__badge">${escapeHtml(badgeLabel)}</span></mark>`;
 
-    html = html.replace(placeholder, replacementHtml);
+    html = html.replace(placeholder, () => replacementHtml);
   }
 
   els.annotatedCanvas.innerHTML = html;
@@ -2559,11 +2570,15 @@ function renderRubricBreakdownPanel() {
     rawQuestions.length > 0
       ? summarizeTorusLoCoverage(
           rawQuestions.map((q) => {
-            const loMatch = /\b(LO[-_\s]?\d+)\b/i.exec(`${q.label || ''} ${q.id || ''}`);
+            const loMatch = /\b(LO[-_\s]?\d+[a-z]?)\b/i.exec(
+              `${q.loTag || ''} ${q.label || ''} ${q.id || ''}`,
+            );
             return {
               rawFormat: q.rawFormat || 'mcq',
               role: q.role,
-              loTag: loMatch ? loMatch[1].toUpperCase().replace(/\s+/g, '') : 'Unassigned_LO',
+              loTag: loMatch
+                ? loMatch[1].toUpperCase().replace(/[\s_-]+/g, '')
+                : 'Unassigned_LO',
             };
           }),
         )
@@ -2794,11 +2809,13 @@ function renderKliKcPanel() {
       rawQuestions.length > 0
         ? summarizeTorusLoCoverage(
             rawQuestions.map((q) => {
-              const loMatch = /\b(LO[-_\s]?\d+)\b/i.exec(`${q.label || ''} ${q.id || ''}`);
+              const loMatch = /\b(LO[-_\s]?\d+[a-z]?)\b/i.exec(
+                `${q.loTag || ''} ${q.label || ''} ${q.id || ''}`,
+              );
               return {
                 rawFormat: q.rawFormat || 'mcq',
                 role: q.role,
-                loTag: loMatch ? loMatch[1].toUpperCase().replace(/\s+/g, '') : 'LO1',
+                loTag: loMatch ? loMatch[1].toUpperCase().replace(/[\s_-]+/g, '') : 'LO1',
               };
             }),
           )
@@ -3249,20 +3266,12 @@ async function generateAiFixForFinding(findingId, triggerBtn = null, steerInstru
       const anchorText = v.markdown.slice(resolvedRange.start, resolvedRange.end);
       f.range = resolvedRange;
       f.quote = anchorText;
-
-      // If no verbatim quote matched and the model returned pure additive block (e.g., a new Rubric or Feedback block),
-      // preserve the anchor line and append cleanly beneath it so existing question text is never overwritten!
-      const isAppendingNewBlock =
-        returnedQuote !== anchorText &&
-        !returnedReplacement.includes(anchorText.trim()) &&
-        (/^(?:FB-|OE-|P4$|S2$)/.test(f.check) || /\*\*Analytic|\bFeedback:/i.test(returnedReplacement)) &&
-        !/^\s*(?:\*\*)?Feedback\b/i.test(anchorText);
-      const isPipeRowAppend =
-        /^\s*\|.*\|\s*$/.test(anchorText) && /^\s*\|.*\|/.test(returnedReplacement);
-
-      f.replacement = isAppendingNewBlock
-        ? `${anchorText}${isPipeRowAppend ? '\n' : '\n\n'}${returnedReplacement}`
-        : returnedReplacement;
+      f.replacement = resolveGeneratedFixReplacement(
+        f.check,
+        anchorText,
+        returnedQuote,
+        returnedReplacement,
+      );
     } else {
       f.replacement = returnedReplacement;
     }
@@ -4288,9 +4297,7 @@ function bindEvents() {
   els.btnStageAllFixes.addEventListener('click', () => {
     const quotaState = getPilotFixQuotaState();
     let stagedCount = 0;
-    let stagedAiFixes = state.findings.filter(
-      (f) => f.decision === 'accepted' && !f.userEdited,
-    ).length;
+    let stagedAiFixes = countUnchargedStagedAiFixes();
     const acceptedFindings = state.findings.filter((f) => f.decision === 'accepted' && f.range);
 
     state.findings.forEach((f) => {
@@ -4311,7 +4318,7 @@ function bindEvents() {
           f.decision = 'accepted';
           acceptedFindings.push(f);
           stagedCount += 1;
-          if (!f.userEdited) stagedAiFixes += 1;
+          if (!f.userEdited && !f.quotaPreCharged) stagedAiFixes += 1;
         }
       }
     });
@@ -4488,32 +4495,53 @@ async function ingestUploadedFile(file) {
   try {
     const md = await extractMarkdownFromFile(file);
     const cleanTitle = file.name.replace(/\.[^.]+$/, '');
-    const hasLessonPractice =
-      /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Practice\s+Activity|Worked\s+Example|Walkthrough|Lesson\s+Page|Predict\s*\/\s*Decide)\b/i.test(
+    const hasExplicitLessonMarkers =
+      /\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Worked\s+Example|Lesson\s+Page|Predict\s*\/\s*Decide|Video\s+Walkthrough)\b/i.test(
         md,
-      );
+      ) ||
+      /(?:^|\n)#{2,3}\s+(?:Section\s+\d|Part\s+\d+:\s+(?!Question)|Introduction\b|Overview\b|Concept\b|Background\b|Example\b|Walkthrough\b)/i.test(
+        md,
+      ) ||
+      /\|\s*CustomElement\s*\|\s*YouTube\b/i.test(md);
+    const hasInlineActivitySubheading =
+      /(?:^|\n)#{2,4}\s*[^\n]*\b(?:Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Practice\s+Activity|Self[- ]Check)\b/i.test(
+        md,
+      ) && !/(?:^|\n)#{2,4}\s*Q(?:uestion)?\s*1\b/i.test(md);
+    const hasLessonPractice = hasExplicitLessonMarkers || hasInlineActivitySubheading;
     const hasModuleCheckpointQuiz =
-      /(?:^|\n)#{1,3}\s*[^\n]*\b(?:Checkpoint\s+Quiz|Module\s+\d*\s*(?:Checkpoint|Quiz)|End-of-Module\s+(?:Graded\s+)?Quiz|Summative\s+(?:Quiz|Assessment)|Quiz\s+Questions)\b/i.test(
+      /\n#{1,4}\s*[^\n]*\b(?:Checkpoint\s+(?:Quiz|Assessment|Questions)|Module\s+\d*\s*(?:Checkpoint|Quiz|Assessment|Exam|Post-Test)|End-of-Module\s+(?:Graded\s+)?(?:Quiz|Assessment|Exam)|Summative\s+(?:Quiz|Assessment|Exam|Check)|Graded\s+(?:Quiz|Assessment|Checkpoint|Exam)|(?:Final|Proctored|Licensing|Credentialing|Mastery)\s+(?:Exam|Quiz|Assessment|Check)|Post-(?:Assessment|Test|Quiz)|Quiz\s+Questions)\b/i.test(
         md,
       );
     const bulletlessChoiceLines = (
       md.match(/^\s*(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S+/gm) || []
     ).length;
+    const titleAndFirstLine = `${cleanTitle}\n${md.trim().split('\n')[0] || ''}`;
+    const hasQuizTitleWithNumberedItems =
+      /\b(?:Quiz|Knowledge\s+Check|Practice|Worksheet|Assessment|Exam|Test|Exit\s+Ticket)\b/i.test(
+        titleAndFirstLine,
+      ) &&
+      !/\b(?:Learning\s+Objectives?|Course\s+Objectives?|Module\s+Objectives?|Learning\s+Goals?)\b/i.test(
+        titleAndFirstLine,
+      ) &&
+      /(?:^|\n)\d+[.)]\s+\S/.test(md);
     const looksLikeFullModule =
       (hasLessonPractice && hasModuleCheckpointQuiz) || /\bFull\s+Module\b/i.test(md);
     const looksLikeLesson = !looksLikeFullModule && hasLessonPractice;
     const looksLikeQuiz =
       !looksLikeFullModule &&
       !looksLikeLesson &&
-      (/\b(?:Q(?:uestion)?\s*1|Quiz|Exit\s+Ticket|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop|True\s*(?:\/|\s+or\s+)\s*False)\b/i.test(
+      (/\b(?:Q(?:uestion)?\s*1|Quiz|Knowledge\s+Check|Exit\s+Ticket|Select\s+all\s+that\s+apply|Check\s+All\s+That\s+Apply|Scoring\s+Rubric|Drag\s+and\s+drop|True\s*(?:\/|\s+or\s+)\s*False)\b/i.test(
         md,
       ) ||
-        /\|\s*CustomElement\s*\|\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)\b/i.test(md) ||
+        hasQuizTitleWithNumberedItems ||
+        /\|\s*CustomElement\s*\|\s*(?:MCQ|CATA|Dropdown|Matching|Notebook|Ordering|Input)\b/i.test(
+          md,
+        ) ||
         /(?:^|\n)#{2,4}\s*(?:Item|Problem|Prompt|Exercise)\s*\d+\b/i.test(md) ||
         /^\s*(?:Correct\s+)?Answer(?:\s+Key)?\s*:\s*\S+/im.test(md) ||
-        /_{3,}/.test(md) ||
+        /_{3,}|[☐☑☒]/.test(md) ||
         bulletlessChoiceLines >= 2 ||
-        /^\s*[-*]\s*(?:\[[xX ]\]\s+|[A-Ea-e][.:)])/m.test(md));
+        /^\s*[-*•]?\s*(?:\[[xX ]\]\s+|[☐☑☒]\s+|[A-Ea-e][.:)])/m.test(md));
 
     state.track = looksLikeFullModule
       ? 'full_module'

@@ -374,7 +374,7 @@ const TRACK1_CAPABILITY_SIGNAL_REGEX =
   /\b(?:LO[-_\s]*\d|objective|goal|competenc|outcome|skill|learners?|students?|participants?|able\s+to|upon\s+completion|by\s+the\s+end|understand|know|learn|appreciate|explain|analyze|analyse|identify|classify|compute|calculate|design|evaluate|compare|contrast|apply|describe|write|solve|interpret|diagnose|justify|construct|build|derive|implement|distinguish|formulate|assess|predict|demonstrate|define|summarize|critique|synthesize|model|select|verify|trace|debug|cover|teach|introduce)\b/i;
 
 const TRACK2_QUESTION_SIGNAL_REGEX =
-  /(?:\?|_{3,}|\|\s*CustomElement\s*\|\s*(?:MCQ|Dropdown|CATA|Matching|Notebook)\b|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*(?:\/|\s+or\s+)\s*false|rubric|points?\b|answer\s*:)\b)/i;
+  /(?:\?|_{3,}|[☐☑☒]|\|\s*CustomElement\s*\|\s*(?:MCQ|Dropdown|CATA|Matching|Notebook)\b|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*(?:\/|\s+or\s+)\s*false|rubric|points?\b|answer\s*:)\b)/i;
 
 export function checkInputSufficiencyGate(
   input: InputSufficiencyInput,

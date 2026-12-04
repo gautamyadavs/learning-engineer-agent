@@ -750,11 +750,17 @@ export function normalizeModelReviewPayload(raw, track, rubric, modeLabel) {
       }
     }
 
+    const resolvedLoTagMatch = `${q.loTag || ''} ${q.label || ''} ${base.label || ''}`.match(
+      /\b(LO[-_\s]?\d+[a-z]?)\b/i,
+    );
     return {
       id: base.unit,
       label: base.label,
       rawFormat,
       role: q.role === 'summative' ? 'summative' : 'formative',
+      ...(resolvedLoTagMatch
+        ? { loTag: resolvedLoTagMatch[1].toUpperCase().replace(/[\s_-]+/g, '') }
+        : {}),
       met: base.met,
       findings: base.findings,
     };
@@ -1549,18 +1555,26 @@ export function synthesizeContextAwareFallbackFix(
 
   // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended / Tokamak Notebook)
   const isTfExcerpt = parsedOpts.length < 2 && isTrueFalseItemChunk(docMarkdown);
-  const hasCataCheckboxes = /^\s*[-*•]?\s*\[[xX ]\]\s+\S/m.test(docMarkdown);
+  const hasCataCheckboxes = /^\s*[-*•]?\s*(?:\[[xX ]\]|[☐☑☒])\s+\S/m.test(docMarkdown);
+  const isOrderingSlice = /\b(?:Ordering|Arrange\s+the|Sequence\s+the|Chronological|Rank\s+the)\b/i.test(
+    docMarkdown,
+  );
+  const isMultiInputSlice = /\b(?:Matching|Multi[- ]Input|Dropdown)\b/i.test(docMarkdown);
   const isNumericOrShortBlank =
-    /\b(?:Numeric|Ordering|Matching|Fill[- ]in|Short[- ]Text|Text\s+Entry|Cloze)\b/i.test(
-      docMarkdown,
-    ) || /_{3,}/.test(docMarkdown);
+    /\b(?:Numeric|Fill[- ]in|Short[- ]Text|Text\s+Entry|Cloze)\b/i.test(docMarkdown) ||
+    /_{3,}/.test(docMarkdown);
+  const isClosedTokamakSlice =
+    tokamakSliceItems.length > 0 && tokamakSliceItems[0].normalizedFormat !== 'open_ended';
   const looksLikeOpenEnded =
-    (!isTfExcerpt &&
+    !isClosedTokamakSlice &&
+    ((!isTfExcerpt &&
       !hasCataCheckboxes &&
       parsedOpts.length === 0 &&
+      !isOrderingSlice &&
+      !isMultiInputSlice &&
       !isNumericOrShortBlank &&
       (tokamakSliceItems.length === 0 || tokamakSliceItems[0].normalizedFormat === 'open_ended')) ||
-    /\b(?:Open[- ]Ended|essay|short[- ]answer|explain\s+in\s+\d+|Graded\s+by)\b/i.test(docMarkdown);
+      /\b(?:Open[- ]Ended|essay|short[- ]answer|explain\s+in\s+\d+|Graded\s+by)\b/i.test(docMarkdown));
   if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && looksLikeOpenEnded)) {
     if (tokamakSliceItems.length > 0) {
       const tq = tokamakSliceItems[0];
@@ -1593,13 +1607,45 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 2a. Unkeyed MCQ / True-False / CATA / Numeric / Short-Text S3 fallback: mark candidate key cleanly!
-  if (checkId === 'S3' && hasCataCheckboxes && !/^\s*[-*•]?\s*\[[xX]\]/m.test(docMarkdown)) {
-    const firstBox = nonEmptyLines.find((l) => /^\s*[-*•]\s*\[\s*\]\s+\S/.test(l));
+  // 2a. Unkeyed Tokamak / MCQ / True-False / CATA / Ordering / Multi-Input / Numeric / Short-Text S3 fallback: mark candidate key cleanly!
+  if (checkId === 'S3' && isClosedTokamakSlice) {
+    const tq = tokamakSliceItems[0];
+    const rawTblLines = tq.rawTableMarkdown
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const firstChoiceRow =
+      rawTblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+      rawTblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
+      rawTblLines[rawTblLines.length - 1] ||
+      anchorLine;
+    const firstChoiceKey =
+      tq.choices[0]?.key ||
+      (/^dropdown$/i.test(tq.customElementType)
+        ? 'dropdown1-Choice1'
+        : /^matching$/i.test(tq.customElementType)
+          ? 'match1-Choice1'
+          : 'Choice1');
+    const correctKeyName = /^dropdown$/i.test(tq.customElementType)
+      ? 'dropdown1-Correct'
+      : /^matching$/i.test(tq.customElementType)
+        ? 'match1-correct'
+        : 'Correct';
+    return {
+      quote: firstChoiceRow,
+      replacement: `${firstChoiceRow}\n| ${correctKeyName} | ${firstChoiceKey} |`,
+    };
+  }
+  if (
+    checkId === 'S3' &&
+    hasCataCheckboxes &&
+    !/^\s*[-*•]?\s*(?:\[[xX]\]|[☑☒])/m.test(docMarkdown)
+  ) {
+    const firstBox = nonEmptyLines.find((l) => /^\s*[-*•]?\s*(?:\[\s*\]|☐)\s+\S/.test(l));
     if (firstBox) {
       return {
         quote: firstBox.trim(),
-        replacement: firstBox.trim().replace(/\[\s*\]/, '[x]'),
+        replacement: firstBox.trim().replace(/\[\s*\]|☐/, (m) => (m === '☐' ? '☑' : '[x]')),
       };
     }
   }
@@ -1621,18 +1667,26 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
   }
-  if (checkId === 'S3' && isNumericOrShortBlank) {
+  if (checkId === 'S3' && (isOrderingSlice || isMultiInputSlice || isNumericOrShortBlank)) {
+    const stemCandidates = nonEmptyLines.filter(
+      (l) =>
+        !/^#{1,6}\s+/.test(l.trim()) &&
+        !/^\s*\*{0,2}(?:Feedback|Hint|Grading|Scoring)\b/i.test(l),
+    );
     const stemTarget =
-      [...nonEmptyLines]
-        .reverse()
-        .find((l) => !/^#{1,6}\s+/.test(l.trim()) && !/^\s*\*{0,2}(?:Feedback|Hint)\b/i.test(l)) ||
-      anchorLine;
+      (isOrderingSlice || isMultiInputSlice
+        ? stemCandidates[0]
+        : stemCandidates[stemCandidates.length - 1]) || anchorLine;
     const isNumSlice = /\bNumeric\b/i.test(docMarkdown);
     return {
       quote: stemTarget.trim(),
-      replacement: isNumSlice
-        ? `${stemTarget.trim()}\n\nAnswer: 1.0 (Prompt: "Round final answer to 1–2 decimal places"; Grading tolerance: ±2%)`
-        : `${stemTarget.trim()}\n\nAnswer: target_term (Accepted variants: target_term, TARGET_TERM — case-insensitive & minor inflection/hyphen variants)`,
+      replacement: isOrderingSlice
+        ? `${stemTarget.trim()}\n\nAnswer: 1 -> 2 -> 3`
+        : isMultiInputSlice
+          ? `${stemTarget.trim()}\n\n- Part 1 -> Target match 1\n- Part 2 -> Target match 2\nAnswer: Part 1 -> Target match 1; Part 2 -> Target match 2`
+          : isNumSlice
+            ? `${stemTarget.trim()}\n\nAnswer: 1.0 (Prompt: "Round final answer to 1–2 decimal places"; Grading tolerance: ±2%)`
+            : `${stemTarget.trim()}\n\nAnswer: target_term (Accepted variants: target_term, TARGET_TERM — case-insensitive & minor inflection/hyphen variants)`,
     };
   }
 
@@ -1942,15 +1996,59 @@ export function synthesizeContextAwareFallbackFix(
   // 3. Learning Objective checks (O1..O6) — preserve single LO prefix & ensure observable Bloom verb!
   if (/^O[1-6]$/.test(checkId) && anchorLine) {
     const prefixMatch = anchorLine.match(
-      /^(\s*(?:[-*•]|\d+[.)])?\s*(?:\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)[.:]?\*{0,2}\s*)?)(.*)$/i,
+      /^(\s*(?:[-*•]|\d+[.)])?\s*(?:\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)(?:\s*\([^)]*\))?[.:]?\*{0,2}\s*)?)(.*)$/i,
     );
     const rawPrefix = prefixMatch ? prefixMatch[1] : '';
     let body = (prefixMatch ? prefixMatch[2] : anchorLine).trim();
 
     body = body.replace(
-      /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review|demonstrate)(?:\s+how\s+to)?|this\s+(?:course|module|lesson|workshop|training)\s+(?:covers?|introduces?|teaches?|explores?)(?:\s+how\s+to)?|learners?\s+will\s+be\s+able\s+to)\s+/i,
+      /^(?:(?:instructors?|teachers?|(?:staff\s+)?trainers?|facilitators?)\s+will\s+(?:cover|teach|introduce|present|show|review|demonstrate|explain)(?:\s+how\s+to)?|this\s+(?:course|module|lesson|workshop|training)\s+(?:covers?|introduces?|teaches?|explores?)(?:\s+how\s+to)?|learners?\s+will\s+be\s+able\s+to)\s+/i,
       '',
     );
+
+    // O4: Rewrite passive activity/completion tasks into observable learner capabilities (P1-2)
+    body = body
+      .replace(
+        /^(?:attend|participate\s+in|sit\s+through)\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,4}?(?:webinar|lecture|session|workshop|seminar|training|class)(?:\s+(?:on|about|covering)\s+|\s+and\s+(?:learn|discuss|review)\s+)?/i,
+        'Apply and evaluate ',
+      )
+      .replace(
+        /^watch\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}?video(?:\s+(?:on|about|covering)\s+)?/i,
+        'Explain and apply ',
+      )
+      .replace(
+        /^complete\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}?worksheet(?:\s+(?:on|about|covering|for)\s+)?/i,
+        'Solve and justify problems on ',
+      )
+      .replace(
+        /^click\s+(?:through\s+)?(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}?(?:slides?|module|tutorial)(?:\s+(?:on|about|covering)\s+)?/i,
+        'Identify and apply key principles of ',
+      );
+
+    // O6: Strip incidental delivery tools / slide-deck counts while preserving domain capability (P1-2)
+    if (
+      checkId === 'O6' ||
+      /\b(?:in\s+PowerPoint|using\s+Canvas\s+discussion|\d+-slide\s+deck)\b/i.test(body)
+    ) {
+      body = body
+        .replace(
+          /\b(?:create|build|design|make|prepare)\s+(?:a\s+)?\d+-slide\s+(?:PowerPoint\s+)?deck(?:\s+in\s+PowerPoint)?\s+(?:summarizing|explaining|comparing|analyzing|evaluating|presenting|on)\s+/i,
+          (m) => {
+            if (/comparing/i.test(m)) return 'Compare and justify ';
+            if (/analyzing/i.test(m)) return 'Analyze and explain ';
+            if (/evaluating/i.test(m)) return 'Evaluate and justify ';
+            return 'Summarize and explain ';
+          },
+        )
+        .replace(/\s*\b(?:a\s+)?\d+-slide\s+(?:PowerPoint\s+)?deck\b/gi, ' a structured summary')
+        .replace(/\s*\bin\s+PowerPoint\b/gi, '')
+        .replace(
+          /\s*\busing\s+Canvas\s+discussion(?:\s+boards?)?\b/gi,
+          ' using evidence from the scenario',
+        )
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    }
 
     const targetVerb = isElementaryAudience
       ? 'identify and explain'
@@ -1986,16 +2084,34 @@ export function synthesizeContextAwareFallbackFix(
       body = `${leadVerb} ${body.charAt(0).toLowerCase()}${body.slice(1)}`;
     }
 
-    // If compound objective (3+ clauses/commas), split cleanly into sub-lettered items preserving bullet or numbered style!
-    const clauses = body
-      .replace(/[.]+$/, '')
+    // Mask parenthetical (...) spans before checking/splitting compound O3 clauses (P0-1)
+    const parenTokens = [];
+    const maskedBody = body.replace(/[.]+$/, '').replace(/\([^)]*\)/g, (m) => {
+      const tok = `__PAREN_${parenTokens.length}__`;
+      parenTokens.push(m);
+      return tok;
+    });
+    const verbOutsideParensCount = (
+      maskedBody.match(
+        /\b(?:build|diagnose|write|rewrite|design|implement|evaluate|compute|calculate|convert|simplify|classify|construct|justify|audit|configure|spot|redact|verify|analyze|analyse|compare|identify|explain|trace|debug|solve|prioritize|titrate)\b/gi,
+      ) || []
+    ).length;
+
+    const clauses = maskedBody
       .split(
-        /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate|identify|measure|graph)\b)/i,
+        /,\s*(?:and\s+)?|\s+and\s+(?=(?:design|write|rewrite|create|build|audit|configure|spot|redact|verify|diagnose|evaluate|implement|compute|calculate|identify|measure|graph|convert|simplify|classify|construct|justify|analyze|compare|explain|trace|debug|solve)\b)/i,
       )
-      .map((c) => c.trim())
+      .map((c) =>
+        c
+          .replace(/__PAREN_(\d+)__/g, (_m, idx) => parenTokens[Number(idx)] || '')
+          .trim(),
+      )
       .filter((c) => c.length > 3);
 
-    if (clauses.length >= 3) {
+    if (
+      clauses.length >= 3 &&
+      (checkId === 'O3' ? verbOutsideParensCount >= 2 : verbOutsideParensCount >= 3)
+    ) {
       const numberedPrefix = rawPrefix.match(/^(\s*)(\d+)([.)])\s+/);
       const baseTagMatch = rawPrefix.match(/\b(LO[-_\s]?\d+|Objective\s+\d+)\b/i);
       const baseTag = baseTagMatch

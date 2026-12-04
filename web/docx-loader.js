@@ -48,7 +48,7 @@ export function htmlToCleanMarkdown(html) {
       .replace(/<img\b[^>]*>/gi, (imgTag) => {
         const alt = imgTag.match(/\balt=["']([^"']*)["']/i)?.[1]?.trim() || '';
         const src = imgTag.match(/\bsrc=["']([^"']+)["']/i)?.[1]?.trim() || '';
-        if (src && /^https?:\/\//i.test(src)) return `![${alt}](${src})`;
+        if (src && !/^(?:javascript|data|vbscript):/i.test(src)) return `![${alt}](${src})`;
         return alt ? `[Image: ${alt}]` : '';
       })
       .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, txt) => {
@@ -60,6 +60,7 @@ export function htmlToCleanMarkdown(html) {
       .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
       .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
       .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
+      .replace(/<h4\b[^>]*>([\s\S]*?)<\/h4>/gi, '\n#### $1\n')
       .replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/gi, (_, olAttrs, listHtml) => {
         const startVal = Number(/\bstart\s*=\s*["']?(\d+)["']?/i.exec(olAttrs || '')?.[1] || '1');
         const items = Array.from(listHtml.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi))
@@ -99,6 +100,8 @@ export function htmlToCleanMarkdown(html) {
       .replace(/&quot;/g, '"')
       .replace(/&#39;|&apos;/g, "'")
       .replace(/&amp;/g, '&')
+      .replace(/^\s*(?:[-*•]\s*)?☐\s+/gm, '- [ ] ')
+      .replace(/^\s*(?:[-*•]\s*)?[☑☒]\s+/gm, '- [x] ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
@@ -187,6 +190,8 @@ export function htmlToCleanMarkdown(html) {
   lines.push(walk(doc.body));
   return lines
     .join('\n')
+    .replace(/^\s*(?:[-*•]\s*)?☐\s+/gm, '- [ ] ')
+    .replace(/^\s*(?:[-*•]\s*)?[☑☒]\s+/gm, '- [x] ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -369,10 +374,11 @@ export function docxXmlToCleanMarkdown(
     } else {
       const styleMatch = /<w:pStyle[^>]*w:val="([^"]+)"/i.exec(block);
       const pStyle = styleMatch ? styleMatch[1] : '';
-      const isHeading = /Heading[123]|Title/i.test(pStyle);
+      const isHeading = /Heading[1234]|Title/i.test(pStyle);
       const trimmed = extractRunsTextFromParagraphXml(block, !isHeading);
       if (!trimmed) continue;
       const isList = /<w:numPr[\s>]/.test(block);
+      const unicodeCheckboxMatch = /^([☐☑☒])\s+([\s\S]+)$/.exec(trimmed);
 
       if (/Heading1|Title/i.test(pStyle)) {
         flushActiveList();
@@ -383,6 +389,16 @@ export function docxXmlToCleanMarkdown(
       } else if (/Heading3/i.test(pStyle)) {
         flushActiveList();
         mdBlocks.push(`### ${trimmed}`);
+      } else if (/Heading4/i.test(pStyle)) {
+        flushActiveList();
+        mdBlocks.push(`#### ${trimmed}`);
+      } else if (unicodeCheckboxMatch) {
+        if (activeListKey && activeListKey !== 'unicode-checkbox') {
+          flushActiveList();
+        }
+        activeListKey = 'unicode-checkbox';
+        const isChecked = unicodeCheckboxMatch[1] !== '☐';
+        activeListItems.push(`- [${isChecked ? 'x' : ' '}] ${unicodeCheckboxMatch[2].trim()}`);
       } else if (isList) {
         const numId = /<w:numId\b[^>]*w:val="([^"]+)"/i.exec(block)?.[1] || 'default';
         const ilvl = /<w:ilvl\b[^>]*w:val="([^"]+)"/i.exec(block)?.[1] || '0';
@@ -414,7 +430,10 @@ export function docxXmlToCleanMarkdown(
         } else if (/^(?:decimal|decimalZero|ordinal)$/i.test(numFmt)) {
           prefix = `${idx + 1}. `;
         }
-        activeListItems.push(`${prefix}${trimmed}`);
+        const cleanedListBody = trimmed
+          .replace(/^☐\s+/, '[ ] ')
+          .replace(/^[☑☒]\s+/, '[x] ');
+        activeListItems.push(`${prefix}${cleanedListBody}`);
       } else {
         flushActiveList();
         mdBlocks.push(trimmed);

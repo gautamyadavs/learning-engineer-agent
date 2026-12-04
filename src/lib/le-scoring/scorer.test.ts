@@ -53,7 +53,9 @@ import {
   resolveUnitScopedQuoteRange,
   computeSequentialBlockDiffHunks,
   stripEmbeddedObjectivesBlockForQuiz,
+  stripWorksheetMetadataLinesForQuiz,
   buildExportableDocumentMarkdown,
+  resolveGeneratedFixReplacement,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -62,7 +64,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.7');
+    assert.equal(rubric.rubric_version, '0.8.8');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3496,7 +3498,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.7/);
+    assert.match(normTrack3.summary, /Rubric v0\.8\.8/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3870,11 +3872,11 @@ Feedback:
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.8.7'") &&
+      workerText.includes("rubricVersion: '0.8.8'") &&
         !workerText.includes('0.7.1') &&
         workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
         aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.7 single-line Tokamak & multi-format repair rules',
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.8 single-line Tokamak & multi-format repair rules',
     );
 
     // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
@@ -3888,7 +3890,7 @@ Feedback:
       'P1-2: resolvePriorKnowledgeGap must snapshot outgoing version and sync #recheck-bar with isStaleVersion',
     );
     assert.ok(
-      appJsText.includes('CustomElement\\s*\\|\\s*(?:MCQ|CATA|Dropdown|Matching|Notebook)'),
+      appJsText.includes('CustomElement\\s*\\|\\s*(?:MCQ|CATA|Dropdown|Matching|Notebook'),
       'P1-3: ingestUploadedFile must route OLI Tokamak, Ordering & Fill-in-the-Blank files to Assessment / Quiz',
     );
     assert.ok(
@@ -5385,4 +5387,483 @@ D. Wind`;
     );
   });
 });
+
+describe('Suite 20 · v0.8.8 Round-9 Parenthetical-Safe O3 & PK Path C Roundtrip, OLI Torus Embedded Formative & Summative Support, 7-Format S3 Parity, Verbatim-Anchor Append Safety & Upload/Quota Guards', () => {
+  it('P0-1 & P1-2 · PK Path C Promoted Prerequisites Pass O3 on v2 Recheck (100/100 Ready), Parentheticals Stay Intact on Compound O3 Splits, and O4/O6 Write Fixes Roundtrip Cleanly', () => {
+    // 1. P0-1: Promote pk-cond-prob, pk-2x2-confusion, and pk-privacy-compliance via Path C -> all 3 must pass O1..O6 on v2 Recheck!
+    const baseLoDoc = `# Clinical & Compliance Screening Module
+## Learning Objectives
+- **LO1:** Compute positive predictive values from natural-frequency screening cohorts.`;
+
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'objectives_only',
+      docMarkdown: `${baseLoDoc}\nBayes posterior base-rate true positives HIPAA PHI`,
+    });
+    const targetIds = new Set(['pk-cond-prob', 'pk-2x2-confusion', 'pk-privacy-compliance']);
+    const promotedSet = pkItems.filter((p: { pkId: string }) => targetIds.has(p.pkId));
+    assert.equal(promotedSet.length, 3, 'Should generate all 3 target PK rules');
+
+    let promotedDoc = baseLoDoc;
+    promotedSet.forEach((item: { statement: string }, idx: number) => {
+      const preview = buildPromotePrerequisiteToLoPreview({
+        loDocMarkdown: promotedDoc,
+        newLoId: `LO0${String.fromCharCode(97 + idx)}`,
+        proposedLoStatement: item.statement,
+      });
+      promotedDoc = preview.afterMarkdown;
+    });
+
+    const v2Audit = runDeterministicAudit({ track: 'objectives_only', docMarkdown: promotedDoc });
+    assert.equal(v2Audit.expectedUnitsByType.objective.length, 4);
+
+    const triageMap: Record<
+      string,
+      {
+        decision: 'most_lack';
+        resolution: { path: 'promoted_to_lo'; appliedVersionId: string; promotedLoText: string };
+      }
+    > = {};
+    for (const p of promotedSet) {
+      triageMap[p.pkId] = {
+        decision: 'most_lack',
+        resolution: {
+          path: 'promoted_to_lo',
+          appliedVersionId: 'v2',
+          promotedLoText: p.statement,
+        },
+      };
+    }
+    const pkInput = {
+      auditHasRun: true,
+      items: promotedSet,
+      triage: triageMap,
+    };
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: [],
+      priorKnowledgeAudit: pkInput,
+    });
+    assert.equal(
+      v2Score.displayScore,
+      100,
+      'P0-1: PK Path C promoted prerequisites with parentheticals/4-noun classifications must score 100/100 Ready on v2!',
+    );
+    assert.equal(v2Score.ready, true);
+
+    // 2. P0-1: Real multi-verb compound LO containing parenthetical commas keeps (...) intact inside split clause
+    const compoundWithParens = `## Learning Objectives\n- **LO1:** Diagnose residual patterns (e.g., funnel spread, curvature, leverage), compute HC3 standard errors, and rewrite inference summaries.`;
+    const compAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: compoundWithParens,
+    });
+    const o3Finding = compAudit.results
+      .find((r: { unit: string }) => r.unit === 'lo-1')!
+      .findings.find((f: { check: string }) => f.check === 'O3')!;
+    assert.ok(o3Finding.replacement.includes('(e.g., funnel spread, curvature, leverage)'));
+    assert.ok(!o3Finding.replacement.includes('Curvature.'));
+
+    // 3. P1-2: O4 ("Attend webinar...") and O6 ("Create a 5-slide deck in PowerPoint...") roundtrip cleanly to 94/94 Ready with zero meta-blockquotes
+    const o4o6Doc = `# Staff Onboarding Objectives
+- **LO1:** Attend the compliance webinar on HIPAA privacy incident escalation.
+- **LO2:** Create a 5-slide deck in PowerPoint summarizing patient handoff risks.`;
+    const o4o6V1 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: o4o6Doc });
+    const lo1O4 = o4o6V1.results
+      .find((r: { unit: string }) => r.unit === 'lo-1')!
+      .findings.find((f: { check: string }) => f.check === 'O4')!;
+    const lo2O6 = o4o6V1.results
+      .find((r: { unit: string }) => r.unit === 'lo-2')!
+      .findings.find((f: { check: string }) => f.check === 'O6')!;
+    assert.ok(lo1O4 && lo1O4.replacement && !lo1O4.replacement.includes('Revision Note'));
+    assert.ok(lo2O6 && lo2O6.replacement && !lo2O6.replacement.includes('Revision Note'));
+
+    const fallbackO4 = synthesizeContextAwareFallbackFix(o4o6Doc, '', {
+      checkId: 'O4',
+      targetQuote: lo1O4.quote,
+    });
+    const fallbackO6 = synthesizeContextAwareFallbackFix(o4o6Doc, '', {
+      checkId: 'O6',
+      targetQuote: lo2O6.quote,
+    });
+    assert.ok(!fallbackO4.replacement.includes('Revision Note'));
+    assert.ok(!fallbackO6.replacement.includes('Revision Note'));
+    assert.ok(!/PowerPoint/i.test(fallbackO6.replacement));
+
+    const o4o6Patched = o4o6Doc
+      .replace(lo1O4.quote, () => fallbackO4.replacement)
+      .replace(lo2O6.quote, () => fallbackO6.replacement);
+    const o4o6V2 = runDeterministicAudit({ track: 'objectives_only', docMarkdown: o4o6Patched });
+    const o4o6Score = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: o4o6V2.expectedUnitsByType,
+      unitResults: o4o6V2.results,
+      questions: [],
+    });
+    assert.equal(o4o6Score.displayScore, 94);
+    assert.equal(o4o6Score.ready, true);
+  });
+
+  it('P0-2 · OLI Torus Lesson Page Extracts Formative | CustomElement | Activities with Single-Line Pipe Repairs, Excludes ## Module Learning Objectives from inst-*, and Track 4 Splits Diverse Summative Headings', () => {
+    const torusLesson = `# Lesson 3.2: Interpreting Base-Rate Screening
+## Module Learning Objectives
+- **LO1:** Compute posterior screening risk using natural frequencies.
+
+## Section 3.2.1: Natural-Frequency Cohorts
+Out of 1,000 screened adults (10 with disease, 990 healthy), 9 test true positive and 90 test false positive, giving 99 total positive detections.
+
+| CustomElement | MCQ |
+| :--- | :--- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | What is the denominator when computing P(Disease \| Positive) in this 1,000-person cohort? |
+| Choice1 | 99 total positive results (9 true + 90 false positives) |
+| Choice2 | 90 false positives only |
+| Feedback1 | Correct. |`;
+
+    const lessonV1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: torusLesson });
+    assert.equal(
+      lessonV1.expectedUnitsByType.instructional_section.length,
+      1,
+      '## Module Learning Objectives must NOT be counted as an instructional section!',
+    );
+    assert.equal(
+      lessonV1.expectedUnitsByType.activity.length,
+      1,
+      'Embedded Formative | CustomElement | MCQ | table must be extracted as act-1!',
+    );
+
+    const actRes = lessonV1.results.find((r: { unit: string }) => r.unit === 'act-1')!;
+    const p4 = actRes.findings.find((f: { check: string }) => f.check === 'P4')!;
+    const p5 = actRes.findings.find((f: { check: string }) => f.check === 'P5')!;
+    assert.ok(p4 && p4.replacement.startsWith('| Feedback1 |'), 'P4 must emit Tokamak pipe rows');
+    assert.ok(!p4.replacement.includes('\n\n'), 'Tokamak pipe-row repair must never insert blank lines');
+    assert.ok(p5 && p5.replacement.includes('| Correct | Choice1 |'), 'Unkeyed Tokamak formative item must flag P5 with | Correct | row');
+
+    // Disjoint anchors allow simultaneous application of P5 + P4 -> 94/94 Ready on v2!
+    const patchedLesson = torusLesson
+      .replace(p5.quote, () => p5.replacement)
+      .replace(p4.quote, () => p4.replacement);
+    const lessonV2 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: patchedLesson });
+    const lessonV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: lessonV2.expectedUnitsByType,
+      unitResults: lessonV2.results,
+      questions: [],
+    });
+    assert.equal(lessonV2Score.displayScore, 94);
+    assert.equal(lessonV2Score.ready, true);
+
+    // Track 4 Full Module with "## Module Assessment" heading detects checkpoint questions cleanly
+    const modWithAssessmentHeading = `${patchedLesson}
+
+## Module Assessment
+### Question 1 (LO1 · Summative)
+Which fraction gives P(Disease | Positive) in the 1,000-person cohort?
+- A. 9 / 99 *
+- B. 9 / 90
+- C. 9 / 1,000
+Feedback: **A (Correct):** Divides 9 true positives by all 99 positive detections. **B (Incorrect):** Omits the 9 true positives from the denominator. **C (Incorrect):** Uses total cohort size instead of positive detections.`;
+
+    const fullModAudit = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: modWithAssessmentHeading,
+    });
+    assert.equal(
+      fullModAudit.questions.length,
+      1,
+      'Track 4 must split "## Module Assessment" into checkpoint questions[]!',
+    );
+    assert.equal(fullModAudit.expectedUnitsByType.activity.length, 1);
+  });
+
+  it('P0-3 & P1-3 · 7-Format S3 Ready-Gate Parity (Unkeyed Ordering, Multi-Input, Tokamak MCQ/Dropdown), Unicode Ballot-Box CATA, and Numbered CATA C1 Folding', () => {
+    // 1. Unkeyed Ordering, Multi-Input, Tokamak MCQ, and Tokamak Dropdown MUST all fail S3 and block Ready!
+    const unkeyedOrdAndMi = `# Process & Matching Quiz
+## Learning Objectives
+- **LO1:** Sequence triage steps and match vital thresholds accurately.
+
+### Question 1 (LO1 · Ordering — Summative)
+Arrange the following clinical escalation actions in chronological order:
+- Verify airway patency and pulse oximetry
+- Administer ordered supplemental oxygen
+- Reassess oxygen saturation after 5 minutes
+Feedback: **Precondition rationale:** Airway assessment precedes oxygen delivery, which precedes post-intervention reassessment.
+
+### Question 2 (LO1 · Matching — Summative)
+Match each clinical vital sign to its alert threshold:
+- SpO2 below 90%
+- Mean arterial pressure below 65 mmHg
+Feedback (per part): **SpO2:** Hypoxemia alert. **MAP:** Perfusion alert.`;
+
+    const ordMiV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unkeyedOrdAndMi });
+    assert.equal(ordMiV1.questions.length, 2);
+    for (const q of ordMiV1.questions) {
+      const s3 = q.findings.find((f: { check: string }) => f.check === 'S3');
+      assert.ok(s3 && s3.status === 'revise' && s3.replacement, `Unkeyed ${q.rawFormat} must flag S3 with replacement`);
+    }
+    const ordMiScoreV1 = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: ordMiV1.expectedUnitsByType,
+      unitResults: ordMiV1.results,
+      questions: ordMiV1.questions,
+    });
+    assert.equal(ordMiScoreV1.ready, false);
+
+    // Apply both S3 fixes -> S3 meets on v2!
+    let ordMiPatched = unkeyedOrdAndMi;
+    for (const q of ordMiV1.questions) {
+      const s3 = q.findings.find((f: { check: string }) => f.check === 'S3')!;
+      ordMiPatched = ordMiPatched.replace(s3.quote, () => s3.replacement);
+    }
+    const ordMiV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: ordMiPatched });
+    for (const q of ordMiV2.questions) {
+      assert.ok(q.met.includes('S3'), `Patched ${q.rawFormat} must pass S3 on v2`);
+    }
+
+    // 2. Unkeyed Tokamak MCQ & Dropdown emit single-line | Correct | / | dropdown1-Correct | rows
+    const unkeyedTokamakQuiz = `## Learning Objectives
+- **LO1:** Identify valid regression diagnostics.
+
+| CustomElement | Dropdown |
+| :--- | :--- |
+| Purpose | Summative |
+| LO | LO1 |
+| Stem | Under heteroscedasticity, report [dropdown1] standard errors. |
+| dropdown1-Choice1 | HC3 robust |
+| dropdown1-Choice2 | Unadjusted OLS |
+| dropdown1-Feedback1 | HC3 remains consistent under non-constant variance. |
+| dropdown1-Feedback2 | Unadjusted OLS understates variance in the tails. |`;
+
+    const tkV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unkeyedTokamakQuiz });
+    const tkS3 = tkV1.questions[0].findings.find((f: { check: string }) => f.check === 'S3')!;
+    assert.ok(tkS3 && tkS3.replacement.includes('| dropdown1-Correct | dropdown1-Choice1 |'));
+    const tkFallbackS3 = synthesizeContextAwareFallbackFix(unkeyedTokamakQuiz, '', {
+      checkId: 'S3',
+      targetQuote: tkS3.quote,
+    });
+    assert.ok(tkFallbackS3.replacement.includes('| dropdown1-Correct | dropdown1-Choice1 |'));
+
+    const tkV2 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: unkeyedTokamakQuiz.replace(tkS3.quote, () => tkS3.replacement),
+    });
+    const tkV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: tkV2.expectedUnitsByType,
+      unitResults: tkV2.results,
+      questions: tkV2.questions,
+    });
+    assert.equal(tkV2Score.displayScore, 94);
+    assert.equal(tkV2Score.ready, true);
+
+    // 3. Unicode ballot-box CATA (☑ / ☐) + P1-3 numbered untagged CATA -> injects LO1, folds sec-1:C1, and reaches 94/94 Ready on v2!
+    const numberedUnicodeCata = `# Privacy Check
+## Learning Objectives
+- **LO1:** Identify direct HIPAA identifiers requiring redaction.
+
+1. Select all that apply — Which fields are direct HIPAA identifiers?
+☑ Patient Medical Record Number (MRN)
+☑ Full street address
+☐ Generalized clinical topic category`;
+
+    const cataV1 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: numberedUnicodeCata,
+    });
+    assert.equal(cataV1.questions.length, 1);
+    assert.equal(cataV1.questions[0].rawFormat, 'cata');
+    assert.ok(cataV1.questions[0].met.includes('S3'), 'Unicode ☑/☐ CATA must pass S3!');
+
+    const cata01 = cataV1.questions[0].findings.find((f: { check: string }) => f.check === 'CATA-01')!;
+    const secC1 = cataV1.results
+      .find((r: { unit: string }) => r.unit === 'sec-1')!
+      .findings.find((f: { check: string }) => f.check === 'C1')!;
+    assert.ok(cata01.replacement.includes('LO1'), 'Numbered untagged CATA conversion must inject LO1');
+
+    const folded = foldCoResolvedFindings([
+      { id: 'f-cata', unit: 'q1', check: 'CATA-01', status: 'revise', quote: cata01.quote, replacement: cata01.replacement },
+      { id: 'f-c1', unit: 'sec-1', check: 'C1', status: 'revise', quote: secC1.quote, replacement: secC1.replacement },
+    ]);
+    assert.equal(folded.length, 1, 'P1-3: CATA-01 must fold sec-1:C1 on numbered CATA items too!');
+
+    const cataV2 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: numberedUnicodeCata.replace(cata01.quote, () => cata01.replacement),
+    });
+    const cataV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: cataV2.expectedUnitsByType,
+      unitResults: cataV2.results,
+      questions: cataV2.questions,
+    });
+    assert.equal(cataV2Score.displayScore, 94);
+    assert.equal(cataV2Score.ready, true);
+  });
+
+  it('P0-4 · Verbatim-Anchor Append Safety (resolveGeneratedFixReplacement) & Dollar-String Replacement Safety ($100, $\', $&)', () => {
+    // 1. Live LLM quotes verbatim stem/option (returnedQuote === anchorText) and returns a new Rubric / Feedback / Pipe row -> MUST preserve anchorText!
+    const stemAnchor = 'Explain in 2–3 sentences why false positives outnumber true positives when prevalence is 0.5%.';
+    const liveRubric =
+      '**Analytic Scoring Rubric:**\n- **Full Credit (2 pts):** Compares ~5 true positives against ~50 false positives out of 1,000.\n- **Needs Revision (0 pts):** Ignores base rate.';
+    const resolvedStem = resolveGeneratedFixReplacement('S3', stemAnchor, stemAnchor, liveRubric);
+    assert.equal(
+      resolvedStem,
+      `${stemAnchor}\n\n${liveRubric}`,
+      'Verbatim-quoted open-ended stem MUST be preserved when appending an Analytic Scoring Rubric!',
+    );
+
+    const optAnchor = '- D. 90 false positives out of 990 unaffected adults';
+    const liveFb = 'Feedback: **A (Correct):** 9 / 99 = 9.09%. **D (Incorrect):** Counts false positives only.';
+    assert.equal(
+      resolveGeneratedFixReplacement('FB-M1', optAnchor, optAnchor, liveFb),
+      `${optAnchor}\n\n${liveFb}`,
+      'Verbatim-quoted last MCQ option MUST be preserved when appending missing Feedback!',
+    );
+
+    const pipeChoiceAnchor = '| Choice2 | 90 false positives only |';
+    const pipeFbRows = '| Feedback1 | Correct — 9 / 99 = 9.09%. |\n| Feedback2 | Incorrect — omits 9 true positives. |';
+    assert.equal(
+      resolveGeneratedFixReplacement('P4', pipeChoiceAnchor, pipeChoiceAnchor, pipeFbRows),
+      `${pipeChoiceAnchor}\n${pipeFbRows}`,
+      'Verbatim-quoted Tokamak Choice row MUST be preserved with single-newline pipe append!',
+    );
+
+    // 2. Existing placeholder lines MUST still be replaced in-place (never duplicated!)
+    assert.equal(
+      resolveGeneratedFixReplacement('FB-M1', 'Feedback: Correct / Incorrect.', 'Feedback: Correct / Incorrect.', liveFb),
+      liveFb,
+    );
+    assert.equal(
+      resolveGeneratedFixReplacement(
+        'S3',
+        'Scoring: Graded by TA for completeness (10 pts).',
+        'Scoring: Graded by TA for completeness (10 pts).',
+        liveRubric,
+      ),
+      liveRubric,
+    );
+    assert.equal(
+      resolveGeneratedFixReplacement('P4', '| Feedback1 | Correct. |', '| Feedback1 | Correct. |', pipeFbRows),
+      pipeFbRows,
+    );
+
+    // 3. Dollar amounts ($100, $', $&) in objectives never corrupt replacement output
+    const dollarLoDoc = `# Finance & Pricing Module\n- **LO1:** Understand how $100 rebates, $' marginal spreads, and $& fee tiers shift net yield.`;
+    const dollarAudit = runDeterministicAudit({ track: 'objectives_only', docMarkdown: dollarLoDoc });
+    const o2Dollar = dollarAudit.results[0].findings.find((f: { check: string }) => f.check === 'O2')!;
+    assert.ok(o2Dollar.replacement.includes('$100'));
+    assert.ok(o2Dollar.replacement.includes("$'"));
+    assert.ok(o2Dollar.replacement.includes('$&'));
+  });
+
+  it('P1-1, P1-4, P1-5, P1-6, P2-1 & P2-2 · Worksheet Metadata Stripping, >64-Char loTag Preservation, .docx Heading4 + Unicode Checkbox + Relative Image Parity, and Studio UI Guards', () => {
+    // 1. P1-6: Worksheet header metadata lines ("Name: ___", "Date: ___", "Directions: ...") are never scored as fake questions
+    const worksheetQuiz = `# 5th Grade Fractions Exit Ticket
+## Learning Objectives
+- **LO1:** Simplify fractions to lowest terms using greatest common factors.
+
+Name: ____________________   Date: ____________   Period: ____
+Directions: Show your work clearly and circle your final answer.
+Points: 10 pts
+
+### Question 1 (LO1 · Numeric / Fraction — Formative)
+Simplify 6/8 to lowest terms: ______
+Answer: 3/4 (Accepted variants: 3/4, 0.75 — case-insensitive & equivalent simplified forms)
+Feedback: **Target Concept (3/4):** Divide numerator and denominator by GCF = 2. **Near-miss contrast:** Distinguish from 6/4 (inverted fraction).`;
+
+    assert.ok(!stripWorksheetMetadataLinesForQuiz(worksheetQuiz).includes('Name:'));
+    const wsAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: worksheetQuiz });
+    assert.equal(wsAudit.questions.length, 1, 'Worksheet Name/Date/Directions must NOT become phantom questions!');
+
+    // 2. P1-4: >64-char stem with trailing "(LO2)" preserves explicit loTag in both deterministic & Live-LLM normalized payloads
+    const longHeaderQuiz = `## Learning Objectives
+- **LO1:** Identify baseline prevalences.
+- **LO2:** Compute positive predictive values across multi-stage clinical screening cohorts.
+
+### Question 1 — Multi-Stage Emergency Triage Diagnostic Cohort Calculation (LO2)
+Out of 1,000 patients, 10 have sepsis (9 test positive) and 990 do not (90 test positive). What is P(Sepsis | Positive)?
+- A. 9 / 99 (9.09%) *
+- B. 9 / 90 (10.0%)
+Feedback: **A (Correct):** 9 / (9 + 90) = 9.09%. **B (Incorrect):** Omits true positives from denominator.`;
+
+    const longAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: longHeaderQuiz });
+    assert.equal(longAudit.questions[0].loTag, 'LO2');
+    assert.match(longAudit.questions[0].label, /LO2/);
+
+    const normLive = normalizeModelReviewPayload(
+      {
+        summary: 'Live check',
+        results: longAudit.results,
+        questions: [
+          {
+            id: 'q1',
+            label: 'Question 1 — Multi-Stage Emergency Triage Diagnostic Cohort Calculation (LO2)',
+            rawFormat: 'mcq',
+            role: 'formative',
+            met: longAudit.questions[0].met,
+            findings: [],
+          },
+        ],
+      },
+      'assessment_quiz',
+      rubric,
+      'Live LLM',
+    );
+    assert.equal(normLive.questions[0].loTag, 'LO2');
+
+    // 3. P2-2: .docx XML & HTML converters preserve Heading4 (####), Unicode checkboxes (☑/☐ -> - [x]/- [ ]), and relative <img> src
+    const wordXml = `<w:document><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>Question 1 (LO1)</w:t></w:r></w:p>
+      <w:p><w:r><w:t>☑ Correct HIPAA redaction</w:t></w:r></w:p>
+      <w:p><w:r><w:t>☐ Unredacted MRN</w:t></w:r></w:p>
+    </w:body></w:document>`;
+    const convertedXml = docxXmlToCleanMarkdown(wordXml);
+    assert.match(convertedXml, /^#### Question 1 \(LO1\)/m);
+    assert.match(convertedXml, /^- \[x\] Correct HIPAA redaction/m);
+    assert.match(convertedXml, /^- \[ \] Unredacted MRN/m);
+
+    const convertedHtml = htmlToCleanMarkdown(
+      '<h4>Question 2 (LO1)</h4><p><img src="diagrams/frequency-tree.png" alt="img_01" /></p><p>☑ Option A</p><p>☐ Option B</p>',
+    );
+    assert.match(convertedHtml, /^#### Question 2 \(LO1\)/m);
+    assert.match(convertedHtml, /!\[img_01\]\(diagrams\/frequency-tree\.png\)/);
+    assert.match(convertedHtml, /^- \[x\] Option A/m);
+    assert.match(convertedHtml, /^- \[ \] Option B/m);
+
+    // 4. Static guards for P1-1, P1-5, P2-1 & version consistency in web/app.js
+    const appJs = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    assert.ok(
+      appJs.includes('let stagedAiFixes = countUnchargedStagedAiFixes();') &&
+        appJs.includes('if (!f.userEdited && !f.quotaPreCharged) stagedAiFixes += 1;'),
+      'P1-5: btnStageAllFixes must exclude quotaPreCharged Write Fix cards from stagedAiFixes count!',
+    );
+    assert.ok(
+      appJs.includes('hasExplicitLessonMarkers') && appJs.includes('hasInlineActivitySubheading'),
+      'P1-1: ingestUploadedFile must distinguish standalone Knowledge Check / Practice Activity quizzes from Lesson Pages!',
+    );
+    assert.ok(
+      appJs.includes('html = html.replace(placeholder, () => replacementHtml);') &&
+        appJs.includes('resolveGeneratedFixReplacement('),
+      'P0-4 & P2-1: web/app.js must use callback replacement and resolveGeneratedFixReplacement!',
+    );
+    assert.ok(
+      !appJs.includes('v0.8.7'),
+      'web/app.js must contain zero stale v0.8.7 strings!',
+    );
+  });
+});
+
 
