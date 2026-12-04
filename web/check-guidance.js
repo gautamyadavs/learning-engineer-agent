@@ -722,6 +722,32 @@ const CHECK_GUIDANCE_MAP = {
     evidence: 'Ausubel (1968), Nathan et al. (2001) Expert Blind Spot, & Ambrose et al. (2010): ~70% of implicit notation, tool, and conceptual prerequisites go unstated by domain experts.',
     doneWhen: 'Surfaced prerequisites are triaged (or unneeded ones deleted) and any cohort gaps are bridged via an inline refresher or foundational LO.',
   },
+
+  // --- Upstream Design Goals (DG-01..04 · Unscored 0-pt Advisory Checks per D9) ---
+  'DG-01': {
+    impact: 'low',
+    headline: 'Clarify target learner audience, instructional setting, and design constraints',
+    evidence: 'Wiggins & McTighe (2005) Backward Design & Dick, Carey, & Carey (2015): Grounding audience readiness, role context, and time/tool constraints prevents downstream scope mismatch.',
+    doneWhen: 'Target learner cohort, setting, and operational constraints are stated explicitly enough to anchor instructional decisions.',
+  },
+  'DG-02': {
+    impact: 'low',
+    headline: 'State the intended real-world capability or performance change and for whom',
+    evidence: 'Mager (1997) & Moore (2017) Action Mapping: Specifying what learners should do differently in authentic tasks separates purposeful instruction from topic coverage.',
+    doneWhen: 'States the concrete capability, decision, or performance shift the module intends to produce for learners.',
+  },
+  'DG-03': {
+    impact: 'low',
+    headline: 'Specify an observable indicator showing whether the design goal was achieved',
+    evidence: 'Mislevy et al. (2003) Evidence-Centered Design & UbD Stage 2: Design goals require a plausible transfer or performance signal to verify impact.',
+    doneWhen: 'Identifies an observable behavior, task outcome, or transfer indicator demonstrating goal attainment.',
+  },
+  'DG-04': {
+    impact: 'low',
+    headline: 'Link every upstream design goal to at least one actionable Learning Objective',
+    evidence: 'Biggs & Tang (2011) Constructive Alignment & CMU OLI Torus Architecture: Unlinked design goals become orphan aspirations never practiced or assessed.',
+    doneWhen: 'At least one measurable Learning Objective directly operationalizes this upstream design goal.',
+  },
 };
 
 export function getCheckGuidance(checkId, status = 'revise') {

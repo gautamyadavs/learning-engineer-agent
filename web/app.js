@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.8.6 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.8.7 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -40,6 +40,8 @@ import {
   computeUnitBlockBounds,
   resolveUnitScopedQuoteRange,
   computeSequentialBlockDiffHunks,
+  stripEmbeddedObjectivesBlockForQuiz,
+  buildExportableDocumentMarkdown,
 } from './heuristic-analyzer.js';
 import {
   isGateEnabled,
@@ -47,6 +49,7 @@ import {
   verifyPilotPasscode,
   lockStudioSession,
 } from './auth-gate.js';
+import { LE_CONFIG } from './config.js';
 
 const CIRCUMFERENCE = 2 * Math.PI * 35; // 219.91
 
@@ -881,10 +884,9 @@ function renderGoalsPillAndDocMetrics(markdown) {
   const wordCount = metrics.wordCount;
   const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
-  const mdWithoutLos = String(markdown || '').replace(
-    /(?:^|\n)#{1,4}\s*[^\n]*\bLearning\s+Objectives?\b[\s\S]*?(?=\n#{1,4}\s+(?!\*{0,2}LO\b)|\n---\n|\n\d+[.)]\s+|$)/gi,
-    '\n',
-  );
+  const mdWithoutLos = stripEmbeddedObjectivesBlockForQuiz(markdown)
+    .replace(/^\s*#\s+[^\n]+(?:\n|$)/, '')
+    .trim();
   const headedOrTokamakCount = (
     String(markdown || '').match(
       /(?:^|\n)(?:#{2,4}\s*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+|\|\s*CustomElement\s*\|\s*(?!YouTube|Video|Audio|Image|Webpage|Iframe))/gi,
@@ -894,8 +896,20 @@ function renderGoalsPillAndDocMetrics(markdown) {
     headedOrTokamakCount === 0 && state.track === 'assessment_quiz'
       ? (mdWithoutLos.match(/(?:^|\n)\d+[.)]\s+(?:[A-Z("'\[\*])/g) || []).length
       : 0;
+  const unheadedSingleCount =
+    headedOrTokamakCount === 0 &&
+    numberedQuizCount === 0 &&
+    state.track === 'assessment_quiz' &&
+    (/\?|_{3,}|\bTrue\s*(?:\/|\s+or\s+)\s*False\b/i.test(mdWithoutLos) ||
+      /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S/m.test(mdWithoutLos) ||
+      /^\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Answer)\*{0,2}\s*:/im.test(mdWithoutLos))
+      ? 1
+      : 0;
   const qCount =
-    state.auditPayload?.questions?.length || headedOrTokamakCount || numberedQuizCount;
+    state.auditPayload?.questions?.length ||
+    headedOrTokamakCount ||
+    numberedQuizCount ||
+    unheadedSingleCount;
   const estActiveMins =
     explicitMins ||
     Math.max(1, Math.round(wordCount / 180 + qCount * 1.5));
@@ -1279,6 +1293,14 @@ function renderAnnotatedDocument(markdown) {
           gEnd = gStart + targetText.length;
         }
       }
+    } else if (gStart === 0 || markdown[gStart - 1] === '\n') {
+      // Preserve list marker ('- ', '1. ', 'A. ', '(A) ') outside <mark> so <ul>/<ol>/<ol type="A"> items stay unbroken!
+      const listPrefixMatch = /^(\s*(?:[-*•]|\d+[.)]|(?:\([A-Ea-e]\)|[A-Ea-e][.)]))\s+)/.exec(
+        lineSlice,
+      );
+      if (listPrefixMatch && listPrefixMatch[1].length < lineSlice.length) {
+        gStart += listPrefixMatch[1].length;
+      }
     }
 
     if (prev && gStart < prev.end) {
@@ -1306,7 +1328,10 @@ function renderAnnotatedDocument(markdown) {
   let html = renderMarkdownBlocksToHtml(markedMd);
 
   for (const [placeholder, grp] of tokenMap.entries()) {
-    const acceptedItem = grp.items.find((x) => x.decision === 'accepted' && x.replacement !== undefined);
+    const acceptedItems = grp.items.filter(
+      (x) => x.decision === 'accepted' && x.replacement !== undefined,
+    );
+    const acceptedItem = acceptedItems[0];
     const primary =
       acceptedItem ||
       grp.items.find((x) => x.id === state.activeFindingId) ||
@@ -1330,14 +1355,19 @@ function renderAnnotatedDocument(markdown) {
     const isMultiLineReplacement = Boolean(
       acceptedItem && (acceptedItem.quote.includes('\n') || String(acceptedItem.replacement).includes('\n')),
     );
-    const displaySpan = acceptedItem
-      ? isMultiLineReplacement
-        ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged Block Rewrite ✓]</strong>`
-        : `<del style="opacity:0.7">${formatInlineMarkdown(escapeHtml(acceptedItem.quote), { allowInteractiveLinks: false })}</del> → <strong>${formatInlineMarkdown(
-            escapeHtml(acceptedItem.replacement || '[Removed]'),
-            { allowInteractiveLinks: false },
-          )}</strong>`
-      : formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false });
+    const stripLeadingMarker = (s) =>
+      String(s || '').replace(/^\s*(?:[-*•]|\d+[.)]|(?:\([A-Ea-e]\)|[A-Ea-e][.)]))\s+/, '');
+    const displaySpan =
+      acceptedItems.length > 1
+        ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged ${acceptedItems.length} Combined Fixes ✓]</strong>`
+        : acceptedItem
+          ? isMultiLineReplacement
+            ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged Block Rewrite ✓]</strong>`
+            : `<del style="opacity:0.7">${formatInlineMarkdown(escapeHtml(stripLeadingMarker(acceptedItem.quote)), { allowInteractiveLinks: false })}</del> → <strong>${formatInlineMarkdown(
+                escapeHtml(stripLeadingMarker(acceptedItem.replacement) || '[Removed]'),
+                { allowInteractiveLinks: false },
+              )}</strong>`
+          : formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false });
 
     const badgeLabel = grp.items
       .map((x) => (x.decision === 'accepted' ? `${x.check} ✓` : x.check))
@@ -1380,7 +1410,7 @@ function renderAnnotatedDocument(markdown) {
 function renderMarkdownBlocksToHtml(md) {
   const lines = md.split('\n');
   const out = [];
-  let listTag = null; // 'ul' | 'ol' | null
+  let listTag = null; // 'ul' | 'ol' | 'ol-alpha' | null
   let tableRows = [];
   let inCodeFence = false;
   let codeFenceLang = '';
@@ -1399,7 +1429,7 @@ function renderMarkdownBlocksToHtml(md) {
 
   const flushList = () => {
     if (listTag) {
-      out.push(`</${listTag}>`);
+      out.push(listTag === 'ol-alpha' ? '</ol>' : `</${listTag}>`);
       listTag = null;
     }
   };
@@ -1470,7 +1500,10 @@ function renderMarkdownBlocksToHtml(md) {
       continue;
     }
 
-    if (/^####\s+/.test(trimmed)) {
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      flushList();
+      out.push('<hr class="annotated-hr" />');
+    } else if (/^####\s+/.test(trimmed)) {
       flushList();
       out.push(`<h4>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^####\s+/, '')))}</h4>`);
     } else if (/^###\s+/.test(trimmed)) {
@@ -1501,6 +1534,20 @@ function renderMarkdownBlocksToHtml(md) {
         listTag = 'ol';
       }
       out.push(`<li>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^\d+[.)]\s+/, '')))}</li>`);
+    } else if (
+      /^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/.test(trimmed) &&
+      !/^[A-Ea-e]:\s*(?:Correct|Incorrect)\b/i.test(trimmed)
+    ) {
+      if (listTag !== 'ol-alpha') {
+        flushList();
+        out.push('<ol type="A" class="annotated-alpha-list">');
+        listTag = 'ol-alpha';
+      }
+      out.push(
+        `<li>${formatInlineMarkdown(
+          escapeHtml(trimmed.replace(/^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/, '')),
+        )}</li>`,
+      );
     } else {
       flushList();
       out.push(`<p>${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
@@ -1653,7 +1700,8 @@ function renderScoreCard(isStaleVersion = false) {
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
   els.scoreSummaryText.textContent =
-    state.auditPayload?.summary || 'Deterministic score computed from Rubric v0.8.5.';
+    state.auditPayload?.summary ||
+    `Deterministic score computed from Rubric v${s.rubricVersion || LE_CONFIG.RUBRIC_VERSION}.`;
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -2691,7 +2739,50 @@ function renderKliKcPanel() {
 
   els.railContent.querySelectorAll('button[data-kc-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.kcDecisions[btn.dataset.kcId] = btn.dataset.kcChoice;
+      const kcId = btn.dataset.kcId;
+      const nextChoice = btn.dataset.kcChoice;
+      state.kcDecisions[kcId] = nextChoice;
+
+      // Live-sync with Prior Knowledge panel when PK audit has already run (P1-3)
+      if (state.pkAudit.auditHasRun) {
+        const targetKc = candidates.find((k) => k.kcId === kcId);
+        const seededPkId = `pk-from-${kcId}`;
+        const normStmt = String(targetKc?.statement || '').trim().toLowerCase();
+        if (nextChoice === 'prerequisite' && targetKc) {
+          const alreadyPresent = state.pkAudit.items.some(
+            (it) =>
+              it.pkId === seededPkId ||
+              String(it.statement || '').trim().toLowerCase() === normStmt,
+          );
+          if (!alreadyPresent) {
+            state.pkAudit.items.unshift({
+              pkId: seededPkId,
+              statement: targetKc.statement,
+              kliType: targetKc.kliType || 'skill',
+              sourceType: 'objective',
+              requiredBy: [{ unit: (targetKc.loUnit || 'LO1').toUpperCase() }],
+              whyNeeded: 'Marked as Assumed Prerequisite in KLI KC Scope Check.',
+            });
+          }
+        } else {
+          state.pkAudit.items = state.pkAudit.items.filter((it) => {
+            if (it.pkId === seededPkId) return false;
+            if (
+              nextChoice === 'out_of_scope' &&
+              normStmt &&
+              String(it.statement || '').trim().toLowerCase() === normStmt
+            ) {
+              return false;
+            }
+            return true;
+          });
+          delete state.pkAudit.triage[seededPkId];
+        }
+        recomputeDeterministicScore();
+        renderAll();
+        return;
+      }
+
       renderRailContent();
     });
   });
@@ -2779,6 +2870,17 @@ function renderKliKcPanel() {
     }
 
     if (linkedLoTrimsApplied > 0) {
+      v.savedPkAudit = structuredClone(state.pkAudit);
+      if (state.auditPayload && state.scoredVersionId === v.id && !state.awaitingRecheck) {
+        v.savedAuditSnapshot = {
+          auditPayload: structuredClone(state.auditPayload),
+          findings: structuredClone(state.findings),
+          pkAudit: structuredClone(state.pkAudit),
+          scoredMarkdown: v.markdown,
+          scoredLinkedLoMarkdown: v.linkedLoMarkdown,
+          stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
+        };
+      }
       const nextNum = state.versions.length + 1;
       const newVerId = `v${nextNum}`;
       state.versions.push({
@@ -2787,6 +2889,7 @@ function renderKliKcPanel() {
         title: v.title,
         markdown: v.markdown,
         linkedLoMarkdown: updatedLinkedLo,
+        savedPkAudit: structuredClone(state.pkAudit),
       });
       state.currentVersionIdx = state.versions.length - 1;
       state.awaitingRecheck = true;
@@ -3154,9 +3257,11 @@ async function generateAiFixForFinding(findingId, triggerBtn = null, steerInstru
         !returnedReplacement.includes(anchorText.trim()) &&
         (/^(?:FB-|OE-|P4$|S2$)/.test(f.check) || /\*\*Analytic|\bFeedback:/i.test(returnedReplacement)) &&
         !/^\s*(?:\*\*)?Feedback\b/i.test(anchorText);
+      const isPipeRowAppend =
+        /^\s*\|.*\|\s*$/.test(anchorText) && /^\s*\|.*\|/.test(returnedReplacement);
 
       f.replacement = isAppendingNewBlock
-        ? `${anchorText}\n\n${returnedReplacement}`
+        ? `${anchorText}${isPipeRowAppend ? '\n' : '\n\n'}${returnedReplacement}`
         : returnedReplacement;
     } else {
       f.replacement = returnedReplacement;
@@ -3333,11 +3438,64 @@ function focusHighlightInDoc(findingId) {
   }
 }
 
+function buildMergedAcceptedSpliceGroups(docMarkdown, acceptedFindings) {
+  const sortedBottomUp = [...acceptedFindings].sort(
+    (a, b) => b.range.end - a.range.end || a.range.start - b.range.start || a.rank - b.rank,
+  );
+  const groups = [];
+  for (const f of sortedBottomUp) {
+    const prev = groups[groups.length - 1];
+    if (
+      prev &&
+      prev.items.every((existing) => areFindingsMutuallyCombinableOnSameRange(existing, f))
+    ) {
+      prev.items.push(f);
+      prev.range = {
+        start: Math.min(prev.range.start, f.range.start),
+        end: Math.max(prev.range.end, f.range.end),
+      };
+    } else {
+      groups.push({ range: { start: f.range.start, end: f.range.end }, items: [f] });
+    }
+  }
+
+  return groups.map((grp) => {
+    let rawCombinedReplacement = '';
+    if (grp.items.length === 1) {
+      rawCombinedReplacement = grp.items[0].replacement;
+    } else {
+      const baseItem = grp.items.find((x) => !isPurePostAnchorAppend(x));
+      const postItems = grp.items
+        .filter((x) => isPurePostAnchorAppend(x))
+        .sort((a, b) => a.rank - b.rank);
+      const appendedParts = postItems.map((item) =>
+        item.replacement.slice(item.quote.length + 2).trim(),
+      );
+      const leadText = baseItem ? baseItem.replacement : grp.items[0].quote;
+      rawCombinedReplacement = `${leadText}\n\n${appendedParts.join('\n\n')}`;
+    }
+    const orderedItems = [...grp.items].sort((a, b) => a.rank - b.rank);
+    const safeReplacement = formatReplacementPreservingListStructure(
+      docMarkdown,
+      grp.range,
+      rawCombinedReplacement,
+    );
+    return {
+      range: grp.range,
+      items: orderedItems,
+      checkLabel: orderedItems.map((x) => x.check).join(' + '),
+      unitLabel: orderedItems[0].unitLabel,
+      quote: docMarkdown.slice(grp.range.start, grp.range.end),
+      safeReplacement,
+    };
+  });
+}
+
 function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
   const v = currentVersion();
-  const accepted = state.findings
-    .filter((f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range)
-    .sort((a, b) => a.range.start - b.range.start);
+  const accepted = state.findings.filter(
+    (f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range,
+  );
 
   if (accepted.length === 0) return;
 
@@ -3351,23 +3509,19 @@ function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
   if (els.btnConfirmApply) els.btnConfirmApply.hidden = false;
   if (els.btnCancelApply) els.btnCancelApply.textContent = 'Keep Editing';
 
-  els.diffPreviewList.innerHTML = accepted
-    .map((f) => {
-      const normalizedAdd = formatReplacementPreservingListStructure(
-        v.markdown,
-        f.range,
-        f.replacement,
-      );
-      return `<div class="diff-snippet">
+  const topDownGroups = buildMergedAcceptedSpliceGroups(v.markdown, accepted).reverse();
+  els.diffPreviewList.innerHTML = topDownGroups
+    .map(
+      (grp) => `<div class="diff-snippet">
         <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;margin-bottom:4px">${escapeHtml(
-          f.check,
-        )} · ${escapeHtml(f.unitLabel)}</div>
-        <span class="diff-del">${escapeHtml(f.quote)}</span>
+          grp.checkLabel,
+        )} · ${escapeHtml(grp.unitLabel)}</div>
+        <span class="diff-del">${escapeHtml(grp.quote)}</span>
         <span class="diff-add" style="white-space:pre-wrap">${escapeHtml(
-          normalizedAdd || '[Line removed]',
+          grp.safeReplacement || '[Line removed]',
         )}</span>
-      </div>`;
-    })
+      </div>`,
+    )
     .join('');
 
   openModal(els.modalDiff, triggerEl);
@@ -3446,52 +3600,18 @@ function applyAcceptedChangesAsNewVersion() {
     };
   }
 
-  // Sort bottom-up by end offset first (and wider base range first on identical end offsets) so indices never drift!
-  const accepted = state.findings
-    .filter((f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range)
-    .sort((a, b) => b.range.end - a.range.end || a.range.start - b.range.start || a.rank - b.rank);
+  const accepted = state.findings.filter(
+    (f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range,
+  );
+  const sharedAiFixesApplied = accepted.filter(
+    (f) => !f.userEdited && !f.quotaPreCharged,
+  ).length;
 
   let updatedMd = v.markdown;
-  let sharedAiFixesApplied = 0;
-
-  // Group findings that are mutually combinable (same-range post-anchor appends OR end-aligned base + post-anchor append)
-  const spliceGroups = [];
-  for (const f of accepted) {
-    if (!f.userEdited && !f.quotaPreCharged) sharedAiFixesApplied += 1;
-    const prev = spliceGroups[spliceGroups.length - 1];
-    if (prev && prev.items.every((existing) => areFindingsMutuallyCombinableOnSameRange(existing, f))) {
-      prev.items.push(f);
-      prev.range = {
-        start: Math.min(prev.range.start, f.range.start),
-        end: Math.max(prev.range.end, f.range.end),
-      };
-    } else {
-      spliceGroups.push({ range: { start: f.range.start, end: f.range.end }, items: [f] });
-    }
-  }
-
+  const spliceGroups = buildMergedAcceptedSpliceGroups(v.markdown, accepted);
   for (const grp of spliceGroups) {
-    let rawCombinedReplacement = '';
-    if (grp.items.length === 1) {
-      rawCombinedReplacement = grp.items[0].replacement;
-    } else {
-      const baseItem = grp.items.find((x) => !isPurePostAnchorAppend(x));
-      const postItems = grp.items
-        .filter((x) => isPurePostAnchorAppend(x))
-        .sort((a, b) => a.rank - b.rank);
-      const appendedParts = postItems.map((item) =>
-        item.replacement.slice(item.quote.length + 2).trim(),
-      );
-      const leadText = baseItem ? baseItem.replacement : grp.items[0].quote;
-      rawCombinedReplacement = `${leadText}\n\n${appendedParts.join('\n\n')}`;
-    }
-    const safeReplacement = formatReplacementPreservingListStructure(
-      updatedMd,
-      grp.range,
-      rawCombinedReplacement,
-    );
     updatedMd =
-      updatedMd.slice(0, grp.range.start) + safeReplacement + updatedMd.slice(grp.range.end);
+      updatedMd.slice(0, grp.range.start) + grp.safeReplacement + updatedMd.slice(grp.range.end);
   }
 
   if (sharedAiFixesApplied > 0) {
@@ -3545,6 +3665,24 @@ async function runPriorKnowledgeAuditFlow() {
 
   setBusy(true, 'Auditing PK...');
   try {
+    const prevTriage = state.pkAudit?.auditHasRun ? structuredClone(state.pkAudit.triage || {}) : {};
+    const prevItems = state.pkAudit?.auditHasRun ? state.pkAudit.items || [] : [];
+    const prevExcluded = state.pkAudit?.auditHasRun
+      ? structuredClone(state.pkAudit.excludedItems || [])
+      : [];
+    const triageByNormStmt = new Map();
+    for (const oldItem of prevItems) {
+      const oldEntry = prevTriage[oldItem.pkId];
+      const normOld = String(oldItem.statement || '').trim().toLowerCase();
+      if (oldEntry && normOld) {
+        triageByNormStmt.set(normOld, oldEntry);
+      }
+    }
+    const excludedIds = new Set(prevExcluded.map((ex) => ex.pkId));
+    const excludedStmts = new Set(
+      prevExcluded.map((ex) => String(ex.statement || '').trim().toLowerCase()).filter(Boolean),
+    );
+
     const kcSummary = reconcileKliKcScope(
       state.auditPayload?.kc_candidates || [],
       state.kcDecisions,
@@ -3564,11 +3702,30 @@ async function runPriorKnowledgeAuditFlow() {
       },
     });
 
+    const seenStmts = new Set();
+    const dedupedItems = [];
+    const preservedTriage = {};
+    for (const rawItem of data.prior_knowledge_items || []) {
+      const normStmt = String(rawItem.statement || '').trim().toLowerCase();
+      if (excludedIds.has(rawItem.pkId) || (normStmt && excludedStmts.has(normStmt))) {
+        continue;
+      }
+      if (normStmt && seenStmts.has(normStmt)) {
+        continue;
+      }
+      if (normStmt) seenStmts.add(normStmt);
+      dedupedItems.push(rawItem);
+      const savedEntry = prevTriage[rawItem.pkId] || (normStmt ? triageByNormStmt.get(normStmt) : null);
+      if (savedEntry) {
+        preservedTriage[rawItem.pkId] = savedEntry;
+      }
+    }
+
     state.pkAudit = {
       auditHasRun: true,
-      items: data.prior_knowledge_items || [],
-      excludedItems: [],
-      triage: {},
+      items: dedupedItems,
+      excludedItems: prevExcluded,
+      triage: preservedTriage,
     };
     state.railTab = 'pk';
     if (!state.auditPayload) {
@@ -3967,7 +4124,8 @@ function bindEvents() {
   els.btnExportMd.addEventListener('click', () => {
     syncEditorToCurrentVersion();
     const v = currentVersion();
-    const blob = new Blob([v.markdown], { type: 'text/markdown;charset=utf-8' });
+    const exportMd = buildExportableDocumentMarkdown(v.markdown, v.linkedLoMarkdown);
+    const blob = new Blob([exportMd], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

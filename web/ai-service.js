@@ -405,37 +405,71 @@ export async function executeAuditAction({
     const topicLines = [];
     for (const l of rawLines) {
       if (
-        /^[-*•]\s*(?:\[[xX ]\]\s*)?[A-Ea-e][.:)]/.test(l) ||
-        /^(?:Feedback|Answer|Scoring|Hint):/i.test(l) ||
-        /^\|\s*(?:CustomElement|---|Purpose|LO|Choice|Feedback|Correct)/i.test(l)
+        /^#\s+/.test(l) ||
+        /^---+$/.test(l) ||
+        /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+/.test(l) ||
+        /^(?:[-*•]\s*)?\[[xX ]\]\s+/.test(l) ||
+        /^(?:[-*•]\s*)?(?:True|False)(?:\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓))?\s*$/i.test(l) ||
+        /^\*{0,2}(?:Feedback|Answer|Correct\s+Answer|Answer\s+Key|Scoring|Grading|Rubric|Hint|Purpose|Stakes|Time|Self-Check)\b/i.test(
+          l,
+        ) ||
+        /^\|\s*(?:CustomElement|---|Purpose|LO|Choice|Feedback|Correct|dropdown|match)/i.test(l)
+      ) {
+        continue;
+      }
+      if (
+        /^#{2,4}\s*(?:Quiz(?:\s+(?:Items|Questions))?|Exit\s+Ticket|Assessment|Practice(?:\s+Quiz)?|Questions?|Worked\s+Example|Quick\s+Check|Check\s+Your\s+Understanding|Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare)\b/i.test(
+          l,
+        )
       ) {
         continue;
       }
       const cleaned = l
-        .replace(/^#{1,4}\s*(?:Q(?:uestion)?\s*\d+\s*(?:\([^)]*\))?\s*[:·\-–]?\s*)?/i, '')
+        .replace(
+          /^#{1,4}\s*(?:(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise|OE)\s*\d+\s*(?:\([^)]*\))?\s*[:·\-–]?\s*)?/i,
+          '',
+        )
         .replace(/^\|\s*Stem\s*\|\s*/i, '')
         .replace(/\s*\|\s*$/, '')
-        .replace(/^\d+[.)]\s*/, '')
+        .replace(/^\d+[.)]\s*(?:\(LO[-_\s]?\d+\)\s*)?/i, '')
+        .replace(/\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓)\s*$/i, '')
+        .replace(/_{3,}/g, 'the target concept')
         .trim();
       if (
-        cleaned.length >= 10 &&
-        !/^\(?(?:Formative|Summative)?\s*(?:MCQ|CATA|Quiz|Item)\)?$/i.test(cleaned)
+        cleaned.length >= 12 &&
+        !/^\(?(?:Formative|Summative)?\s*(?:MCQ|CATA|Quiz|Item|Ordering|Numeric\s+Input|Short\s+Answer)\)?$/i.test(
+          cleaned,
+        )
       ) {
         topicLines.push(cleaned);
       }
       if (topicLines.length >= 3) break;
     }
+
+    const formatTopicAsBloomObjective = (rawTopic, idx) => {
+      const stripped = rawTopic.replace(/[?.!]+$/, '').trim().slice(0, 110);
+      if (/^(?:what|how|why)\b/i.test(stripped)) {
+        return `- **LO${idx + 1}:** Explain ${stripped.charAt(0).toLowerCase()}${stripped.slice(1)}.`;
+      }
+      if (/^which\b/i.test(stripped)) {
+        return `- **LO${idx + 1}:** Determine ${stripped.charAt(0).toLowerCase()}${stripped.slice(1)}.`;
+      }
+      if (
+        /^(?:explain|calculate|compute|identify|classify|diagnose|compare|evaluate|select|determine|simplify|solve|interpret|describe|predict|order|arrange)\b/i.test(
+          stripped,
+        )
+      ) {
+        return `- **LO${idx + 1}:** ${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}.`;
+      }
+      return `- **LO${idx + 1}:** Apply governing domain principles to ${stripped.charAt(0).toLowerCase()}${stripped.slice(1)}.`;
+    };
+
     const bullets =
       topicLines.length > 0
-        ? topicLines.map(
-            (topic, idx) =>
-              `- **LO${idx + 1}:** Apply domain principles and justify solutions when asked to ${topic
-                .charAt(0)
-                .toLowerCase()}${topic.slice(1).replace(/[?.!]+$/, '').slice(0, 95)}.`,
-          )
+        ? topicLines.map((topic, idx) => formatTopicAsBloomObjective(topic, idx))
         : [
-            '- **LO1:** Identify and apply the core concepts and rules demonstrated in this instructional unit.',
-            '- **LO2:** Diagnose common errors and justify valid solutions using evidence from given scenarios.',
+            '- **LO1:** Apply the core concepts and rules demonstrated in this instructional unit.',
+            '- **LO2:** Diagnose common errors using specific evidence from given scenarios.',
           ];
     return {
       candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n${bullets.join('\n')}`,
@@ -1265,11 +1299,14 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
+  const tokamakSliceItems = parseOliTokamakQuestions(docMarkdown);
+
   // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-T1..T2, FB-R1..R2, FB-I1, P4)
   if (/^(?:FB-|P4$)/.test(checkId)) {
-    const isTokamakFbRow = /^\s*\|\s*(?:Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
-      anchorLine,
-    );
+    const isTokamakFbRow =
+      /^\s*\|\s*(?:dropdown\d+-Feedback\d*|match\d+-Feedback\d*|Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
+        anchorLine,
+      );
     if (isTokamakFbRow) {
       const rowKey = anchorLine.match(/^\s*\|\s*([^|]+?)\s*\|/)?.[1] || 'Feedback1';
       const innerCell = anchorLine
@@ -1297,6 +1334,44 @@ export function synthesizeContextAwareFallbackFix(
               ? 'Check how this choice fits the scenario details and why competing choices miss a required step.'
               : 'Diagnostic check: Verify how this option aligns with the target rule and identify which constraint in the stem rules out competing choices.'
         } |`,
+      };
+    }
+
+    // OLI Tokamak table that omitted feedback rows altogether: append single-line pipe row(s) at the bottom of the table!
+    if (tokamakSliceItems.length > 0) {
+      const tq = tokamakSliceItems[0];
+      const rawTblLines = tq.rawTableMarkdown.split('\n');
+      const lastTblRow = rawTblLines[rawTblLines.length - 1] || anchorLine;
+      const appendedRows =
+        tq.normalizedFormat === 'open_ended' || /^FB-O/.test(checkId)
+          ? `| Correct_Feedback | ${
+              isElementaryAudience
+                ? '**Model Response & Self-Check:** State the main idea in your own words and point to a clue from the question.'
+                : '**Model Response & Self-Check:** State an explicit claim, cite specific evidence from the prompt, and explain how the governing criterion applies.'
+            } |`
+          : tq.normalizedFormat === 'multi_input' || /^FB-I/.test(checkId)
+            ? `| dropdown1-Feedback1 | Diagnostic check: Verify how each selection satisfies the governing condition in the stem and contrast any mismatched part. |`
+            : tq.choices.length >= 2
+              ? tq.choices
+                  .map((c, ci) => {
+                    const isCorr =
+                      tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
+                      tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
+                    return `| Feedback${ci + 1} | ${
+                      isCorr
+                        ? isElementaryAudience
+                          ? `Right! "${c.text}" matches the main clue in the question.`
+                          : `Correct — "${c.text}" directly satisfies the governing condition in the prompt.`
+                        : isElementaryAudience
+                          ? `Not quite — "${c.text}" misses an important clue in the question.`
+                          : `Incorrect — "${c.text}" omits or contradicts a required condition in the prompt.`
+                    } |`;
+                  })
+                  .join('\n')
+              : `| Correct_Feedback | Diagnostic check: Verify how the correct selection satisfies the governing condition and why distractors fail. |`;
+      return {
+        quote: lastTblRow,
+        replacement: `${lastTblRow}\n${appendedRows}`,
       };
     }
 
@@ -1331,7 +1406,7 @@ export function synthesizeContextAwareFallbackFix(
     if (/^FB-T/.test(checkId)) {
       const parsedAns =
         String(docMarkdown || '')
-          .match(/^\s*Answer:[ \t]*([^\n(]+)/im)?.[1]
+          .match(/^\s*(?:Correct\s+Answer|Answer\s+Key|Answer):[ \t]*([^\n(]+)/im)?.[1]
           ?.trim() || 'the target term';
       const txtFb = isElementaryAudience
         ? `Feedback: **Right idea — ${parsedAns}!** *${parsedAns}* matches the clue in the sentence. **Common slip (near-miss contrast):** Don't confuse *${parsedAns}* with the opposite step—re-read whether things are heating up or cooling down!`
@@ -1419,6 +1494,26 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
 
+    // P4 on closed-key inline Numeric or Short-Text checks
+    if (checkId === 'P4' && !/^Self-Check\s+Guidance:/i.test(anchorLine)) {
+      const inlineAns = String(docMarkdown || '')
+        .match(/(?:^|\n)\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Answer)\*{0,2}\s*:\s*([^\n(]+)/im)?.[1]
+        ?.trim();
+      if (inlineAns && !/^(?:TBD|None|Varies)$/i.test(inlineAns)) {
+        const isNumInline = /^[-+]?\d+(?:\.\d+)?(?:\s*[A-Za-z%/°]+)?$/.test(inlineAns);
+        const closedInlineFb = isNumInline
+          ? isElementaryAudience || wantsPlainLanguage
+            ? `Feedback: **Step-by-Step Check (${inlineAns}):** Plug the numbers and units from the question into the lesson rule to get **${inlineAns}**, and check units before rounding.`
+            : `Feedback: **Worked Setup (${inlineAns}):** Substitute the given quantities from the prompt step-by-step with explicit units to arrive at **${inlineAns}**, and verify unit conversions before rounding.`
+          : `Feedback: **Target Concept (${inlineAns}):** Directly satisfies the governing condition taught in this section. **Near-miss contrast:** Distinguish *${inlineAns}* from confusable terms that omit or reverse a required condition.`;
+        const isExistingFb = /^\s*(?:\*\*)?Feedback\b/i.test(anchorLine);
+        return {
+          quote: anchorLine,
+          replacement: isExistingFb ? closedInlineFb : `${anchorLine}\n\n${closedInlineFb}`,
+        };
+      }
+    }
+
     const isSelfCheckAnchor = /^Self-Check\s+Guidance:/i.test(anchorLine) || checkId === 'P4';
     const headerPrefix = isSelfCheckAnchor ? 'Self-Check Criteria' : 'Model Response & Self-Check';
     const openFb = isElementaryAudience
@@ -1452,14 +1547,32 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended)
+  // 2. Open-Ended Rubric & Scoring Criteria checks (OE-01..10, or S3 on open-ended / Tokamak Notebook)
   const isTfExcerpt = parsedOpts.length < 2 && isTrueFalseItemChunk(docMarkdown);
+  const hasCataCheckboxes = /^\s*[-*•]?\s*\[[xX ]\]\s+\S/m.test(docMarkdown);
+  const isNumericOrShortBlank =
+    /\b(?:Numeric|Ordering|Matching|Fill[- ]in|Short[- ]Text|Text\s+Entry|Cloze)\b/i.test(
+      docMarkdown,
+    ) || /_{3,}/.test(docMarkdown);
   const looksLikeOpenEnded =
     (!isTfExcerpt &&
+      !hasCataCheckboxes &&
       parsedOpts.length === 0 &&
-      !/\b(?:Numeric|Ordering|Matching|Fill[- ]in)\b/i.test(docMarkdown)) ||
+      !isNumericOrShortBlank &&
+      (tokamakSliceItems.length === 0 || tokamakSliceItems[0].normalizedFormat === 'open_ended')) ||
     /\b(?:Open[- ]Ended|essay|short[- ]answer|explain\s+in\s+\d+|Graded\s+by)\b/i.test(docMarkdown);
   if (/^OE-0[1-9]|^OE-10/.test(checkId) || (checkId === 'S3' && looksLikeOpenEnded)) {
+    if (tokamakSliceItems.length > 0) {
+      const tq = tokamakSliceItems[0];
+      const rawTblLines = tq.rawTableMarkdown.split('\n');
+      const existingCfRow = rawTblLines.find((l) => /^\s*\|\s*Correct_Feedback\s*\|/i.test(l));
+      const lastTblRow = rawTblLines[rawTblLines.length - 1] || anchorLine;
+      const singleLineRubric =
+        '| Correct_Feedback | Rubric (2 pts): Full Credit (2 pts) cites stimulus evidence and justifies why the governing principle applies; Partial (1 pt) states claim without link; Needs Revision (0 pts) restates prompt. |';
+      return existingCfRow
+        ? { quote: existingCfRow, replacement: singleLineRubric }
+        : { quote: lastTblRow, replacement: `${lastTblRow}\n${singleLineRubric}` };
+    }
     const rubricBlock = isElementaryAudience
       ? `**Scoring Checklist (2 pts):**\n- **2 pts (Got It!):** Explains the main idea clearly AND uses a specific detail from the question to tell why.\n- **1 pt (Almost):** Names the main idea OR gives a detail from the question, but hasn't connected them yet.\n- **0 pts (Try Again):** Repeats the question without explaining why.`
       : wantsPlainLanguage
@@ -1480,7 +1593,16 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 2a. Unkeyed MCQ / True-False S3 fallback (P2-2, P0-2): mark candidate key without blockquote notes
+  // 2a. Unkeyed MCQ / True-False / CATA / Numeric / Short-Text S3 fallback: mark candidate key cleanly!
+  if (checkId === 'S3' && hasCataCheckboxes && !/^\s*[-*•]?\s*\[[xX]\]/m.test(docMarkdown)) {
+    const firstBox = nonEmptyLines.find((l) => /^\s*[-*•]\s*\[\s*\]\s+\S/.test(l));
+    if (firstBox) {
+      return {
+        quote: firstBox.trim(),
+        replacement: firstBox.trim().replace(/\[\s*\]/, '[x]'),
+      };
+    }
+  }
   if (checkId === 'S3' && isTfExcerpt && !resolveTrueFalseAnswerKey(docMarkdown)) {
     const lastSliceLine = nonEmptyLines[nonEmptyLines.length - 1]?.trim() || anchorLine;
     return {
@@ -1498,6 +1620,20 @@ export function synthesizeContextAwareFallbackFix(
         replacement: `${candidateOptLine.trim()} *`,
       };
     }
+  }
+  if (checkId === 'S3' && isNumericOrShortBlank) {
+    const stemTarget =
+      [...nonEmptyLines]
+        .reverse()
+        .find((l) => !/^#{1,6}\s+/.test(l.trim()) && !/^\s*\*{0,2}(?:Feedback|Hint)\b/i.test(l)) ||
+      anchorLine;
+    const isNumSlice = /\bNumeric\b/i.test(docMarkdown);
+    return {
+      quote: stemTarget.trim(),
+      replacement: isNumSlice
+        ? `${stemTarget.trim()}\n\nAnswer: 1.0 (Prompt: "Round final answer to 1–2 decimal places"; Grading tolerance: ±2%)`
+        : `${stemTarget.trim()}\n\nAnswer: target_term (Accepted variants: target_term, TARGET_TERM — case-insensitive & minor inflection/hyphen variants)`,
+    };
   }
 
   // 2b. Direct Item-Writing Flaw Repairs (IWF-09, P5, IWF-03, IWF-04, CATA-02, NUM-02, ORD-04, ORD-05) — zero meta-blockquotes!
@@ -2060,6 +2196,24 @@ export function synthesizeContextAwareFallbackFix(
     if (fixedM2 !== anchorLine) {
       return { quote: anchorLine, replacement: fixedM2 };
     }
+  }
+
+  // 4b. Upstream Design Goals (DG-01..04 · Unscored 0-pt Advisory Checks)
+  if (/^DG-0[1-4]$/.test(checkId) && anchorLine) {
+    const dgMap = {
+      'DG-01':
+        '**Design Context & Audience:** Designed for target learners in an active instructional session (20–30 min) with explicit prerequisite and tool boundaries.',
+      'DG-02':
+        '**Intended Capability Change:** Learners shift from passive recognition to applying governing domain rules and justifying decisions on authentic scenarios.',
+      'DG-03':
+        '**Success Indicator:** Goal attainment is verified when learners solve transfer scenarios accurately and cite relevant evidence without bottom-out hints.',
+      'DG-04':
+        '- **LO-Aligned Design Goal:** Apply the core mechanism from this goal to evaluate concrete scenarios and justify valid solutions.',
+    };
+    return {
+      quote: anchorLine,
+      replacement: `${anchorLine}\n\n${dgMap[checkId]}`,
+    };
   }
 
   // 5. Never overwrite an existing valid pre-computed replacement with a generic Revision Note blockquote!

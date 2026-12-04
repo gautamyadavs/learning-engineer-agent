@@ -98,7 +98,7 @@ function checkRateLimits(ip, env, action = 'review') {
 
 function buildSystemInstruction(action, track) {
   if (action === 'generate_fix') {
-    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.8.6).
+    return `You are the Learning Engineer (LE) Agent Precision Fix Writer (v0.8.7).
 Given the target Learning Objectives, the flagged rubric check + 'Done when:' requirement in EDUCATOR CONTEXT (including any EDUCATOR_GOALS_DIRECTIVE audience reading level / domain / stakes and any 'steerInstruction'), and the document excerpt in UPLOADED DOCUMENT MARKDOWN, write a concrete, drop-in Markdown rewrite that resolves the issue cleanly.
 RULES:
 1. 'quote' MUST be an EXACT verbatim line or contiguous substring copied character-for-character from UPLOADED DOCUMENT MARKDOWN that your fix replaces (or appends after, by quoting the LAST non-empty line of the question/activity block and returning that exact anchor line + '\\n\\n' + new Markdown block in 'replacement' — NEVER insert feedback above the question stem!).
@@ -117,7 +117,7 @@ Return strict JSON: { "quote": "Exact verbatim substring from UPLOADED DOCUMENT 
   }
 
   if (action === 'prior_knowledge_audit') {
-    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.8.6).
+    return `You are the Learning Engineer (LE) Agent Prior Knowledge Auditor (v0.8.7).
 Inspect BOTH the Target Learning Objectives AND the Assessment Bank / Lesson Activities (including math notation, clinical/compliance SOP terms, datasets, and tools) to identify the 5 to 8 highest-risk unstated prerequisites (Facts, Skills, or Principles in the KLI framework).
 Do NOT include prerequisites listed in suppressedOutOfScope. Tag sourceType as 'objective', 'assessment_bank', 'lesson_activity', or 'lo_and_bank'.
 Return strict JSON:
@@ -151,7 +151,7 @@ Return strict JSON: { "candidateLosMarkdown": "## Target Learning Objectives\\n\
   }
 
   if (track === 'objectives_only') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.6 — Track 1: Objectives Only).
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.7 — Track 1: Objectives Only).
 Evaluate the uploaded Learning Objectives document (ignoring any '## Prerequisite Refresher' bridge section) strictly against:
 - O1: Learner-centered framing (shared 'Students/learners will be able to' stem passes; flag instructor/course coverage phrasing and ensure replacement starts with an observable Bloom verb so it also passes O2!)
 - O2: Observable Bloom's action verb (2+ word observable verb+object passes; flag understand/know/learn about/appreciate/consider/enhance ability; intentional dispositional clinical/ethical norms WITH observable behavioral indicators pass O2 and O4)
@@ -185,8 +185,8 @@ Return strict JSON:
   }
 
   if (track === 'lesson_activity') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.6 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
-Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.8.6:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.7 — Track 3: Lesson / Activity Page, 20 Align / 24 Instruction / 32 Practice & Feedback / 18 Media & A11y + 6 PK-1).
+Evaluate the uploaded Lesson or Activity Page against its target Learning Objectives strictly using Rubric v0.8.7:
 
 1. SOLVER-FIRST INSTRUCTIONAL & INLINE-KEY ACCURACY RULE (I1 — READY GATE BLOCKER):
    - Independently solve every worked example, math/code derivation, domain claim, and inline activity answer key BEFORE trusting the author's numbers or '*'/'Correct' markers!
@@ -224,8 +224,8 @@ Return strict JSON:
   }
 
   if (track === 'full_module') {
-    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.6 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
-Evaluate the uploaded Full Module package strictly using Rubric v0.8.6 & ADR-0011/0013:
+    return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.7 — Track 4: Full Module, 14 Objectives / 16 Triadic Alignment / 14 Instruction / 16 Active Practice / 24 Optional Checkpoint Assessment / 10 Module IA, Sequence, Media & A11y + 6 PK-1).
+Evaluate the uploaded Full Module package strictly using Rubric v0.8.7 & ADR-0011/0013:
 
 1. DUAL SOLVER-FIRST ACCURACY GATES (I1 + S3 — BOTH BLOCK READY):
    - Independently solve EVERY worked example, math/code/metric derivation, and inline activity key ('I1' on 'inst-*' units), AND independently solve EVERY separate checkpoint/summative quiz question ('S3' on 'questions[]') BEFORE trusting marked answers!
@@ -262,8 +262,8 @@ Return strict JSON:
 }`;
   }
 
-  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.6 — Track 2: Assessment / Quiz).
-Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.8.6 & ADR-0013:
+  return `You are the Learning Engineer (LE) Agent Reviewer (Rubric v0.8.7 — Track 2: Assessment / Quiz).
+Evaluate the uploaded Assessment against its target Learning Objectives using Rubric v0.8.7 & ADR-0013:
 
 1. SOLVER-FIRST ANSWER KEY & RUBRIC RULE (S3 — READY GATE BLOCKER):
    - Before trusting any marked key ('*', '[x]', 'Answer:', 'Correct | Choice1', or bolded option), INDEPENDENTLY SOLVE every question yourself!
@@ -405,7 +405,7 @@ export default {
           provider,
           model,
           status: env.PAUSE_AUDITS === 'true' ? 'paused' : 'ready',
-          rubricVersion: '0.8.6',
+          rubricVersion: '0.8.7',
           hasKeyConfigured: Boolean(apiKey),
           requiresAccessCode: Boolean(env.SHARED_ACCESS_CODE),
         },
@@ -544,7 +544,7 @@ export default {
         ok: true,
         provider,
         model,
-        rubricVersion: '0.8.6',
+        rubricVersion: '0.8.7',
         data: parsed,
       },
       200,

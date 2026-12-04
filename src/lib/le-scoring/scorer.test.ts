@@ -52,6 +52,8 @@ import {
   computeUnitBlockBounds,
   resolveUnitScopedQuoteRange,
   computeSequentialBlockDiffHunks,
+  stripEmbeddedObjectivesBlockForQuiz,
+  buildExportableDocumentMarkdown,
 } from '../../../web/heuristic-analyzer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -60,7 +62,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.6');
+    assert.equal(rubric.rubric_version, '0.8.7');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3494,7 +3496,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.6/);
+    assert.match(normTrack3.summary, /Rubric v0\.8\.7/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3868,11 +3870,11 @@ Feedback:
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.8.6'") &&
+      workerText.includes("rubricVersion: '0.8.7'") &&
         !workerText.includes('0.7.1') &&
         workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
         aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.6 single-line Tokamak & multi-format repair rules',
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.7 single-line Tokamak & multi-format repair rules',
     );
 
     // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
@@ -4850,3 +4852,537 @@ Feedback:
     );
   });
 });
+
+describe('Suite 19 · v0.8.7 Round-8 PK Path A Recheck Safety, Unheaded/Numbered Segmentation, OLI Tokamak Table Integrity, Short-Text & Unkeyed S3 Gates, Draft-LO/Export Roundtrip & KLI-PK Live Sync', () => {
+  it('P0-1 · Persona 1 & Persona 4: PK Path A (Insert AI Refresher) + Recheck preserves 100% of Track 2 ### Question items and Track 3 ### Quick Check activities, reaching 100/100 Ready', async () => {
+    configureConnection({ proxyUrl: '' });
+
+    // 1. Track 2 Quiz with ### Question 1 (no --- before Question 1)
+    const sepsisQuiz = `# BSN Sepsis Pharmacology Quiz
+Purpose: Formative practice quiz.
+
+## Target Learning Objectives
+- **LO1:** Select first-line vasopressor therapy in fluid-refractory septic shock.
+
+### Question 1 (LO1)
+Which vasopressor is first-line for septic shock with MAP 54 mmHg after 30 mL/kg crystalloids?
+- A. Dopamine
+- B. Norepinephrine *
+- C. Phenylephrine
+
+Feedback:
+- B (Correct): Norepinephrine restores vascular tone via alpha-1 agonism with lower arrhythmia risk.
+- A (Incorrect): Dopamine increases tachyarrhythmia mortality.
+- C (Incorrect): Pure alpha-1 vasoconstriction can reduce stroke volume.`;
+
+    const remQuiz = await executeAuditAction({
+      action: 'remediation_draft',
+      track: 'assessment_quiz',
+      docMarkdown: sepsisQuiz,
+      rubric,
+      extraContext: { openGapStatements: ['Convert mcg/kg/min to mL/hr'] },
+    });
+    const placedQuiz = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'BSN Sepsis Quiz',
+      currentDocMarkdown: sepsisQuiz,
+      remediationMarkdown: remQuiz.remediationMarkdown,
+    });
+    const qV2Audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: placedQuiz.updatedCurrentDocMarkdown,
+    });
+    assert.equal(
+      qV2Audit.questions.length,
+      1,
+      'P0-1: Track 2 ### Question 1 must NEVER be swallowed by ## Prerequisite Refresher on v2 Recheck!',
+    );
+    const resolvedPk = {
+      auditHasRun: true,
+      items: [
+        {
+          pkId: 'pk-1',
+          statement: 'Convert mcg/kg/min to mL/hr',
+          kliType: 'skill' as const,
+          sourceType: 'assessment_bank' as const,
+          requiredBy: [{ unit: 'Q1' }],
+          whyNeeded: 'Assumed by dosing prompt.',
+        },
+      ],
+      excludedItems: [],
+      triage: {
+        'pk-1': {
+          decision: 'some_lack' as const,
+          resolution: {
+            path: 'ai_remediation' as const,
+            placement: 'inline_section' as const,
+            targetDocId: 'v1',
+            appliedVersionId: 'v2',
+            recheckStatus: 'meets' as const,
+          },
+        },
+      },
+    };
+    const qV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: qV2Audit.expectedUnitsByType,
+      unitResults: qV2Audit.results,
+      questions: qV2Audit.questions,
+      priorKnowledgeAudit: resolvedPk,
+    });
+    assert.equal(qV2Score.displayScore, 100);
+    assert.equal(qV2Score.ready, true);
+
+    // 2. Track 3 Lesson structured with ### headings (### Worked Example + ### Quick Check)
+    const socraticLesson = `# Peer Tutoring Socratic Prompts
+## Target Learning Objectives
+- **LO1:** Formulate open-ended Socratic prompts that diagnose student misconceptions.
+
+### Worked Example: Probing Instead of Telling
+**IF** a tutee gets stuck on an algebra sign error, **THEN** ask them to explain what happens to each term when multiplying by -1 rather than giving the answer.
+
+### Quick Check (LO1)
+Which tutor response best preserves productive struggle?
+- A. "Multiply both terms by -1 to get -2x + 6."
+- B. "Walk me through what happens to the second sign when we distribute -1." *
+
+Feedback: **B (Correct):** Prompts the student to self-diagnose the distribution rule. **A (Incorrect):** Bottoms out immediately.`;
+
+    const placedLesson = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'Peer Tutoring Lesson',
+      currentDocMarkdown: socraticLesson,
+      remediationMarkdown:
+        '### 1. Quick Bridge: Distributive Sign Rules\n- **Core Idea:** Multiplying a sum by -1 flips each term sign.',
+    });
+    const lV2Audit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: placedLesson.updatedCurrentDocMarkdown,
+    });
+    assert.deepEqual(
+      lV2Audit.expectedUnitsByType.activity,
+      ['act-1'],
+      'P0-1: Track 3 ### Quick Check (LO1) must NEVER be swallowed by ## Prerequisite Refresher on v2 Recheck!',
+    );
+    const lV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: lV2Audit.expectedUnitsByType,
+      unitResults: lV2Audit.results,
+      questions: [],
+      priorKnowledgeAudit: resolvedPk,
+    });
+    assert.equal(lV2Score.displayScore, 100);
+    assert.equal(lV2Score.ready, true);
+  });
+
+  it('P0-2 · Persona 2 & Persona 5: segments unheaded 1-question Exit Tickets (MCQ, True/False, Fill-in-Blank) cleanly and never grades numbered Learning Objectives as unrubriced Open-Ended essays', () => {
+    // 1. Unheaded 1-question Exit Ticket
+    const unheadedExit = `# Exit Ticket: Water Cycle
+## Learning Objectives
+- **LO1:** Explain how solar energy drives evaporation.
+
+What causes liquid ocean water to turn into water vapor? (LO1)
+A. Heating from the Sun *
+B. Gravity from the Moon
+C. Ocean tides
+D. Wind waves`;
+
+    assert.equal(
+      checkInputSufficiencyGate({ track: 'assessment_quiz', docMarkdown: unheadedExit }).sufficient,
+      true,
+    );
+    const unhV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unheadedExit });
+    assert.equal(unhV1.questions.length, 1, 'P0-2: Unheaded 1-question Exit Ticket must detect 1 question');
+    assert.equal(unhV1.questions[0].rawFormat, 'mcq');
+    const fbFix = unhV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-M1')!;
+    const unhV2Md = unheadedExit.replace(fbFix.quote, fbFix.replacement);
+    const unhV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unhV2Md });
+    const unhV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: unhV2.expectedUnitsByType,
+      unitResults: unhV2.results,
+      questions: unhV2.questions,
+    });
+    assert.equal(unhV2Score.displayScore, 94);
+    assert.equal(unhV2Score.ready, true);
+
+    // Unheaded "True or False" statement and Fill-in-the-Blank pass Track 2 sufficiency & segment cleanly
+    const unheadedTf = `# Weather Quick Check\n## Learning Objectives\n- **LO1:** Distinguish condensation from evaporation.\n\nTrue or False: Clouds form when rising water vapor cools and condenses into liquid droplets. (LO1)\nAnswer: True`;
+    assert.equal(
+      checkInputSufficiencyGate({ track: 'assessment_quiz', docMarkdown: unheadedTf }).sufficient,
+      true,
+    );
+    assert.equal(
+      runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unheadedTf }).questions.length,
+      1,
+    );
+
+    const unheadedBlank = `# SBAR Exit Ticket\n## Learning Objectives\n- **LO1:** Identify SBAR components.\n\nIn SBAR, vital signs belong in the ______ section. (LO1)\nAnswer: Assessment`;
+    assert.equal(
+      checkInputSufficiencyGate({ track: 'assessment_quiz', docMarkdown: unheadedBlank }).sufficient,
+      true,
+    );
+    assert.equal(
+      runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unheadedBlank }).questions.length,
+      1,
+    );
+
+    // 2. Numbered Learning Objectives above a numbered quiz (both with and without ## Quiz Items subheading)
+    const numberedLoQuiz = `# Fractions Formative Quiz
+## Learning Objectives
+1. Identify equivalent fractions using visual models.
+2. Simplify fractions to lowest terms using greatest common factors.
+
+## Quiz Items
+1. (LO1) Which fraction is equivalent to 1/2?
+A. 2/4 *
+B. 1/4
+C. 3/4
+Feedback: **A (Correct):** Dividing numerator and denominator of 2/4 by 2 gives 1/2. **B/C (Incorrect):** Differ in proportion.`;
+
+    const strippedBody = stripEmbeddedObjectivesBlockForQuiz(numberedLoQuiz);
+    assert.ok(!strippedBody.includes('Identify equivalent fractions'), 'Numbered LO1 must be stripped');
+    assert.ok(!strippedBody.includes('Simplify fractions to lowest terms'), 'Numbered LO2 must be stripped');
+
+    const numAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: numberedLoQuiz });
+    assert.equal(
+      numAudit.questions.length,
+      1,
+      'P0-2: Numbered Learning Objectives must NEVER be graded as fake open_ended quiz questions!',
+    );
+    assert.equal(numAudit.questions[0].rawFormat, 'mcq');
+    const numScore = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: numAudit.expectedUnitsByType,
+      unitResults: numAudit.results,
+      questions: numAudit.questions,
+    });
+    assert.equal(numScore.displayScore, 94);
+    assert.equal(numScore.ready, true);
+  });
+
+  it('P0-3 & P1-2 · Persona 3: OLI Tokamak | CustomElement | missing-feedback Write Fix appends single-line pipe rows without severing the table (94/94 Ready), and untagged CATA folds C1 cleanly', () => {
+    const tokamakNoFb = `# OLI Practice Check
+Purpose: Formative practice.
+
+## Target Learning Objectives
+- **LO1:** Distinguish randomized experiments from observational studies.
+
+| CustomElement | MCQ |
+| --- | --- |
+| Purpose | Formative |
+| LO | LO1 |
+| Stem | Which study design randomly assigns participants to conditions? |
+| Choice1 | Randomized controlled trial |
+| Choice2 | Observational cohort study |
+| Correct | Choice1 |`;
+
+    const tkV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: tokamakNoFb });
+    const fbM1 = tkV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-M1')!;
+    assert.equal(
+      fbM1.quote,
+      '| Correct | Choice1 |',
+      'P0-3: Missing-FB Tokamak finding must anchor onto lastTableRow, never row 1 | CustomElement | MCQ |!',
+    );
+
+    const writeFixRes = synthesizeContextAwareFallbackFix(tokamakNoFb, '', {
+      checkId: 'FB-M1',
+      targetQuote: fbM1.quote,
+    });
+    assert.ok(
+      !writeFixRes.replacement.includes('\n\n'),
+      'P0-3: Tokamak table feedback append must NEVER insert blank lines inside | CustomElement | table!',
+    );
+    assert.match(writeFixRes.replacement, /\|\s*Feedback1\s*\|/);
+    assert.match(writeFixRes.replacement, /\|\s*Feedback2\s*\|/);
+
+    const tkV2Md = tokamakNoFb.replace(writeFixRes.quote, writeFixRes.replacement);
+    const reparsed = parseOliTokamakQuestions(tkV2Md);
+    assert.equal(reparsed.length, 1);
+    assert.equal(reparsed[0].choices.length, 2, 'All Tokamak Choice rows must stay intact!');
+    assert.ok(reparsed[0].stem.includes('randomly assigns'));
+
+    const tkV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: tkV2Md });
+    const tkV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: tkV2.expectedUnitsByType,
+      unitResults: tkV2.results,
+      questions: tkV2.questions,
+    });
+    assert.equal(tkV2Score.displayScore, 94);
+    assert.equal(tkV2Score.ready, true);
+
+    // P1-2: Untagged formative CATA injects (LO1) into CATA-01 heading and folds co-resolved sec-1 C1
+    const untaggedCata = `# HIPAA Compliance Practice
+Purpose: Formative check.
+
+## Target Learning Objectives
+- **LO1:** Identify direct patient identifiers under HIPAA Safe Harbor.
+
+### Question 1 (Check All That Apply)
+Select all that apply: Which fields are direct HIPAA identifiers?
+- [x] Medical record number (MRN)
+- [x] Patient street address
+- [ ] Hospital department name`;
+
+    const ucV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: untaggedCata });
+    const rawBuilt = [
+      ...ucV1.results.flatMap((r: { unit: string; findings: Array<Record<string, unknown>> }) =>
+        r.findings
+          .filter((f) => f.status !== 'not_applicable' && f.status !== 'meets')
+          .map((f, idx) => ({ id: `${r.unit}-${idx}`, unit: r.unit, ...f })),
+      ),
+      ...ucV1.questions.flatMap((q: { id: string; findings: Array<Record<string, unknown>> }) =>
+        q.findings
+          .filter((f) => f.status !== 'not_applicable' && f.status !== 'meets')
+          .map((f, idx) => ({ id: `${q.id}-${idx}`, unit: q.id, ...f })),
+      ),
+    ];
+    const folded = foldCoResolvedFindings(rawBuilt);
+    assert.equal(
+      folded.length,
+      1,
+      `P1-2: Untagged formative CATA must fold CATA-02/FB-C1 AND sec-1 C1 into 1 single CATA-01 card! Got: ${folded.map((x: { check: string }) => x.check).join(', ')}`,
+    );
+    assert.equal(folded[0].check, 'CATA-01');
+    assert.match(folded[0].replacement, /\bLO1\b/);
+
+    const ucV2Md = untaggedCata.replace(folded[0].quote, folded[0].replacement);
+    const ucV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: ucV2Md });
+    const ucV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: ucV2.expectedUnitsByType,
+      unitResults: ucV2.results,
+      questions: ucV2.questions,
+    });
+    assert.equal(ucV2Score.displayScore, 94);
+    assert.equal(ucV2Score.ready, true);
+  });
+
+  it('P0-4 & P1-5 · Persona 4 & Persona 5: classifies concise "Answer: Background" Short-Text without ___ as short_text (94/94 Ready), blocks Ready on unkeyed CATA/Numeric/Short-Text items, and writes worked numeric P4 inline feedback', () => {
+    // 1. Keyed Short-Text item without underscores
+    const sbarShortText = `# SBAR Handoff Formative Check
+## Target Learning Objectives
+- **LO1:** Apply the SBAR clinical handoff protocol.
+
+### Question 1 (LO1)
+In the SBAR clinical handoff framework, what single word does the letter "B" stand for?
+Answer: Background`;
+
+    const stV1 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: sbarShortText });
+    assert.equal(
+      stV1.questions[0].rawFormat,
+      'short_text',
+      'P0-4: Concise "Answer: Background" item must classify as short_text, never open_ended!',
+    );
+    assert.ok(stV1.questions[0].met.includes('S3'), 'Keyed short_text item must earn S3');
+
+    const txt03 = stV1.questions[0].findings.find((f: { check: string }) => f.check === 'TXT-03')!;
+    const fbT2 = stV1.questions[0].findings.find((f: { check: string }) => f.check === 'FB-T2')!;
+    // Merge end-aligned TXT-03 + FB-T2 on "Answer: Background"
+    const mergedStV2Md = sbarShortText.replace(
+      'Answer: Background',
+      `${txt03.replacement}\n\n${fbT2.replacement.slice('Answer: Background\n\n'.length)}`,
+    );
+    const stV2 = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: mergedStV2Md });
+    const stV2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: stV2.expectedUnitsByType,
+      unitResults: stV2.results,
+      questions: stV2.questions,
+    });
+    assert.equal(stV2Score.displayScore, 94);
+    assert.equal(stV2Score.ready, true);
+
+    // 2. Unkeyed CATA, Numeric, and Short-Text items MUST fail S3 and block Ready!
+    const unkeyedBank = `# Summative Compliance Quiz
+## Target Learning Objectives
+- **LO1:** Diagnose regression plots and compute residuals.
+
+### Question 1 (LO1 · Check All That Apply — Summative)
+Select all that apply: Which features indicate OLS assumption violations?
+- [ ] Funnel spread
+- [ ] Curved U-shape
+- [ ] Random horizontal cloud
+Feedback: Statement-level key check.
+
+### Question 2 (LO1 · Numeric Input — Summative)
+Given y = 11.0 and y_hat = 9.65, compute the residual e = y - y_hat (round to 2 decimal places, ±0.02).
+Feedback: Worked steps: e = 11.0 - 9.65 = 1.35; watch sign reversal (-1.35).
+
+### Question 3 (LO1 · Summative)
+Fill in the blank: Non-constant residual variance across fitted values is called ______.
+Feedback: **Target concept:** Heteroscedasticity. **Near-miss contrast:** Distinguish from homoscedasticity.`;
+
+    const unkAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: unkeyedBank });
+    for (const q of unkAudit.questions) {
+      const s3Finding = q.findings.find((f: { check: string }) => f.check === 'S3');
+      assert.ok(s3Finding, `P0-4: Unkeyed ${q.rawFormat} (${q.id}) must flag S3 Ready Blocker!`);
+      assert.ok(s3Finding.replacement, `P0-4: Unkeyed ${q.rawFormat} S3 must include a candidate key replacement!`);
+    }
+    const unkScore = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: unkAudit.expectedUnitsByType,
+      unitResults: unkAudit.results,
+      questions: unkAudit.questions,
+    });
+    assert.equal(unkScore.ready, false, 'Unkeyed closed-format items must NEVER earn Ready = true!');
+
+    // 3. P1-5: Track 3 inline numeric check ("Answer: 300") gets worked-step Feedback: (not Self-Check Criteria)
+    const dripLesson = `# IV Drip Rate Lesson
+## Target Learning Objectives
+- **LO1:** Calculate IV pump rates in mL/hr from ordered volume and time.
+
+## Worked Example
+**Step 1:** Divide 1,000 mL by 4 hr = 250 mL/hr.
+
+## Quick Check (LO1)
+A patient is ordered 600 mL normal saline over 2 hours. Enter the pump rate in mL/hr:
+Answer: 300`;
+
+    const dripV1 = runDeterministicAudit({ track: 'lesson_activity', docMarkdown: dripLesson });
+    const p4 = dripV1.results
+      .find((r: { unit: string }) => r.unit === 'act-1')!
+      .findings.find((f: { check: string }) => f.check === 'P4')!;
+    assert.match(p4.replacement, /Feedback: \*\*Worked Setup \(300\):\*\*/);
+    assert.ok(!p4.replacement.includes('Self-Check Criteria'));
+
+    const dripV2 = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: dripLesson.replace(p4.quote, p4.replacement),
+    });
+    const dripV2Score = computeTrackScore({
+      rubric,
+      track: 'lesson_activity',
+      loContextSatisfied: true,
+      expectedUnitsByType: dripV2.expectedUnitsByType,
+      unitResults: dripV2.results,
+      questions: [],
+    });
+    assert.equal(dripV2Score.displayScore, 94);
+    assert.equal(dripV2Score.ready, true);
+  });
+
+  it('P1-1, P1-3, P1-4, P1-6, P2-1 & P2-2 · Draft Candidate LOs + Export .md Roundtrip, ai_proposed KC Scope Parity, DG-01..04 Guidance & Studio UI Guards', async () => {
+    configureConnection({ proxyUrl: '' });
+
+    // 1. P1-1: draft_los filters # Title and bulletless A. Choice *, producing 94/94 Ready Track 1 LOs + lossless Export .md roundtrip
+    const rawWaterQuiz = `# 5th Grade Water Cycle Exit Ticket
+
+### Question 1
+What causes ocean water to evaporate?
+A. Heating from the Sun *
+B. Gravity from the Moon
+C. Tides
+D. Wind`;
+
+    const drafted = await executeAuditAction({
+      action: 'draft_los',
+      track: 'assessment_quiz',
+      docMarkdown: rawWaterQuiz,
+      rubric,
+    });
+    assert.ok(!drafted.candidateLosMarkdown.includes('5th Grade Water Cycle Exit Ticket'));
+    assert.ok(!drafted.candidateLosMarkdown.includes('Heating from the Sun *'));
+    assert.match(drafted.candidateLosMarkdown, /- \*\*LO1:\*\* Explain what causes ocean water to evaporate\./);
+
+    const loQualityAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: drafted.candidateLosMarkdown,
+    });
+    const loQualityScore = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: loQualityAudit.expectedUnitsByType,
+      unitResults: loQualityAudit.results,
+      questions: [],
+    });
+    assert.equal(
+      loQualityScore.displayScore,
+      94,
+      'P1-1: Drafted candidate LOs must score 94/94 Ready on Track 1 with zero compound-verb or framing defects!',
+    );
+
+    const exportedMd = buildExportableDocumentMarkdown(rawWaterQuiz, drafted.candidateLosMarkdown);
+    assert.equal(
+      checkMissingLoGate({ track: 'assessment_quiz', docMarkdown: exportedMd }).readyToReview,
+      true,
+      'P1-1: Exported .md must embed external Reference LOs so re-uploading passes the Missing-LO Gate!',
+    );
+    assert.equal(
+      runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: exportedMd }).questions.length,
+      1,
+    );
+
+    // 2. P1-3: reconcileKliKcScope defaults undecided ai_proposed KCs to confirmedInScope (matching UI aria-pressed="true")
+    const kcRec = reconcileKliKcScope(
+      [
+        {
+          kcId: 'kc-1',
+          loUnit: 'LO1',
+          statement: 'Explain how solar heating drives evaporation',
+          kliType: 'principle',
+          origin: 'ai_proposed',
+        },
+      ],
+      {},
+    );
+    assert.equal(kcRec.confirmedInScope.length, 1);
+    assert.equal(kcRec.pendingProposed.length, 0);
+
+    // 3. P1-6: DG-01..04 canonical guidance & fallback rewrites
+    for (const dgId of ['DG-01', 'DG-02', 'DG-03', 'DG-04'] as const) {
+      const g = getCheckGuidance(dgId, 'revise');
+      assert.equal(g.impact, 'low');
+      assert.ok(!g.headline.includes(`Resolve ${dgId}`), `${dgId} must have dedicated headline`);
+      const dgFix = synthesizeContextAwareFallbackFix('# Module Overview', '', {
+        checkId: dgId,
+        targetQuote: '# Module Overview',
+      });
+      assert.ok(!dgFix.replacement.includes('> **Revision Note'), `${dgId} must not emit generic Revision Note`);
+    }
+
+    // 4. Static checks for P1-3, P1-4, P2-1, P2-2 in web/app.js & styles.css
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const cssText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
+
+    assert.ok(
+      appJsText.includes('function buildMergedAcceptedSpliceGroups') &&
+        appJsText.includes('[Staged ${acceptedItems.length} Combined Fixes ✓]'),
+      'P1-4: #modal-diff, Apply, and Annotated View must share merged splice groups',
+    );
+    assert.ok(
+      appJsText.includes('preservedTriage') &&
+        appJsText.includes('Marked as Assumed Prerequisite in KLI KC Scope Check.'),
+      'P1-3: PK re-audit must preserve existing triage/exclusions and live-sync Assumed Prerequisite -> PK toggles',
+    );
+    assert.ok(
+      appJsText.includes('<hr class="annotated-hr" />') &&
+        appJsText.includes('<ol type="A" class="annotated-alpha-list">') &&
+        /\.diff-add\s*\{[\s\S]*?white-space:\s*pre-wrap;/.test(cssText),
+      'P2-1: Annotated View must render <hr>, <ol type="A">, and multi-line .diff-add wrapping',
+    );
+    assert.ok(
+      !appJsText.includes('v0.8.5') && !appJsText.includes('v0.8.6'),
+      'P2-2: web/app.js must contain zero stale hardcoded v0.8.5 / v0.8.6 version strings',
+    );
+  });
+});
+

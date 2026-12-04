@@ -374,7 +374,7 @@ const TRACK1_CAPABILITY_SIGNAL_REGEX =
   /\b(?:LO[-_\s]*\d|objective|goal|competenc|outcome|skill|learners?|students?|participants?|able\s+to|upon\s+completion|by\s+the\s+end|understand|know|learn|appreciate|explain|analyze|analyse|identify|classify|compute|calculate|design|evaluate|compare|contrast|apply|describe|write|solve|interpret|diagnose|justify|construct|build|derive|implement|distinguish|formulate|assess|predict|demonstrate|define|summarize|critique|synthesize|model|select|verify|trace|debug|cover|teach|introduce)\b/i;
 
 const TRACK2_QUESTION_SIGNAL_REGEX =
-  /(?:\?|\|\s*CustomElement\s*\|\s*(?:MCQ|Dropdown|CATA|Matching|Notebook)\b|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*\/\s*false|rubric|points?\b|answer\s*:)\b)/i;
+  /(?:\?|_{3,}|\|\s*CustomElement\s*\|\s*(?:MCQ|Dropdown|CATA|Matching|Notebook)\b|(?:^|\n)\s*(?:#{1,6}\s*|\*{0,2})(?:Question|Item|Problem|Prompt|Scenario|Task|Exercise|Q)\s*\d+\b|(?:^|\n)\s*(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?[A-Ea-e][.)]\s+\S|\b(?:select\s+one|choose\s+the|calculate|compute|justify|explain\s+why|classify|identify|construct|derive|write\s+a|evaluate|diagnose|true\s*(?:\/|\s+or\s+)\s*false|rubric|points?\b|answer\s*:)\b)/i;
 
 export function checkInputSufficiencyGate(
   input: InputSufficiencyInput,
@@ -739,12 +739,9 @@ export function reconcileKliKcScope(
   const loScopeTrimSuggestions: ReconciledKliKcSummary['loScopeTrimSuggestions'] = [];
 
   for (const kc of candidates) {
-    const choice =
-      decisions[kc.kcId] ?? (kc.origin === 'author_authored' ? 'in_scope' : undefined);
+    const choice: EducatorKcScopeChoice = decisions[kc.kcId] ?? 'in_scope';
 
-    if (!choice) {
-      pendingProposed.push(kc);
-    } else if (choice === 'in_scope') {
+    if (choice === 'in_scope') {
       confirmedInScope.push(kc);
     } else if (choice === 'prerequisite') {
       confirmedPrerequisites.push(kc);
@@ -1039,6 +1036,10 @@ export function buildRemediationPlacementPreview(params: {
   remediationMarkdown: string;
 }): RemediationPreviewResult {
   const cleanSection = `## Prerequisite Refresher\n\n${params.remediationMarkdown.trim()}`;
+  const joinSectionBeforeAfter = (afterText: string) =>
+    /^---+(?:\s*$|\n)/.test(afterText)
+      ? `${cleanSection}\n\n${afterText}`
+      : `${cleanSection}\n\n---\n\n${afterText}`;
   if (params.placement === 'inline_section') {
     const doc = String(params.currentDocMarkdown || '');
     const loSectionRe =
@@ -1050,7 +1051,7 @@ export function buildRemediationPlacementPreview(params: {
       const before = doc.slice(0, insertPos).trimEnd();
       const after = doc.slice(insertPos).trimStart();
       updatedCurrentDocMarkdown = after
-        ? `${before}\n\n${cleanSection}\n\n${after}`
+        ? `${before}\n\n${joinSectionBeforeAfter(after)}`
         : `${before}\n\n${cleanSection}\n`;
     } else {
       const h1Match = /^\s*#\s+[^\n]+\n*/.exec(doc);
@@ -1058,10 +1059,13 @@ export function buildRemediationPlacementPreview(params: {
         const before = h1Match[0].trimEnd();
         const after = doc.slice(h1Match[0].length).trimStart();
         updatedCurrentDocMarkdown = after
-          ? `${before}\n\n${cleanSection}\n\n${after}`
+          ? `${before}\n\n${joinSectionBeforeAfter(after)}`
           : `${before}\n\n${cleanSection}\n`;
       } else {
-        updatedCurrentDocMarkdown = `${cleanSection}\n\n${doc}`;
+        const trimmedDoc = doc.trimStart();
+        updatedCurrentDocMarkdown = trimmedDoc
+          ? joinSectionBeforeAfter(trimmedDoc)
+          : `${cleanSection}\n`;
       }
     }
     return {
@@ -2326,11 +2330,13 @@ export function parseOliTokamakQuestions(docMarkdown: string): ParsedTokamakQues
 
     const choices: Array<{ key: string; text: string; feedback?: string }> = [];
     for (const [k, v] of orderedPairs) {
-      const choiceMatch = /^(?:dropdown\d+-)?choice(\d+)$/i.exec(k);
+      const choiceMatch = /^(?:(?:dropdown|match)\d+-)?choice(\d+)$/i.exec(k);
       if (choiceMatch && v) {
-        const prefix = k.toLowerCase().startsWith('dropdown')
-          ? k.slice(0, k.toLowerCase().indexOf('choice'))
-          : '';
+        const lowerK = k.toLowerCase();
+        const prefix =
+          lowerK.startsWith('dropdown') || lowerK.startsWith('match')
+            ? k.slice(0, lowerK.indexOf('choice'))
+            : '';
         const fbKey = `${prefix}feedback${choiceMatch[1]}`.toLowerCase();
         choices.push({
           key: k,
@@ -2354,10 +2360,10 @@ export function parseOliTokamakQuestions(docMarkdown: string): ParsedTokamakQues
       loText: kv['lo'] || '',
       stem: kv['stem'] || '',
       choices,
-      correctRaw: kv['correct'] || kv['dropdown1-correct'] || '',
+      correctRaw: kv['correct'] || kv['dropdown1-correct'] || kv['match1-correct'] || '',
       correctFeedback: kv['correct_feedback'] || undefined,
       incorrectFeedback: kv['incorrect_feedback'] || undefined,
-      hint: kv['hint1'] || kv['dropdown1-hint1'] || undefined,
+      hint: kv['hint1'] || kv['dropdown1-hint1'] || kv['match1-hint1'] || undefined,
       rawTableMarkdown: tableLines.join('\n'),
       // Per OLI Tokamak Question Types spec: Notebook (open_ended) does not auto-grade and does not count toward 3F + 3S
       countsTowardTorus3F3S: !isNotebook,

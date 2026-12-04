@@ -1321,12 +1321,14 @@ textarea {
   color: var(--revise-ink);
   text-decoration: line-through;
   margin-bottom: 4px;
+  white-space: pre-wrap;
 }
 
 .diff-add {
   display: block;
   color: var(--ready-ink);
   font-weight: 600;
+  white-space: pre-wrap;
 }
 
 /* Inline Custom Replacement Editor inside Finding Card */
@@ -2437,6 +2439,18 @@ textarea {
   border: 0;
   font-family: inherit;
   font-size: inherit;
+}
+
+.annotated-hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 18px 0;
+}
+
+.annotated-alpha-list {
+  list-style-type: upper-alpha;
+  padding-left: 24px;
+  margin: 8px 0 12px;
 }
 
 /* Responsive Breakpoints */
