@@ -20,8 +20,12 @@ import {
   generateDeterministicPriorKnowledge,
   convertTokamakCataTableToDropdown,
   convertMarkdownCataChunkToMtf,
+  locateMarkdownCataBlock,
+  stripEmbeddedObjectivesBlockForQuiz,
+  stripWorksheetMetadataLinesForQuiz,
   resolveMcqAnswerKeyLetter,
   isTrueFalseItemChunk,
+  extractTrueFalseChoiceLines,
   resolveTrueFalseAnswerKey,
 } from './heuristic-analyzer.js';
 import { parseOliTokamakQuestions, normalizeQuestionFormat } from './scorer.js';
@@ -398,7 +402,10 @@ export async function executeAuditAction({
         candidateLosMarkdown: `## Target Learning Objectives\n\nBy the end of this module, learners will be able to:\n- **LO1:** Distinguish cluster-randomized experimental designs from observational cohort and case-control studies given a research scenario.\n- **LO2:** Sequence and justify the parameter inputs required to compute statistical power and minimum sample size.`,
       };
     }
-    const rawLines = String(docMarkdown || '')
+    const precleanedDoc = stripWorksheetMetadataLinesForQuiz(
+      stripEmbeddedObjectivesBlockForQuiz(docMarkdown),
+    );
+    const rawLines = String(precleanedDoc || '')
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
@@ -407,10 +414,10 @@ export async function executeAuditAction({
       if (
         /^#\s+/.test(l) ||
         /^---+$/.test(l) ||
-        /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+/.test(l) ||
-        /^(?:[-*•]\s*)?\[[xX ]\]\s+/.test(l) ||
+        /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*|[☐☑☒]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+/.test(l) ||
+        /^(?:[-*•]\s*)?(?:\[[xX ]\]|[☐☑☒])\s+/.test(l) ||
         /^(?:[-*•]\s*)?(?:True|False)(?:\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓))?\s*$/i.test(l) ||
-        /^\*{0,2}(?:Feedback|Answer|Correct\s+Answer|Answer\s+Key|Scoring|Grading|Rubric|Hint|Purpose|Stakes|Time|Self-Check)\b/i.test(
+        /^\*{0,2}(?:Feedback|Answer|Correct\s+Answer|Answer\s+Key|Scoring|Grading|Rubric|Hint|Purpose|Stakes|Time|Self-Check|Directions|Instructions)\b/i.test(
           l,
         ) ||
         /^\|\s*(?:CustomElement|---|Purpose|LO|Choice|Feedback|Correct|dropdown|match)/i.test(l)
@@ -426,18 +433,22 @@ export async function executeAuditAction({
       }
       const cleaned = l
         .replace(
-          /^#{1,4}\s*(?:(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise|OE)\s*\d+\s*(?:\([^)]*\))?\s*[:·\-–]?\s*)?/i,
+          /^(?:#{1,4}\s*|\*{2}\s*)(?:(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise|OE)\s*\d+\b[.:)*]*\s*(?:\([^)]*\))?\s*[:·\-–]?\s*)/i,
           '',
         )
+        .replace(/^#{1,4}\s+/, '')
         .replace(/^\|\s*Stem\s*\|\s*/i, '')
         .replace(/\s*\|\s*$/, '')
         .replace(/^\d+[.)]\s*(?:\(LO[-_\s]?\d+\)\s*)?/i, '')
+        .replace(/\s*\(\s*(?:Select|Check)\s+all\s+that\s+apply\.?\s*\)/gi, '')
+        .replace(/^(?:Select|Check)\s+all\s+that\s+apply\s*[:.—\-–]?\s*/i, '')
+        .replace(/^(?:True\s*(?:\/|\s+or\s+)\s*False)\s*[:.—\-–]?\s*/i, '')
         .replace(/\s*(?:\*|\(\s*(?:correct|key|right)\s*\)|✓)\s*$/i, '')
         .replace(/_{3,}/g, 'the target concept')
         .trim();
       if (
         cleaned.length >= 12 &&
-        !/^\(?(?:Formative|Summative)?\s*(?:MCQ|CATA|Quiz|Item|Ordering|Numeric\s+Input|Short\s+Answer)\)?$/i.test(
+        !/^\(?(?:LO[-_\s]?\d+\s*[·\-–]?\s*)?(?:Formative|Summative)?\s*(?:MCQ|CATA|SATA|Check\s+All\s+That\s+Apply|Select\s+All\s+That\s+Apply|True\/False|Quiz|Item|Ordering|Numeric\s+Input|Short[- ]Text|Short\s+Answer|Open[- ]Ended)\)?$/i.test(
           cleaned,
         )
       ) {
@@ -1233,10 +1244,8 @@ export function synthesizeContextAwareFallbackFix(
         replacement: convertTokamakCataTableToDropdown(cataItem),
       };
     }
-    const qBlocks = String(docMarkdown || '').split(/\n(?=#{2,4}\s+)/);
-    const targetCataBlock =
-      qBlocks.find((b) => /^\s*[-*]\s*\[[xX\s]\]/m.test(b)) || docMarkdown;
-    const mtfConverted = convertMarkdownCataChunkToMtf(targetCataBlock);
+    const { targetBlock, inferredLoTag } = locateMarkdownCataBlock(docMarkdown, linkedLoMarkdown);
+    const mtfConverted = convertMarkdownCataChunkToMtf(targetBlock, inferredLoTag);
     if (mtfConverted) {
       return mtfConverted;
     }
@@ -1285,8 +1294,10 @@ export function synthesizeContextAwareFallbackFix(
     }
   }
 
-  // 1a. Numeric Feedback checks (FB-N1..FB-N3) — NEVER pull adjacent MCQ options!
-  if (/^FB-N/.test(checkId)) {
+  const tokamakSliceItems = parseOliTokamakQuestions(docMarkdown);
+
+  // 1a. Numeric Feedback checks (FB-N1..FB-N3) on standard Markdown — NEVER pull adjacent MCQ options!
+  if (/^FB-N/.test(checkId) && tokamakSliceItems.length === 0) {
     const parsedScalar =
       String(docMarkdown || '')
         .match(/Answer:[ \t]*([-+]?\d+(?:\.\d+)?(?:[ \t]*[a-zA-Z%/]+)?)/i)?.[1]
@@ -1305,9 +1316,7 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  const tokamakSliceItems = parseOliTokamakQuestions(docMarkdown);
-
-  // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-T1..T2, FB-R1..R2, FB-I1, P4)
+  // 1b. Formative Feedback checks (FB-M1..M4, FB-C1..C2, FB-O1..O4, FB-N1..N3, FB-T1..T2, FB-R1..R2, FB-I1, P4)
   if (/^(?:FB-|P4$)/.test(checkId)) {
     const isTokamakFbRow =
       /^\s*\|\s*(?:dropdown\d+-Feedback\d*|match\d+-Feedback\d*|Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
@@ -1357,24 +1366,31 @@ export function synthesizeContextAwareFallbackFix(
             } |`
           : tq.normalizedFormat === 'multi_input' || /^FB-I/.test(checkId)
             ? `| dropdown1-Feedback1 | Diagnostic check: Verify how each selection satisfies the governing condition in the stem and contrast any mismatched part. |`
-            : tq.choices.length >= 2
-              ? tq.choices
-                  .map((c, ci) => {
-                    const isCorr =
-                      tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
-                      tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
-                    return `| Feedback${ci + 1} | ${
-                      isCorr
-                        ? isElementaryAudience
-                          ? `Right! "${c.text}" matches the main clue in the question.`
-                          : `Correct — "${c.text}" directly satisfies the governing condition in the prompt.`
-                        : isElementaryAudience
-                          ? `Not quite — "${c.text}" misses an important clue in the question.`
-                          : `Incorrect — "${c.text}" omits or contradicts a required condition in the prompt.`
-                    } |`;
-                  })
-                  .join('\n')
-              : `| Correct_Feedback | Diagnostic check: Verify how the correct selection satisfies the governing condition and why distractors fail. |`;
+            : tq.normalizedFormat === 'numeric_math' || /^FB-N/.test(checkId)
+              ? [
+                  `| Correct_Feedback | Worked steps: Substitute the given values from the prompt step-by-step with explicit units to arrive at ${tq.correctRaw || '1.0'}. |`,
+                  `| Incorrect_Feedback | Common error check: Verify unit conversions and round only at the final step rather than intermediate steps. |`,
+                ].join('\n')
+              : tq.normalizedFormat === 'short_text' || /^FB-T/.test(checkId)
+                ? `| Correct_Feedback | Target concept (${tq.correctRaw || 'target_term'}): Directly satisfies the prompt condition; near-miss contrast: distinguish from confusable sibling terms that omit or reverse a required condition. |`
+                : tq.choices.length >= 2
+                  ? tq.choices
+                      .map((c, ci) => {
+                        const isCorr =
+                          tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
+                          tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
+                        return `| Feedback${ci + 1} | ${
+                          isCorr
+                            ? isElementaryAudience
+                              ? `Right! "${c.text}" matches the main clue in the question.`
+                              : `Correct — "${c.text}" directly satisfies the governing condition in the prompt.`
+                            : isElementaryAudience
+                              ? `Not quite — "${c.text}" misses an important clue in the question.`
+                              : `Incorrect — "${c.text}" omits or contradicts a required condition in the prompt.`
+                        } |`;
+                      })
+                      .join('\n')
+                  : `| Correct_Feedback | Diagnostic check: Verify how the correct selection satisfies the governing condition and why distractors fail. |`;
       return {
         quote: lastTblRow,
         replacement: `${lastTblRow}\n${appendedRows}`,
@@ -1607,13 +1623,47 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
 
-  // 2a. Unkeyed Tokamak / MCQ / True-False / CATA / Ordering / Multi-Input / Numeric / Short-Text S3 fallback: mark candidate key cleanly!
-  if (checkId === 'S3' && isClosedTokamakSlice) {
+  // 2a. Unkeyed Tokamak / MCQ / True-False / CATA / Ordering / Multi-Input / Numeric / Short-Text S3 & inline P5 fallback: mark candidate key cleanly!
+  const isUnkeyedKeyCheck =
+    checkId === 'S3' ||
+    (checkId === 'P5' && !/\b(?:all|none)\s+of\s+the\s+above\b/i.test(anchorLine));
+  if (isUnkeyedKeyCheck && isClosedTokamakSlice) {
     const tq = tokamakSliceItems[0];
     const rawTblLines = tq.rawTableMarkdown
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
+    if (Array.isArray(tq.missingPartKeys) && tq.missingPartKeys.length > 0) {
+      const mp0 = tq.missingPartKeys[0];
+      const partChoiceRow =
+        rawTblLines.find((l) =>
+          new RegExp(`^\\|\\s*${mp0.partPrefix}-Choice1\\s*\\|`, 'i').test(l),
+        ) ||
+        rawTblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+        rawTblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
+        anchorLine;
+      const missingRows = tq.missingPartKeys
+        .map((mp) => `| ${mp.correctKeyName} | ${mp.defaultChoiceKey} |`)
+        .join('\n');
+      return {
+        quote: partChoiceRow,
+        replacement: `${partChoiceRow}\n${missingRows}`,
+      };
+    }
+    if (tq.choices.length === 0) {
+      const stemOrLastRow =
+        rawTblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
+        rawTblLines[rawTblLines.length - 1] ||
+        anchorLine;
+      const inputCorrVal =
+        tq.normalizedFormat === 'numeric_math'
+          ? '1.0 (Round to 2 decimal places; grading tolerance ±2%)'
+          : 'target_term (Accepted variants: case-insensitive & minor inflection/hyphen variants)';
+      return {
+        quote: stemOrLastRow,
+        replacement: `${stemOrLastRow}\n| Correct | ${inputCorrVal} |`,
+      };
+    }
     const firstChoiceRow =
       rawTblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
       rawTblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
@@ -1637,7 +1687,7 @@ export function synthesizeContextAwareFallbackFix(
     };
   }
   if (
-    checkId === 'S3' &&
+    isUnkeyedKeyCheck &&
     hasCataCheckboxes &&
     !/^\s*[-*•]?\s*(?:\[[xX]\]|[☑☒])/m.test(docMarkdown)
   ) {
@@ -1649,14 +1699,33 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
   }
-  if (checkId === 'S3' && isTfExcerpt && !resolveTrueFalseAnswerKey(docMarkdown)) {
-    const lastSliceLine = nonEmptyLines[nonEmptyLines.length - 1]?.trim() || anchorLine;
+  if (isUnkeyedKeyCheck && isTfExcerpt && !resolveTrueFalseAnswerKey(docMarkdown)) {
+    const inferredTf =
+      /\bFalse\s*\(\s*(?:Correct|Right!?)\s*\)|\bFalse\s+is\s+correct\b/i.test(docMarkdown)
+        ? 'False'
+        : 'True';
+    const tfChoiceLines = extractTrueFalseChoiceLines(docMarkdown);
+    if (tfChoiceLines.length >= 2) {
+      const targetTfLine =
+        tfChoiceLines.find((l) => new RegExp(`\\b${inferredTf}\\b`, 'i').test(l)) ||
+        tfChoiceLines[0];
+      return {
+        quote: targetTfLine.trim(),
+        replacement: `${targetTfLine.trim()} *`,
+      };
+    }
+    const stemCandidates = nonEmptyLines.filter(
+      (l) =>
+        !/^#{1,6}\s+/.test(l.trim()) &&
+        !/^\s*\*{0,2}(?:Feedback|Hint|Grading|Scoring|Self-Check)\b/i.test(l),
+    );
+    const tfStemTarget = stemCandidates[stemCandidates.length - 1]?.trim() || anchorLine;
     return {
-      quote: lastSliceLine,
-      replacement: `${lastSliceLine}\nAnswer: True`,
+      quote: tfStemTarget,
+      replacement: `${tfStemTarget}\n\nAnswer: ${inferredTf}`,
     };
   }
-  if (checkId === 'S3' && parsedOpts.length >= 2 && !parsedOpts.some((o) => o.isKey)) {
+  if (isUnkeyedKeyCheck && parsedOpts.length >= 2 && !parsedOpts.some((o) => o.isKey)) {
     const rawOptLines = nonEmptyLines.filter((l) => optionRe.test(l));
     const candidateOptLine =
       rawOptLines.find((l) => !/\b(?:all|none)\s+of\s+the\s+above\b/i.test(l)) || rawOptLines[0];
@@ -1667,11 +1736,11 @@ export function synthesizeContextAwareFallbackFix(
       };
     }
   }
-  if (checkId === 'S3' && (isOrderingSlice || isMultiInputSlice || isNumericOrShortBlank)) {
+  if (isUnkeyedKeyCheck && (isOrderingSlice || isMultiInputSlice || isNumericOrShortBlank)) {
     const stemCandidates = nonEmptyLines.filter(
       (l) =>
         !/^#{1,6}\s+/.test(l.trim()) &&
-        !/^\s*\*{0,2}(?:Feedback|Hint|Grading|Scoring)\b/i.test(l),
+        !/^\s*\*{0,2}(?:Feedback|Hint|Grading|Scoring|Self-Check)\b/i.test(l),
     );
     const stemTarget =
       (isOrderingSlice || isMultiInputSlice

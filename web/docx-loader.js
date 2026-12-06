@@ -37,6 +37,44 @@ function formatOrderedItemMarker(typeOrStyle = '', zeroIdx = 0, startNum = 1) {
   return `${n + 1}.`;
 }
 
+export function shouldConvertPastedHtmlToMarkdown(html = '', plain = '') {
+  const rawHtml = String(html || '');
+  const rawPlain = String(plain || '');
+  if (!rawHtml.trim()) return false;
+  if (/^\s*#{1,6}\s+|\n\s*[-*]\s+\[[xX ]\]|\n\s*\|.*\|\s*\n\s*\|\s*---/m.test(rawPlain)) {
+    return false;
+  }
+  return (
+    /<(?:h[1-6]|table|li|ol|ul|strong|b|img)\b/i.test(rawHtml) ||
+    /<a\b[^>]*href=/i.test(rawHtml) ||
+    /\bid=["']docs-internal-guid-/i.test(rawHtml) ||
+    /\bstyle=["'][^"']*font-weight\s*:\s*(?:[6-9]00|bold)\b/i.test(rawHtml)
+  );
+}
+
+function parseInlineSpanTypography(styleAttr = '') {
+  const s = String(styleAttr || '');
+  const isBold = /\bfont-weight\s*:\s*(?:[6-9]00|bold|bolder)\b/i.test(s);
+  const isItalic = /\bfont-style\s*:\s*italic\b/i.test(s);
+  const ptMatch = /\bfont-size\s*:\s*(\d+(?:\.\d+)?)\s*pt\b/i.exec(s);
+  const pxMatch = /\bfont-size\s*:\s*(\d+(?:\.\d+)?)\s*px\b/i.exec(s);
+  const ptSize = ptMatch
+    ? Number(ptMatch[1])
+    : pxMatch
+      ? Number(pxMatch[1]) * 0.75
+      : 0;
+  return { isBold, isItalic, ptSize };
+}
+
+function wrapMarkdownInlineRun(text = '', marker = '**') {
+  const str = String(text || '');
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(str);
+  if (!m || !m[2].trim()) return str;
+  const inner = m[2];
+  if (marker === '**' && /^\*\*[\s\S]*\*\*$/.test(inner.trim())) return str;
+  return `${m[1]}${marker}${inner}${marker}${m[3]}`;
+}
+
 export function htmlToCleanMarkdown(html) {
   let doc = null;
   if (typeof DOMParser !== 'undefined') {
@@ -44,7 +82,7 @@ export function htmlToCleanMarkdown(html) {
   }
   if (!doc) {
     // Lightweight Node-safe fallback when DOMParser is absent in headless tests
-    return String(html || '')
+    let cleaned = String(html || '')
       .replace(/<img\b[^>]*>/gi, (imgTag) => {
         const alt = imgTag.match(/\balt=["']([^"']*)["']/i)?.[1]?.trim() || '';
         const src = imgTag.match(/\bsrc=["']([^"']+)["']/i)?.[1]?.trim() || '';
@@ -55,12 +93,51 @@ export function htmlToCleanMarkdown(html) {
         const cleanTxt = txt.replace(/<[^>]+>/g, '').trim() || href;
         return /^https?:\/\//i.test(href) ? `[${cleanTxt}](${href})` : cleanTxt;
       })
-      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
-      .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
+      .replace(/<p\b[^>]*>\s*<span\b([^>]*)>((?:(?!<span\b)[\s\S])*?)<\/span>\s*<\/p>/gi, (full, spanAttrs, inner) => {
+        const styleVal = spanAttrs.match(/\bstyle=["']([^"']+)["']/i)?.[1] || '';
+        const typo = parseInlineSpanTypography(styleVal);
+        const plainTxt = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        if (!plainTxt) return '';
+        if (typo.ptSize >= 16 && plainTxt.length <= 140 && !/\?$/.test(plainTxt)) {
+          return `\n## ${plainTxt}\n`;
+        }
+        if (typo.ptSize >= 13.5 && typo.isBold && plainTxt.length <= 120 && !/\?$/.test(plainTxt)) {
+          return `\n### ${plainTxt}\n`;
+        }
+        return full;
+      });
+
+    for (let pass = 0; pass < 4 && /<span\b/i.test(cleaned); pass++) {
+      cleaned = cleaned.replace(
+        /<span\b([^>]*)>((?:(?!<span\b)[\s\S])*?)<\/span>/gi,
+        (_, spanAttrs, inner) => {
+          const styleVal = spanAttrs.match(/\bstyle=["']([^"']+)["']/i)?.[1] || '';
+          const typo = parseInlineSpanTypography(styleVal);
+          let out = inner;
+          if (typo.isBold) out = wrapMarkdownInlineRun(out, '**');
+          else if (typo.isItalic) out = wrapMarkdownInlineRun(out, '*');
+          return out;
+        },
+      );
+    }
+
+    return cleaned
+      .replace(/<(?:strong|b)\b([^>]*)>([\s\S]*?)<\/(?:strong|b)>/gi, (_, bAttrs, inner) => {
+        const bStyle = bAttrs.match(/\bstyle=["']([^"']+)["']/i)?.[1] || '';
+        if (/\bfont-weight\s*:\s*(?:normal|[1-4]00)\b/i.test(bStyle)) return inner;
+        return wrapMarkdownInlineRun(inner, '**');
+      })
+      .replace(/<(?:em|i)\b([^>]*)>([\s\S]*?)<\/(?:em|i)>/gi, (_, iAttrs, inner) => {
+        const iStyle = iAttrs.match(/\bstyle=["']([^"']+)["']/i)?.[1] || '';
+        if (/\bfont-style\s*:\s*normal\b/i.test(iStyle)) return inner;
+        return wrapMarkdownInlineRun(inner, '*');
+      })
       .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
       .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
       .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
       .replace(/<h4\b[^>]*>([\s\S]*?)<\/h4>/gi, '\n#### $1\n')
+      .replace(/<h5\b[^>]*>([\s\S]*?)<\/h5>/gi, '\n#### $1\n')
+      .replace(/<h6\b[^>]*>([\s\S]*?)<\/h6>/gi, '\n#### $1\n')
       .replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/gi, (_, olAttrs, listHtml) => {
         const startVal = Number(/\bstart\s*=\s*["']?(\d+)["']?/i.exec(olAttrs || '')?.[1] || '1');
         const items = Array.from(listHtml.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi))
@@ -95,6 +172,7 @@ export function htmlToCleanMarkdown(html) {
         return `\n\n${[pad(rows[0]), sep, ...rows.slice(1).map(pad)].join('\n')}\n\n`;
       })
       .replace(/<[^>]+>/g, '')
+      .replace(/\*\*\s*\*\*/g, ' ')
       .replace(/&gt;/g, '>')
       .replace(/&lt;/g, '<')
       .replace(/&quot;/g, '"')
@@ -163,7 +241,40 @@ export function htmlToCleanMarkdown(html) {
       }
     }
 
+    if (tag === 'p') {
+      const elementChildren = Array.from(node.children);
+      const nonEmptyTextSiblings = Array.from(node.childNodes).filter(
+        (ch) => ch.nodeType === 3 && (ch.textContent || '').trim().length > 0,
+      );
+      if (
+        elementChildren.length === 1 &&
+        nonEmptyTextSiblings.length === 0 &&
+        elementChildren[0].tagName?.toLowerCase() === 'span'
+      ) {
+        const typo = parseInlineSpanTypography(elementChildren[0].getAttribute('style') || '');
+        const rawHeadingText = (elementChildren[0].textContent || '').replace(/\s+/g, ' ').trim();
+        if (rawHeadingText && typo.ptSize >= 16 && rawHeadingText.length <= 140 && !/\?$/.test(rawHeadingText)) {
+          return `\n## ${rawHeadingText}\n`;
+        }
+        if (
+          rawHeadingText &&
+          typo.ptSize >= 13.5 &&
+          typo.isBold &&
+          rawHeadingText.length <= 120 &&
+          !/\?$/.test(rawHeadingText)
+        ) {
+          return `\n### ${rawHeadingText}\n`;
+        }
+      }
+    }
+
     const childrenText = Array.from(node.childNodes).map(walk).join('');
+    if (tag === 'span') {
+      const typo = parseInlineSpanTypography(node.getAttribute('style') || '');
+      if (typo.isBold) return wrapMarkdownInlineRun(childrenText, '**');
+      if (typo.isItalic) return wrapMarkdownInlineRun(childrenText, '*');
+      return childrenText;
+    }
     if (tag === 'a') {
       const href = (node.getAttribute('href') || '').trim();
       const label = childrenText.trim() || href;
@@ -177,9 +288,17 @@ export function htmlToCleanMarkdown(html) {
     if (tag === 'h1') return `\n# ${childrenText.trim()}\n`;
     if (tag === 'h2') return `\n## ${childrenText.trim()}\n`;
     if (tag === 'h3') return `\n### ${childrenText.trim()}\n`;
-    if (tag === 'h4') return `\n#### ${childrenText.trim()}\n`;
-    if (tag === 'strong' || tag === 'b') return childrenText.trim() ? `**${childrenText.trim()}**` : '';
-    if (tag === 'em' || tag === 'i') return childrenText.trim() ? `*${childrenText.trim()}*` : '';
+    if (tag === 'h4' || tag === 'h5' || tag === 'h6') return `\n#### ${childrenText.trim()}\n`;
+    if (tag === 'strong' || tag === 'b') {
+      const bStyle = node.getAttribute('style') || '';
+      if (/\bfont-weight\s*:\s*(?:normal|[1-4]00)\b/i.test(bStyle)) return childrenText;
+      return wrapMarkdownInlineRun(childrenText, '**');
+    }
+    if (tag === 'em' || tag === 'i') {
+      const iStyle = node.getAttribute('style') || '';
+      if (/\bfont-style\s*:\s*normal\b/i.test(iStyle)) return childrenText;
+      return wrapMarkdownInlineRun(childrenText, '*');
+    }
     if (tag === 'code') return childrenText.trim() ? `\`${childrenText.trim()}\`` : '';
     if (tag === 'li') return `\n- ${childrenText.trim()}\n`;
     if (tag === 'p' || tag === 'div') return `\n${childrenText.trim()}\n`;
@@ -190,6 +309,7 @@ export function htmlToCleanMarkdown(html) {
   lines.push(walk(doc.body));
   return lines
     .join('\n')
+    .replace(/\*\*\s*\*\*/g, ' ')
     .replace(/^\s*(?:[-*•]\s*)?☐\s+/gm, '- [ ] ')
     .replace(/^\s*(?:[-*•]\s*)?[☑☒]\s+/gm, '- [x] ')
     .replace(/\n{3,}/g, '\n\n')

@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.8.8 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v0.9.0 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -23,7 +23,11 @@ import {
   checkFixedTimeKcCeiling,
 } from './scorer.js';
 import { SAMPLE_DOCUMENTS } from './samples.js';
-import { extractMarkdownFromFile, htmlToCleanMarkdown } from './docx-loader.js';
+import {
+  extractMarkdownFromFile,
+  htmlToCleanMarkdown,
+  shouldConvertPastedHtmlToMarkdown,
+} from './docx-loader.js';
 import {
   getConnectionStatus,
   getPilotFixQuotaState,
@@ -40,11 +44,19 @@ import {
   computeUnitBlockBounds,
   resolveUnitScopedQuoteRange,
   computeSequentialBlockDiffHunks,
-  stripEmbeddedObjectivesBlockForQuiz,
-  stripWorksheetMetadataLinesForQuiz,
+  countInspectableAssessmentItems,
+  collectTorusCoverageItems,
   buildExportableDocumentMarkdown,
   resolveGeneratedFixReplacement,
 } from './heuristic-analyzer.js';
+import {
+  isActiveFinding,
+  areFindingsMutuallyCombinableOnSameRange,
+  buildMergedAcceptedSpliceGroups,
+  reanchorFindingsList,
+  stageAllAvailableFixes,
+  applyAcceptedFixesTransition,
+} from './studio-state.js';
 import {
   isGateEnabled,
   isStudioUnlocked,
@@ -342,32 +354,7 @@ function isCurrentVersionModifiedSinceAudit(v = currentVersion()) {
 }
 
 function reanchorFindingsForMarkdown(markdown) {
-  const occupiedByUnitCheck = new Map();
-  for (const f of state.findings) {
-    if (!f.quote) {
-      f.range = null;
-      if (f.decision === 'accepted') f.decision = 'pending';
-      continue;
-    }
-    const key = `${f.unit}::${f.check}`;
-    const occupied = occupiedByUnitCheck.get(key) || [];
-    if (
-      f.range &&
-      markdown.slice(f.range.start, f.range.end) === f.quote &&
-      !occupied.some((r) => f.range.start < r.end && f.range.end > r.start)
-    ) {
-      occupied.push(f.range);
-      occupiedByUnitCheck.set(key, occupied);
-      continue;
-    }
-    f.range = resolveUnitScopedQuoteRange(markdown, f.unit, f.unitLabel, f.quote, occupied);
-    if (f.range) {
-      occupied.push(f.range);
-      occupiedByUnitCheck.set(key, occupied);
-    } else if (f.decision === 'accepted') {
-      f.decision = 'pending';
-    }
-  }
+  reanchorFindingsList(state.findings, markdown);
 }
 
 function isUnmodifiedBuiltInSample() {
@@ -886,37 +873,9 @@ function renderGoalsPillAndDocMetrics(markdown) {
   const wordCount = metrics.wordCount;
   const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
-  const mdWithoutLos = stripWorksheetMetadataLinesForQuiz(
-    stripEmbeddedObjectivesBlockForQuiz(markdown),
-  )
-    .replace(/^\s*#\s+[^\n]+(?:\n|$)/, '')
-    .trim();
-  const headedOrTokamakCount = (
-    String(markdown || '').match(
-      /(?:^|\n)(?:#{2,4}\s*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+|\|\s*CustomElement\s*\|\s*(?!YouTube|Video|Audio|Image|Webpage|Iframe))/gi,
-    ) || []
-  ).length;
-  const numberedQuizCount =
-    headedOrTokamakCount === 0 && state.track === 'assessment_quiz'
-      ? (mdWithoutLos.match(/(?:^|\n)\d+[.)]\s+(?:[A-Z("'\[\*])/g) || []).length
-      : 0;
-  const unheadedSingleCount =
-    headedOrTokamakCount === 0 &&
-    numberedQuizCount === 0 &&
-    state.track === 'assessment_quiz' &&
-    (/\?|_{3,}|[☐☑☒]|\bTrue\s*(?:\/|\s+or\s+)\s*False\b/i.test(mdWithoutLos) ||
-      /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*|[☐☑☒]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S/m.test(
-        mdWithoutLos,
-      ) ||
-      /^(?:[-*•]\s*)?(?:\[[xX ]\]|[☐☑☒])\s+\S/m.test(mdWithoutLos) ||
-      /^\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Answer)\*{0,2}\s*:/im.test(mdWithoutLos))
-      ? 1
-      : 0;
   const qCount =
     state.auditPayload?.questions?.length ||
-    headedOrTokamakCount ||
-    numberedQuizCount ||
-    unheadedSingleCount;
+    countInspectableAssessmentItems(markdown, state.track);
   const estActiveMins =
     explicitMins ||
     Math.max(1, Math.round(wordCount / 180 + qCount * 1.5));
@@ -1082,7 +1041,7 @@ function closeInlinePopover(restoreFocus = false) {
 function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = {}) {
   if (!els.inlineHlPopover || !els.paperDropzone) return;
   const f = state.findings.find((x) => x.id === findingId);
-  if (!f || f.decision === 'dismissed') {
+  if (!isActiveFinding(f)) {
     closeInlinePopover(false);
     return;
   }
@@ -1096,7 +1055,7 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
     .filter(Boolean);
   const groupFindings = groupIds
     .map((gid) => state.findings.find((x) => x.id === gid))
-    .filter((x) => x && x.decision !== 'dismissed');
+    .filter((x) => isActiveFinding(x));
 
   const multiTabsHtml =
     groupFindings.length > 1
@@ -1258,18 +1217,13 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
 }
 
 function renderAnnotatedDocument(markdown) {
-  const canAnchorCurrentVersion =
-    !state.scoredVersionId || state.scoredVersionId === currentVersion()?.id;
-
-  if (canAnchorCurrentVersion && isCurrentVersionModifiedSinceAudit()) {
+  if (state.findings.length > 0) {
     reanchorFindingsForMarkdown(markdown);
   }
 
-  const anchored = canAnchorCurrentVersion
-    ? state.findings
-        .filter((f) => f.range && f.decision !== 'dismissed')
-        .sort((a, b) => a.range.start - b.range.start || b.range.end - a.range.end)
-    : [];
+  const anchored = state.findings
+    .filter((f) => f.range && isActiveFinding(f))
+    .sort((a, b) => a.range.start - b.range.start || b.range.end - a.range.end);
 
   // Group overlapping spans within the same line so multi-check sentences show combined badges [O2 · O4]
   const groups = [];
@@ -1710,9 +1664,14 @@ function renderScoreCard(isStaleVersion = false) {
     0,
   )} pts · PK-1: ${s.priorKnowledgePointsEarned.toFixed(0)}/${s.priorKnowledgePointsAvailable.toFixed(0)} pts${compText}`;
 
-  els.scoreSummaryText.textContent =
+  const baseSummaryText =
     state.auditPayload?.summary ||
     `Deterministic score computed from Rubric v${s.rubricVersion || LE_CONFIG.RUBRIC_VERSION}.`;
+  const offlineScopeSuffix =
+    state.auditPayload?.mode === 'deterministic_baseline'
+      ? ' [Offline Baseline Mode: verifies structural rubric checks, format craft, and key/feedback presence; connect Live Gemini/OpenAI for full domain math & clinical key solving on I1/S3.]'
+      : '';
+  els.scoreSummaryText.textContent = `${baseSummaryText}${offlineScopeSuffix}`;
 
   if (els.scorePathReady) {
     els.scorePathReady.hidden = false;
@@ -1790,7 +1749,7 @@ function renderScoreCard(isStaleVersion = false) {
 }
 
 function renderRailTabs() {
-  const activeCount = state.findings.filter((f) => f.decision !== 'dismissed').length;
+  const activeCount = state.findings.filter(isActiveFinding).length;
   els.countIssues.textContent = String(activeCount);
 
   let activeTabId = 'rail-tab-issues';
@@ -1827,7 +1786,7 @@ function getFilteredFindings() {
   if (state.findingFilter === 'dismissed') {
     return state.findings.filter((f) => f.decision === 'dismissed');
   }
-  const active = state.findings.filter((f) => f.decision !== 'dismissed');
+  const active = state.findings.filter(isActiveFinding);
   if (
     state.findingFilter === 'high' ||
     state.findingFilter === 'medium' ||
@@ -1860,7 +1819,7 @@ function renderFindingsToolbar() {
 
   els.findingsToolbar.hidden = false;
   const quotaState = getPilotFixQuotaState();
-  const active = state.findings.filter((f) => f.decision !== 'dismissed');
+  const active = state.findings.filter(isActiveFinding);
   const dismissedCount = state.findings.filter((f) => f.decision === 'dismissed').length;
   const stagedAiFixes = countUnchargedStagedAiFixes();
 
@@ -2565,24 +2524,12 @@ function renderRubricBreakdownPanel() {
     return;
   }
 
-  const rawQuestions = state.auditPayload?.questions || [];
-  const torusSummary =
-    rawQuestions.length > 0
-      ? summarizeTorusLoCoverage(
-          rawQuestions.map((q) => {
-            const loMatch = /\b(LO[-_\s]?\d+[a-z]?)\b/i.exec(
-              `${q.loTag || ''} ${q.label || ''} ${q.id || ''}`,
-            );
-            return {
-              rawFormat: q.rawFormat || 'mcq',
-              role: q.role,
-              loTag: loMatch
-                ? loMatch[1].toUpperCase().replace(/[\s_-]+/g, '')
-                : 'Unassigned_LO',
-            };
-          }),
-        )
-      : null;
+  const torusItems = collectTorusCoverageItems(
+    currentVersion()?.markdown || '',
+    state.track,
+    state.auditPayload?.questions || [],
+  );
+  const torusSummary = torusItems.length > 0 ? summarizeTorusLoCoverage(torusItems) : null;
 
   const torusBannerHtml = torusSummary
     ? `<div class="kc-item" style="background:rgba(67,56,202,0.05);border-color:rgba(67,56,202,0.2)">
@@ -2804,22 +2751,16 @@ function renderKliKcPanel() {
 
   document.getElementById('btn-export-kc-csv')?.addEventListener('click', () => {
     const v = currentVersion();
-    const rawQuestions = state.auditPayload?.questions || [];
+    const torusItems = collectTorusCoverageItems(
+      v?.markdown || '',
+      state.track,
+      state.auditPayload?.questions || [],
+    ).map((it) => ({
+      ...it,
+      loTag: it.loTag === 'Unassigned_LO' ? 'LO1' : it.loTag,
+    }));
     const torusCoverage =
-      rawQuestions.length > 0
-        ? summarizeTorusLoCoverage(
-            rawQuestions.map((q) => {
-              const loMatch = /\b(LO[-_\s]?\d+[a-z]?)\b/i.exec(
-                `${q.loTag || ''} ${q.label || ''} ${q.id || ''}`,
-              );
-              return {
-                rawFormat: q.rawFormat || 'mcq',
-                role: q.role,
-                loTag: loMatch ? loMatch[1].toUpperCase().replace(/[\s_-]+/g, '') : 'LO1',
-              };
-            }),
-          )
-        : undefined;
+      torusItems.length > 0 ? summarizeTorusLoCoverage(torusItems) : undefined;
     const csv = formatKcLoInstrumentationCsv({
       kcs: candidates,
       kcDecisions: state.kcDecisions,
@@ -2910,6 +2851,7 @@ function renderKliKcPanel() {
       });
       state.currentVersionIdx = state.versions.length - 1;
       state.awaitingRecheck = true;
+      reanchorFindingsForMarkdown(v.markdown);
       els.loAnchorPanel.hidden = false;
       els.linkedLoTextarea.hidden = false;
       els.btnToggleLoTextarea.setAttribute('aria-expanded', 'true');
@@ -3104,32 +3046,6 @@ function renderPriorKnowledgePanel() {
   });
 }
 
-function isPurePostAnchorAppend(f) {
-  return Boolean(
-    f &&
-      f.range &&
-      f.quote &&
-      typeof f.replacement === 'string' &&
-      f.replacement.startsWith(`${f.quote}\n\n`) &&
-      f.replacement.slice(f.quote.length + 2).trim().length > 0,
-  );
-}
-
-function areFindingsMutuallyCombinableOnSameRange(a, b) {
-  if (!a?.range || !b?.range || a.check === b.check) return false;
-  const aPost = isPurePostAnchorAppend(a);
-  const bPost = isPurePostAnchorAppend(b);
-  if (aPost && bPost) {
-    return a.range.start === b.range.start && a.range.end === b.range.end;
-  }
-  if (aPost !== bPost) {
-    const post = aPost ? a : b;
-    const base = aPost ? b : a;
-    return base.range.end === post.range.end && base.range.start <= post.range.start;
-  }
-  return false;
-}
-
 function unstageOverlappingFindings(targetFinding) {
   if (!targetFinding.range) return 0;
   let unstaged = 0;
@@ -3147,37 +3063,6 @@ function unstageOverlappingFindings(targetFinding) {
     }
   }
   return unstaged;
-}
-
-function formatReplacementPreservingListStructure(docText, range, replacement) {
-  if (!replacement || !replacement.includes('\n') || /\n\s*\n/.test(replacement)) {
-    return replacement;
-  }
-  const lineStart = docText.lastIndexOf('\n', Math.max(0, range.start - 1)) + 1;
-  const prefixBeforeRange = docText.slice(lineStart, range.start);
-  const listMatch = prefixBeforeRange.match(/^(\s*)(?:([-*•])|(\d+)([.)]))\s+/);
-  if (!listMatch) return replacement;
-
-  const indent = listMatch[1] || '';
-  const bulletChar = listMatch[2] || '';
-  const baseNum = listMatch[3] ? Number(listMatch[3]) : null;
-  const numPunc = listMatch[4] || '.';
-  const lines = replacement.split('\n').filter((l, i) => i === 0 || l.trim().length > 0);
-  if (lines.length <= 1) return replacement;
-
-  return lines
-    .map((line, idx) => {
-      if (idx === 0) return line;
-      const trimmed = line.trim();
-      if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed)) {
-        return `${indent}${trimmed}`;
-      }
-      if (baseNum !== null) {
-        return `${indent}${baseNum + idx}${numPunc} ${trimmed}`;
-      }
-      return `${indent}${bulletChar} ${trimmed}`;
-    })
-    .join('\n');
 }
 
 // --- Interactive Handlers ---
@@ -3412,7 +3297,7 @@ function focusFindingInRail(findingId, { preserveCanvasFocus = false } = {}) {
   state.activeFindingId = findingId;
   state.railTab = 'issues';
   const target = state.findings.find((x) => x.id === findingId);
-  if (target && target.decision !== 'dismissed') {
+  if (isActiveFinding(target)) {
     if (state.findingFilter !== 'all') {
       const visible = getFilteredFindings();
       if (!visible.some((x) => x.id === findingId)) {
@@ -3445,59 +3330,6 @@ function focusHighlightInDoc(findingId) {
     mark.focus({ preventScroll: true });
     setTimeout(() => mark.classList.remove('pulse'), 950);
   }
-}
-
-function buildMergedAcceptedSpliceGroups(docMarkdown, acceptedFindings) {
-  const sortedBottomUp = [...acceptedFindings].sort(
-    (a, b) => b.range.end - a.range.end || a.range.start - b.range.start || a.rank - b.rank,
-  );
-  const groups = [];
-  for (const f of sortedBottomUp) {
-    const prev = groups[groups.length - 1];
-    if (
-      prev &&
-      prev.items.every((existing) => areFindingsMutuallyCombinableOnSameRange(existing, f))
-    ) {
-      prev.items.push(f);
-      prev.range = {
-        start: Math.min(prev.range.start, f.range.start),
-        end: Math.max(prev.range.end, f.range.end),
-      };
-    } else {
-      groups.push({ range: { start: f.range.start, end: f.range.end }, items: [f] });
-    }
-  }
-
-  return groups.map((grp) => {
-    let rawCombinedReplacement = '';
-    if (grp.items.length === 1) {
-      rawCombinedReplacement = grp.items[0].replacement;
-    } else {
-      const baseItem = grp.items.find((x) => !isPurePostAnchorAppend(x));
-      const postItems = grp.items
-        .filter((x) => isPurePostAnchorAppend(x))
-        .sort((a, b) => a.rank - b.rank);
-      const appendedParts = postItems.map((item) =>
-        item.replacement.slice(item.quote.length + 2).trim(),
-      );
-      const leadText = baseItem ? baseItem.replacement : grp.items[0].quote;
-      rawCombinedReplacement = `${leadText}\n\n${appendedParts.join('\n\n')}`;
-    }
-    const orderedItems = [...grp.items].sort((a, b) => a.rank - b.rank);
-    const safeReplacement = formatReplacementPreservingListStructure(
-      docMarkdown,
-      grp.range,
-      rawCombinedReplacement,
-    );
-    return {
-      range: grp.range,
-      items: orderedItems,
-      checkLabel: orderedItems.map((x) => x.check).join(' + '),
-      unitLabel: orderedItems[0].unitLabel,
-      quote: docMarkdown.slice(grp.range.start, grp.range.end),
-      safeReplacement,
-    };
-  });
 }
 
 function openDiffPreviewModal(triggerEl = els.btnPreviewApply) {
@@ -3592,63 +3424,30 @@ function openVersionComparisonModal(triggerEl = els.btnCompareVersion) {
 }
 
 function applyAcceptedChangesAsNewVersion() {
-  const v = currentVersion();
-  // Snapshot source version's open findings + PK state (including any generated ✨ Write Fix rewrites) before dismissing
-  if (v && state.auditPayload && state.scoredVersionId === v.id) {
-    v.savedAuditSnapshot = {
-      auditPayload: structuredClone(state.auditPayload),
-      findings: structuredClone(
-        state.findings.map((item) =>
-          item.decision === 'accepted' ? { ...item, decision: 'pending' } : item,
-        ),
-      ),
-      pkAudit: structuredClone(state.pkAudit),
-      scoredMarkdown: v.markdown,
-      scoredLinkedLoMarkdown: v.linkedLoMarkdown,
-      stakesAtSnapshot: state.educatorGoals?.stakes || 'formative',
-    };
-  }
-
-  const accepted = state.findings.filter(
-    (f) => f.decision === 'accepted' && typeof f.replacement === 'string' && f.range,
-  );
-  const sharedAiFixesApplied = accepted.filter(
-    (f) => !f.userEdited && !f.quotaPreCharged,
-  ).length;
-
-  let updatedMd = v.markdown;
-  const spliceGroups = buildMergedAcceptedSpliceGroups(v.markdown, accepted);
-  for (const grp of spliceGroups) {
-    updatedMd =
-      updatedMd.slice(0, grp.range.start) + grp.safeReplacement + updatedMd.slice(grp.range.end);
-  }
+  const { newVer, newVersionIdx, sharedAiFixesApplied, acceptedCount } =
+    applyAcceptedFixesTransition({
+      versions: state.versions,
+      currentVersionIdx: state.currentVersionIdx,
+      findings: state.findings,
+      scoredVersionId: state.scoredVersionId,
+      auditPayload: state.auditPayload,
+      pkAudit: state.pkAudit,
+      stakes: state.educatorGoals?.stakes || 'formative',
+    });
+  if (!newVer) return;
 
   if (sharedAiFixesApplied > 0) {
     recordSharedPilotFixUsage(sharedAiFixesApplied);
   }
 
-  const nextNum = state.versions.length + 1;
-  const newVerId = `v${nextNum}`;
-  state.versions.push({
-    id: newVerId,
-    label: `${newVerId} · Applied ${accepted.length} fix${accepted.length === 1 ? '' : 'es'}`,
-    title: v.title,
-    markdown: updatedMd.replace(/\n{3,}/g, '\n\n'),
-    linkedLoMarkdown: v.linkedLoMarkdown,
-    savedPkAudit: structuredClone(state.pkAudit),
-  });
-  state.currentVersionIdx = state.versions.length - 1;
-
-  for (const f of accepted) {
-    f.decision = 'dismissed';
-  }
+  state.currentVersionIdx = newVersionIdx;
   state.awaitingRecheck = true;
   closeModal(els.modalDiff);
   state.viewMode = 'annotated';
   renderAll();
   showToast(
-    `Created ${newVerId} with ${accepted.length} applied fix${
-      accepted.length === 1 ? '' : 'es'
+    `Created ${newVer.id} with ${acceptedCount} applied fix${
+      acceptedCount === 1 ? '' : 'es'
     }. Click "Recheck Current Version" to update your /100 score.`,
     'success',
   );
@@ -3799,6 +3598,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     state.versions.push(newVer);
     state.currentVersionIdx = state.versions.length - 1;
     state.awaitingRecheck = true;
+    reanchorFindingsForMarkdown(newVer.markdown);
 
     state.pkAudit.triage[pkId] = {
       decision: state.pkAudit.triage[pkId]?.decision || 'most_lack',
@@ -3850,6 +3650,7 @@ async function resolvePriorKnowledgeGap(pkId, mode) {
     state.versions.push(newVer);
     state.currentVersionIdx = state.versions.length - 1;
     state.awaitingRecheck = true;
+    reanchorFindingsForMarkdown(newVer.markdown);
 
     state.pkAudit.triage[pkId] = {
       decision: state.pkAudit.triage[pkId]?.decision || 'some_lack',
@@ -4079,6 +3880,9 @@ function bindEvents() {
       if (selectedVer?.savedPkAudit) {
         state.pkAudit = structuredClone(selectedVer.savedPkAudit);
       }
+      if (selectedVer) {
+        reanchorFindingsForMarkdown(selectedVer.markdown);
+      }
       if (state.scoreOutput) {
         state.awaitingRecheck = state.scoredVersionId !== selectedVer?.id;
         recomputeDeterministicScore();
@@ -4096,7 +3900,7 @@ function bindEvents() {
       const v = currentVersion();
       const trackLabel = state.rubric?.tracks?.[state.track]?.label || state.track;
       const activeFindings = state.findings
-        .filter((f) => f.decision !== 'dismissed')
+        .filter(isActiveFinding)
         .map((f) => ({
           ...f,
           verificationState:
@@ -4196,7 +4000,7 @@ function bindEvents() {
   els.markdownEditor.addEventListener('paste', (e) => {
     const html = e.clipboardData?.getData('text/html');
     const plain = e.clipboardData?.getData('text/plain') || '';
-    if (html && /<(?:h1|h2|h3|table|li|strong|b)\b/i.test(html) && !/^#|\n-\s|\|/.test(plain)) {
+    if (shouldConvertPastedHtmlToMarkdown(html, plain)) {
       e.preventDefault();
       const converted = htmlToCleanMarkdown(html);
       const start = els.markdownEditor.selectionStart;
@@ -4296,31 +4100,8 @@ function bindEvents() {
   // Stage All Non-Overlapping Score-Impacting Auto-Fixes (respecting 20-fix shared-pilot cap!)
   els.btnStageAllFixes.addEventListener('click', () => {
     const quotaState = getPilotFixQuotaState();
-    let stagedCount = 0;
-    let stagedAiFixes = countUnchargedStagedAiFixes();
-    const acceptedFindings = state.findings.filter((f) => f.decision === 'accepted' && f.range);
-
-    state.findings.forEach((f) => {
-      if (
-        f.decision === 'pending' &&
-        f.status !== 'minor_risk' &&
-        typeof f.replacement === 'string' &&
-        f.range &&
-        !isFindingFixQuotaLocked(f, quotaState, stagedAiFixes)
-      ) {
-        const overlaps = acceptedFindings.some(
-          (other) =>
-            f.range.start < other.range.end &&
-            f.range.end > other.range.start &&
-            !areFindingsMutuallyCombinableOnSameRange(f, other),
-        );
-        if (!overlaps) {
-          f.decision = 'accepted';
-          acceptedFindings.push(f);
-          stagedCount += 1;
-          if (!f.userEdited && !f.quotaPreCharged) stagedAiFixes += 1;
-        }
-      }
+    const stagedCount = stageAllAvailableFixes(state.findings, {
+      isQuotaLockedFn: (f, stagedAiFixes) => isFindingFixQuotaLocked(f, quotaState, stagedAiFixes),
     });
     renderAll();
     if (stagedCount > 0) {
@@ -4385,6 +4166,7 @@ function bindEvents() {
         if (saved.quote) f.quote = saved.quote;
       }
     }
+    reanchorFindingsForMarkdown(currentVersion()?.markdown || '');
   };
 
   // Grammarly-Inspired Pedagogical Goals & Audience Modal

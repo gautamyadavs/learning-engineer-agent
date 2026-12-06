@@ -177,6 +177,9 @@ function extractCleanObjectivesSection(linkedLoMarkdown = '', docMarkdown = '') 
   return collected.join('\n').trim();
 }
 
+const FULL_MODULE_QUIZ_SPLIT_RE =
+  /\n(?=#{1,4}\s*[^\n]*\b(?:Checkpoint\s+(?:Quiz|Assessment|Questions)|Module\s+\d*\s*(?:Checkpoint|Quiz|Assessment|Exam|Post-Test)|End-of-Module\s+(?:Graded\s+)?(?:Quiz|Assessment|Exam)|Summative\s+(?:Quiz|Assessment|Exam|Check)|Graded\s+(?:Quiz|Assessment|Checkpoint|Exam)|(?:Final|Proctored|Licensing|Credentialing|Mastery)\s+(?:Exam|Quiz|Assessment|Check)|Post-(?:Assessment|Test|Quiz)|Exit\s+Ticket|Quiz\s+Questions)\b)/i;
+
 export function convertMarkdownCataChunkToMtf(rawChunk = '', targetLoTag = '') {
   const trimmedChunk = String(rawChunk || '').trim();
   if (!trimmedChunk) return null;
@@ -204,6 +207,17 @@ export function convertMarkdownCataChunkToMtf(rawChunk = '', targetLoTag = '') {
   );
   if (validBoxes.length < 2) return null;
 
+  // Ensure unkeyed CATA drafts mark a candidate positive row rather than 100% "No"
+  if (!validBoxes.some((b) => b.isYes)) {
+    validBoxes[0] = { ...validBoxes[0], isYes: true };
+  }
+
+  const stripCataPromptCue = (line) =>
+    String(line || '')
+      .replace(/\s*\(\s*(?:Select|Check)\s+all\s+that\s+apply\.?\s*\)/gi, '')
+      .replace(/\b(?:Select|Check)\s+all\s+that\s+apply\s*[:.—\-–]?\s*/gi, '')
+      .trim();
+
   const lines = trimmedChunk.split('\n');
   let updatedHeading = '';
   const stemLines = [];
@@ -229,22 +243,22 @@ export function convertMarkdownCataChunkToMtf(rawChunk = '', targetLoTag = '') {
               : `${baseReplaced} (${targetLoTag})`
             : baseReplaced;
         } else {
-          updatedHeading = `${t}${needsLoTag ? ` (${targetLoTag})` : ''} · Multiple True–False (Yes/No Matrix · LBD_TAF)`;
+          updatedHeading = `${stripCataPromptCue(t) || t}${needsLoTag ? ` (${targetLoTag})` : ''} · Multiple True–False (Yes/No Matrix · LBD_TAF)`;
         }
         continue;
       }
       // Numbered ("1. Which...") or unheaded first-line stem: strip "(Select all that apply)" & attach (LOx · LBD_TAF) cleanly!
-      const strippedStem = t
-        .replace(/\s*\(\s*(?:Select|Check)\s+all\s+that\s+apply\.?\s*\)/gi, '')
-        .replace(/\b(?:Select|Check)\s+all\s+that\s+apply\s*[:.—\-–]?\s*/gi, '')
-        .trim();
+      const strippedStem = stripCataPromptCue(t);
       const tagSuffix = needsLoTag
         ? `(${targetLoTag} · Multiple True–False Yes/No Matrix · LBD_TAF)`
         : `(Multiple True–False Yes/No Matrix · LBD_TAF)`;
       updatedHeading = strippedStem ? `${strippedStem} ${tagSuffix}` : tagSuffix;
       continue;
     }
-    stemLines.push(t);
+    const cleanedStemLine = stripCataPromptCue(t);
+    if (cleanedStemLine) {
+      stemLines.push(cleanedStemLine);
+    }
   }
 
   const isSampleResidual = /\bheteroscedastic|funnel[- ]shaped|residual/i.test(trimmedChunk);
@@ -279,6 +293,139 @@ export function convertMarkdownCataChunkToMtf(rawChunk = '', targetLoTag = '') {
       .filter(Boolean)
       .join('\n\n'),
   };
+}
+
+export function locateMarkdownCataBlock(docMarkdown = '', linkedLoMarkdown = '') {
+  const raw = String(docMarkdown || '');
+  const hasCataBoxLine = (block) =>
+    /^\s*(?:[-*•]?\s*\[[xX\s]\]|(?:[-*•]\s*)?[☐☑☒])\s+\S/m.test(block);
+  const candidateBlocks = raw
+    .split(
+      /\n(?=#{2,4}\s+|\*\*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+|\d+[.)]\s+[A-Z("'\[\*])/i,
+    )
+    .map((b) => b.trim())
+    .filter(Boolean);
+  const targetBlock = candidateBlocks.find((b) => hasCataBoxLine(b)) || raw.trim();
+  const firstLine = (targetBlock.split('\n')[0] || '').trim();
+  const hasExplicitLo = /\bLO[-_\s]?\d+\b/i.test(firstLine);
+  const combinedLoSource = `${linkedLoMarkdown || ''}\n${raw}`;
+  const firstLoMatch = combinedLoSource.match(/\b(LO[-_\s]?\d+[a-z]?)\b/i);
+  const inferredLoTag = hasExplicitLo
+    ? ''
+    : firstLoMatch
+      ? firstLoMatch[1].toUpperCase().replace(/[\s_-]+/g, '')
+      : 'LO1';
+  return { targetBlock, inferredLoTag };
+}
+
+export function countInspectableAssessmentItems(docMarkdown = '', track = 'assessment_quiz') {
+  const cleanDoc = stripPrerequisiteRefresherSections(docMarkdown);
+  const countInSlice = (sliceText, allowUnheadedSingle) => {
+    const headedCount = (
+      String(sliceText || '').match(
+        /(?:^|\n)(?:#{2,4}\s*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+|\*\*(?:Q(?:uestion)?|OE|Item|Problem|Prompt|Exercise)\s*\d+)/gi,
+      ) || []
+    ).length;
+    const tokamakCount = parseOliTokamakQuestions(sliceText).length;
+    if (headedCount > 0 || tokamakCount > 0) {
+      return headedCount + (headedCount === 0 ? tokamakCount : 0);
+    }
+    const bodyWithoutLo = stripWorksheetMetadataLinesForQuiz(
+      stripEmbeddedObjectivesBlockForQuiz(sliceText),
+    )
+      .replace(/^\s*#\s+[^\n]+(?:\n|$)/, '')
+      .replace(/^\s*(?:Purpose|Stakes|Time(?:\s+Limit)?)[^\n]*(?:\n|$)/gim, '')
+      .replace(
+        /^\s*#{1,4}\s*(?:Quiz(?:\s+(?:Items|Questions))?|Checkpoint(?:\s+(?:Quiz|Assessment|Questions))?|Module\s+\d*\s*(?:Checkpoint|Quiz|Assessment|Exam|Post-Test)|End-of-Module\s+(?:Graded\s+)?(?:Quiz|Assessment|Exam)|Summative\s+(?:Quiz|Assessment|Exam|Check)|Graded\s+(?:Quiz|Assessment|Checkpoint|Exam)|Exit\s+Ticket|Assessment(?:\s+Items)?|Practice\s+Quiz|Questions?)[^\n]*(?:\n|$)/im,
+        '',
+      )
+      .trim();
+    const numberedCount = (
+      bodyWithoutLo.match(/(?:^|\n)\d+[.)]\s+(?:[A-Z("'\[\*])/g) || []
+    ).length;
+    if (numberedCount > 0) return numberedCount;
+    if (
+      allowUnheadedSingle &&
+      bodyWithoutLo &&
+      (/\?|_{3,}|[☐☑☒]|\bTrue\s*(?:\/|\s+or\s+)\s*False\b|\bSelect\s+all\s+that\s+apply\b/i.test(
+        bodyWithoutLo,
+      ) ||
+        /^(?:[-*•]\s*)?(?:\[[xX ]\]\s*|[☐☑☒]\s*)?(?:\([A-Ea-e]\)|[A-Ea-e][.:)])\s+\S/m.test(
+          bodyWithoutLo,
+        ) ||
+        /^(?:[-*•]\s*)?(?:\[[xX ]\]|[☐☑☒])\s+\S/m.test(bodyWithoutLo) ||
+        /^\s*\*{0,2}(?:Correct\s+Answer|Answer\s+Key|Answer|Rubric|Scoring)\*{0,2}\s*:/im.test(
+          bodyWithoutLo,
+        ))
+    ) {
+      return 1;
+    }
+    return 0;
+  };
+
+  const countLessonActivities = (lessonMd) => {
+    const tokCount = parseOliTokamakQuestions(lessonMd).length;
+    const mdActMatches =
+      lessonMd.match(
+        /(?:^|\n)#{2,4}\s*[^\n]*\b(?:Learn\s+by\s+Doing|Did\s+I\s+Get\s+This|Submit\s+and\s+Compare|Check\s+Your\s+Understanding|Quick\s+Check|Knowledge\s+Check|Self[- ]Check|Practice\s+Activity)\b/gi,
+      ) || [];
+    return Math.max(tokCount, mdActMatches.length);
+  };
+
+  if (track === 'objectives_only') return 0;
+  if (track === 'lesson_activity') {
+    return countLessonActivities(cleanDoc);
+  }
+  if (track === 'full_module') {
+    const qm = FULL_MODULE_QUIZ_SPLIT_RE.exec(cleanDoc);
+    if (qm) {
+      const lessonCount = countLessonActivities(cleanDoc.slice(0, qm.index));
+      const quizCount = countInSlice(cleanDoc.slice(qm.index).trim(), false);
+      return lessonCount + quizCount;
+    }
+    return countLessonActivities(cleanDoc);
+  }
+  return countInSlice(cleanDoc, true);
+}
+
+export function collectTorusCoverageItems(
+  docMarkdown = '',
+  track = 'assessment_quiz',
+  auditQuestions = [],
+) {
+  const extractLo = (rawText, fallback = 'Unassigned_LO') => {
+    const m = /\b(LO[-_\s]?\d+[a-z]?)\b/i.exec(String(rawText || ''));
+    return m ? m[1].toUpperCase().replace(/[\s_-]+/g, '') : fallback;
+  };
+  const mapAuditQ = (q) => ({
+    rawFormat: q.rawFormat || 'mcq',
+    role: q.role === 'summative' ? 'summative' : 'formative',
+    loTag: extractLo(`${q.loTag || ''} ${q.label || ''} ${q.id || ''}`, 'Unassigned_LO'),
+  });
+  const mapTokamakQ = (tq) => ({
+    rawFormat: tq.customElementType || tq.normalizedFormat || 'mcq',
+    role: tq.purpose === 'summative' ? 'summative' : 'formative',
+    loTag: extractLo(tq.loText, 'Unassigned_LO'),
+  });
+
+  if (track === 'objectives_only') return [];
+  if (track === 'lesson_activity') {
+    return parseOliTokamakQuestions(docMarkdown).map(mapTokamakQ);
+  }
+  if (track === 'full_module') {
+    const qm = FULL_MODULE_QUIZ_SPLIT_RE.exec(String(docMarkdown || ''));
+    const formativeTokamak = qm
+      ? parseOliTokamakQuestions(docMarkdown.slice(0, qm.index))
+      : parseOliTokamakQuestions(docMarkdown).filter((tq) => tq.purpose !== 'summative');
+    return [
+      ...formativeTokamak.map(mapTokamakQ),
+      ...(Array.isArray(auditQuestions) ? auditQuestions.map(mapAuditQ) : []),
+    ];
+  }
+  if (Array.isArray(auditQuestions) && auditQuestions.length > 0) {
+    return auditQuestions.map(mapAuditQ);
+  }
+  return parseOliTokamakQuestions(docMarkdown).map(mapTokamakQ);
 }
 
 export function convertTokamakCataTableToDropdown(tq) {
@@ -701,7 +848,7 @@ function analyzeObjectivesTrack(docMarkdown) {
     });
   }
 
-  // Set-level O7
+  // Set-level O7: structural coherence (duplicate capabilities, duplicate/gapped LO numbering, >8-LO scope bloat)
   if (leafBlocks.length <= 1) {
     results.push({
       unit: 'set-1',
@@ -710,12 +857,117 @@ function analyzeObjectivesTrack(docMarkdown) {
       findings: [{ check: 'O7', status: 'not_applicable', reason: 'Single objective uploaded.' }],
     });
   } else {
-    results.push({
-      unit: 'set-1',
-      label: 'Objective Set',
-      met: ['O7'],
-      findings: [],
+    const seenNormBodies = new Set();
+    let duplicateBlock = null;
+    for (const b of leafBlocks) {
+      const normBody = b.text
+        .replace(
+          /^\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)?|Objective\s+\d+(?:[a-z]|\.\d+)?)(?:\s*\([^)]*\))?[.:]?\*{0,2}\s*/i,
+          '',
+        )
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (normBody.length >= 12) {
+        if (seenNormBodies.has(normBody) && !duplicateBlock) {
+          duplicateBlock = b;
+        }
+        seenNormBodies.add(normBody);
+      }
+    }
+
+    const hasSubLetteredIds = leafBlocks.some((b) =>
+      /^\*{0,2}(?:LO[-_\s]?\d+(?:[a-z]|\.\d+)|Objective\s+\d+(?:[a-z]|\.\d+))\b/i.test(b.text),
+    );
+    const plainIdMatches = !hasSubLetteredIds
+      ? leafBlocks.map((b) => /^\*{0,2}(?:LO[-_\s]?(\d+)|Objective\s+(\d+))\b/i.exec(b.text))
+      : [];
+    let gappedOrDupIdInfo = null;
+    if (!hasSubLetteredIds && plainIdMatches.length === leafBlocks.length && plainIdMatches.every(Boolean)) {
+      const nums = plainIdMatches.map((m) => Number(m[1] || m[2]));
+      const baseStart = nums[0] === 0 ? 0 : 1;
+      for (let i = 0; i < nums.length; i++) {
+        const expectedNum = baseStart + i;
+        if (nums[i] !== expectedNum) {
+          const badBlock = leafBlocks[i];
+          const renumberedText = badBlock.text.replace(
+            /^(\*{0,2}(?:LO[-_\s]?|Objective\s+))\d+/i,
+            `$1${expectedNum}`,
+          );
+          gappedOrDupIdInfo = {
+            block: badBlock,
+            actualNum: nums[i],
+            expectedNum,
+            replacement: renumberedText !== badBlock.text ? renumberedText : undefined,
+          };
+          break;
+        }
+      }
+    }
+
+    const topLevelKeys = leafBlocks.map((b, idx) => {
+      const m = /^\*{0,2}(?:LO[-_\s]?(\d+)|Objective\s+(\d+))/i.exec(b.text);
+      return m ? `lo-${m[1] || m[2]}` : `item-${idx}`;
     });
+    const topLevelLoCount = new Set(topLevelKeys).size;
+
+    if (duplicateBlock) {
+      results.push({
+        unit: 'set-1',
+        label: 'Objective Set',
+        met: [],
+        findings: [
+          {
+            check: 'O7',
+            status: 'revise',
+            quote: duplicateBlock.rawLine || duplicateBlock.text,
+            principle: 'O7 · Non-redundant, coherent objective set',
+            reason:
+              'Objective repeats an earlier Learning Objective in the set verbatim, inflating objective count without adding distinct capability coverage (LO1, Mager, 1997). Consolidate or differentiate the duplicated objective.',
+            replacement: '',
+          },
+        ],
+      });
+    } else if (gappedOrDupIdInfo) {
+      results.push({
+        unit: 'set-1',
+        label: 'Objective Set',
+        met: [],
+        findings: [
+          {
+            check: 'O7',
+            status: 'revise',
+            quote: gappedOrDupIdInfo.block.text,
+            principle: 'O7 · Coherent sequential LO numbering & traceability',
+            reason: `Objective set skips or duplicates identifier numbering (found LO${gappedOrDupIdInfo.actualNum} where LO${gappedOrDupIdInfo.expectedNum} is expected), breaking downstream assessment and KC alignment traceability.`,
+            ...(gappedOrDupIdInfo.replacement ? { replacement: gappedOrDupIdInfo.replacement } : {}),
+          },
+        ],
+      });
+    } else if (topLevelLoCount > 8 || leafBlocks.length > 12) {
+      results.push({
+        unit: 'set-1',
+        label: 'Objective Set',
+        met: [],
+        findings: [
+          {
+            check: 'O7',
+            status: 'revise',
+            quote: leafBlocks[leafBlocks.length - 1].text,
+            principle: 'O7 · Manageable objective-set scope per lesson/module',
+            reason: `Lists ${topLevelLoCount} top-level objectives (${leafBlocks.length} leaf items; > 8 recommended ceiling for a single lesson/module), risking breadth overload and undersampled assessment coverage (KLI Fixed-Time Scope Guard). Consolidate into 3–6 focal capabilities.`,
+          },
+        ],
+      });
+    } else {
+      results.push({
+        unit: 'set-1',
+        label: 'Objective Set',
+        met: ['O7'],
+        findings: [],
+      });
+    }
   }
 
   // Clarity C1-C5
@@ -860,7 +1112,11 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
             ? 'Open-Ended'
             : tq.normalizedFormat === 'multi_input'
               ? 'Dropdown / Multi-Input'
-              : 'MCQ';
+              : tq.normalizedFormat === 'numeric_math'
+                ? 'Numeric Input'
+                : tq.normalizedFormat === 'short_text'
+                  ? 'Short-Text Input'
+                  : 'MCQ';
       const optLines = tq.choices.map((c, ci) => {
         const letter = String.fromCharCode(65 + ci);
         const normCorr = tq.correctRaw.trim().toLowerCase();
@@ -884,6 +1140,8 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       const lastTableRow = rawLines[rawLines.length - 1] || headerRow;
       const loRow = rawLines.find((l) => /^\s*\|\s*LO\s*\|/i.test(l)) || headerRow;
       const stemRow = rawLines.find((l) => /^\s*\|\s*Stem\s*\|/i.test(l)) || headerRow;
+      const corrRow =
+        rawLines.find((l) => /^\s*\|\s*(?:(?:dropdown|match)\d+-)?Correct\s*\|/i.test(l)) || '';
       const explicitFbRow = rawLines.find((l) =>
         /^\s*\|\s*(?:dropdown\d+-Feedback\d*|match\d+-Feedback\d*|Feedback\d*|Correct_Feedback|Incorrect_Feedback)\s*\|/i.test(
           l,
@@ -895,6 +1153,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
         lastTableRow,
         loRow,
         stemRow,
+        corrRow,
         fbRow,
         hasExplicitFbRow: Boolean(explicitFbRow),
         hasLo: Boolean(tq.loText.trim()),
@@ -995,7 +1254,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       );
     }
 
-    // Re-anchor Tokamak bare/missing feedback, S3, & OE-03 findings onto valid single-line Tokamak pipe rows!
+    // Re-anchor Tokamak bare/missing feedback, S3, NUM-02/TXT-03, & OE-03 findings onto valid single-line Tokamak pipe rows!
     if (tkAnchor) {
       for (const qf of qFindings) {
         if (/^FB-/.test(qf.check) && qf.quote && (!docMarkdown.includes(qf.quote) || !/^\s*\|/.test(qf.quote))) {
@@ -1007,20 +1266,27 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
                 ? `| Correct_Feedback | **Model Response & Self-Check:** State an explicit claim, cite specific evidence from the prompt, and explain how the governing criterion applies. |`
                 : tq.normalizedFormat === 'multi_input'
                   ? `| dropdown1-Feedback1 | Diagnostic check: Verify how each part satisfies the governing rule in the stem and contrast any mismatched selection. |`
-                  : tq.choices.length >= 2
-                    ? tq.choices
-                        .map((c, ci) => {
-                          const isCorr =
-                            tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
-                            tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
-                          return `| Feedback${ci + 1} | ${
-                            isCorr
-                              ? `Correct — "${c.text}" directly satisfies the governing condition in the prompt.`
-                              : `Incorrect — "${c.text}" omits or contradicts a required condition in the prompt.`
-                          } |`;
-                        })
-                        .join('\n')
-                    : `| Correct_Feedback | Diagnostic check: Verify how the correct selection satisfies the governing condition and why distractors fail. |`;
+                  : tq.normalizedFormat === 'numeric_math'
+                    ? [
+                        `| Correct_Feedback | Worked steps: Substitute the given values from the prompt step-by-step with explicit units to arrive at ${tq.correctRaw || '1.0'}. |`,
+                        `| Incorrect_Feedback | Common error check: Verify unit conversions and round only at the final step rather than intermediate steps. |`,
+                      ].join('\n')
+                    : tq.normalizedFormat === 'short_text'
+                      ? `| Correct_Feedback | Target concept (${tq.correctRaw || 'target_term'}): Directly satisfies the prompt condition; near-miss contrast: distinguish from confusable sibling terms that omit or reverse a required condition. |`
+                      : tq.choices.length >= 2
+                        ? tq.choices
+                            .map((c, ci) => {
+                              const isCorr =
+                                tq.correctRaw.toLowerCase().includes(c.key.toLowerCase()) ||
+                                tq.correctRaw.toLowerCase() === `choice${ci + 1}`;
+                              return `| Feedback${ci + 1} | ${
+                                isCorr
+                                  ? `Correct — "${c.text}" directly satisfies the governing condition in the prompt.`
+                                  : `Incorrect — "${c.text}" omits or contradicts a required condition in the prompt.`
+                              } |`;
+                            })
+                            .join('\n')
+                        : `| Correct_Feedback | Diagnostic check: Verify how the correct selection satisfies the governing condition and why distractors fail. |`;
             qf.replacement = `${tkAnchor.lastTableRow}\n${appendedRows}`;
           } else {
             delete qf.replacement;
@@ -1028,34 +1294,80 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
         } else if (qf.check === 'S3') {
           const tq = tkAnchor.tq;
           if (tq && tq.normalizedFormat !== 'open_ended' && !tq.correctRaw.trim()) {
-            const firstChoiceKey =
-              tq.choices[0]?.key ||
-              (/^dropdown$/i.test(tq.customElementType)
-                ? 'dropdown1-Choice1'
-                : /^matching$/i.test(tq.customElementType)
-                  ? 'match1-Choice1'
-                  : 'Choice1');
-            const correctKeyName = /^dropdown$/i.test(tq.customElementType)
-              ? 'dropdown1-Correct'
-              : /^matching$/i.test(tq.customElementType)
-                ? 'match1-correct'
-                : 'Correct';
             const rawTblLines = tq.rawTableMarkdown.split('\n');
-            const firstChoiceRow =
-              rawTblLines.find((l) => /^\s*\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
-              tkAnchor.stemRow ||
-              tkAnchor.lastTableRow;
-            const s3RowAnchor =
-              !tkAnchor.hasExplicitFbRow && firstChoiceRow !== tkAnchor.lastTableRow
-                ? firstChoiceRow
-                : tkAnchor.lastTableRow;
-            qf.status = 'revise';
-            qf.quote = s3RowAnchor;
-            qf.replacement = `${s3RowAnchor}\n| ${correctKeyName} | ${firstChoiceKey} |`;
+            if (Array.isArray(tq.missingPartKeys) && tq.missingPartKeys.length > 0) {
+              const firstMissingPart = tq.missingPartKeys[0];
+              const missingChoiceRow =
+                rawTblLines.find((l) =>
+                  new RegExp(`^\\s*\\|\\s*${firstMissingPart.partPrefix}-Choice1\\s*\\|`, 'i').test(l),
+                ) ||
+                rawTblLines.find((l) => /^\s*\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+                tkAnchor.stemRow ||
+                tkAnchor.lastTableRow;
+              const s3PartAnchor =
+                !tkAnchor.hasExplicitFbRow && missingChoiceRow !== tkAnchor.lastTableRow
+                  ? missingChoiceRow
+                  : tkAnchor.lastTableRow;
+              const missingRows = tq.missingPartKeys
+                .map((mp) => `| ${mp.correctKeyName} | ${mp.defaultChoiceKey} |`)
+                .join('\n');
+              qf.status = 'revise';
+              qf.quote = s3PartAnchor;
+              qf.reason = `Multi-part OLI ${tq.customElementType} item omits ${tq.missingPartKeys.map((m) => m.correctKeyName).join(', ')}, preventing automated grading across all parts and blocking Ready.`;
+              qf.replacement = `${s3PartAnchor}\n${missingRows}`;
+            } else if (tq.choices.length === 0) {
+              const s3InputAnchor = tkAnchor.stemRow || tkAnchor.lastTableRow;
+              const defaultInputVal =
+                tq.normalizedFormat === 'numeric_math'
+                  ? '1.0 (Round to 2 decimal places; grading tolerance ±2%)'
+                  : 'target_term (Accepted variants: case-insensitive & minor inflection/hyphen variants)';
+              qf.status = 'revise';
+              qf.quote = s3InputAnchor;
+              qf.replacement = `${s3InputAnchor}\n| Correct | ${defaultInputVal} |`;
+            } else {
+              const firstChoiceKey =
+                tq.choices[0]?.key ||
+                (/^dropdown$/i.test(tq.customElementType)
+                  ? 'dropdown1-Choice1'
+                  : /^matching$/i.test(tq.customElementType)
+                    ? 'match1-Choice1'
+                    : 'Choice1');
+              const correctKeyName = /^dropdown$/i.test(tq.customElementType)
+                ? 'dropdown1-Correct'
+                : /^matching$/i.test(tq.customElementType)
+                  ? 'match1-correct'
+                  : 'Correct';
+              const firstChoiceRow =
+                rawTblLines.find((l) => /^\s*\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+                tkAnchor.stemRow ||
+                tkAnchor.lastTableRow;
+              const s3RowAnchor =
+                !tkAnchor.hasExplicitFbRow && firstChoiceRow !== tkAnchor.lastTableRow
+                  ? firstChoiceRow
+                  : tkAnchor.lastTableRow;
+              qf.status = 'revise';
+              qf.quote = s3RowAnchor;
+              qf.replacement = `${s3RowAnchor}\n| ${correctKeyName} | ${firstChoiceKey} |`;
+            }
           } else if (qf.quote && !docMarkdown.includes(qf.quote)) {
             qf.quote = tkAnchor.hasExplicitFbRow ? tkAnchor.fbRow : tkAnchor.lastTableRow;
             delete qf.replacement;
           }
+        } else if ((qf.check === 'NUM-02' || qf.check === 'TXT-03') && tkAnchor.corrRow) {
+          qf.quote = tkAnchor.corrRow;
+          qf.replacement =
+            qf.check === 'NUM-02'
+              ? tkAnchor.corrRow.replace(
+                  /\|\s*$/,
+                  '(Round to 2 decimal places; grading tolerance ±2%) |',
+                )
+              : tkAnchor.corrRow.replace(
+                  /\|\s*$/,
+                  '(Accepted variants: case-insensitive & minor inflection/hyphen variants) |',
+                );
+        } else if ((qf.check === 'NUM-02' || qf.check === 'TXT-03') && !tkAnchor.corrRow) {
+          delete qf.quote;
+          delete qf.replacement;
         } else if (qf.check === 'OE-03' && tkAnchor.stemRow) {
           qf.quote = tkAnchor.stemRow;
         } else if (qf.check === 'CATA-01' && qf.quote === tkAnchor.headerRow) {
@@ -1107,6 +1419,10 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
     setMet.push('S1');
   } else {
     const s1Anchor = docMarkdown.trim().split('\n')[0];
+    const s1StartsItemDirectly =
+      /^(?:#{2,4}\s*(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise)\s*\d|\*\*\s*(?:Q(?:uestion)?|Item|Problem|Prompt|Exercise)\s*\d|\d+[.)]\s|\|\s*CustomElement\s*\|)/i.test(
+        s1Anchor,
+      );
     setFindings.push({
       check: 'S1',
       status: 'revise',
@@ -1114,7 +1430,9 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
       principle: 'S1 · Identifiable assessment purpose & stakes',
       reason:
         'State whether this assessment is diagnostic, ungraded formative practice, or a summative mastery check so feedback timing and retry policies are interpretable (AS-01, LLSS3 s.15).',
-      replacement: `${s1Anchor}\n\nPurpose: Low-stakes formative practice quiz with immediate diagnostic feedback.`,
+      replacement: s1StartsItemDirectly
+        ? `Purpose: Low-stakes formative practice quiz with immediate diagnostic feedback.\n\n${s1Anchor}`
+        : `${s1Anchor}\n\nPurpose: Low-stakes formative practice quiz with immediate diagnostic feedback.`,
     });
   }
 
@@ -1398,6 +1716,20 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       chunk,
     );
 
+  const hasTfSignals = isTrueFalseItemChunk(chunk);
+  const inferredTfKey =
+    /\bFalse\s*\(\s*(?:Correct|Right!?)\s*\)|\bFalse\s+is\s+correct\b|(?:^|\n)\s*\*{0,2}(?:Feedback|Explanation|Rationale)\*{0,2}\s*:\s*False\b/im.test(
+      chunk,
+    )
+      ? 'False'
+      : 'True';
+  const unkeyedMcqCandidateLine =
+    (hasTfSignals &&
+      optionLines.length === 2 &&
+      optionLines.find((l) => new RegExp(`\\b${inferredTfKey}\\b`, 'i').test(l))) ||
+    optionLines.find((l) => !/\b(?:all|none)\s+of\s+the\s+above\b/i.test(l)) ||
+    optionLines[0];
+
   if (swapsKli) {
     const optSwapBlock = chunk.match(
       /^[-*]\s*B[.:)]\s*Skill\s*\*\s*\n[-*]\s*C[.:)]\s*Principle\b[^\n]*/im,
@@ -1444,14 +1776,42 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
       });
     }
   } else if (!keyLine && !resolvedKeyLetter && !resolvedTfKey) {
+    let s3Quote = fallbackQuote;
+    let s3Replacement;
+    if (isTfItem) {
+      const tfLines = extractTrueFalseChoiceLines(chunk);
+      if (tfLines.length >= 2) {
+        const targetTfLine =
+          tfLines.find((l) => new RegExp(`\\b${inferredTfKey}\\b`, 'i').test(l)) || tfLines[0];
+        s3Quote = targetTfLine;
+        s3Replacement = `${targetTfLine} *`;
+      } else {
+        const tfStemLines = chunk
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(
+            (l) =>
+              l &&
+              !/^#{1,6}\s+/.test(l) &&
+              !/^\*{0,2}(?:Feedback|Hint|Grading|Scoring)\b/i.test(l),
+          );
+        const tfStemAnchor = tfStemLines[tfStemLines.length - 1] || fallbackQuote;
+        s3Quote = tfStemAnchor;
+        s3Replacement = `${tfStemAnchor}\n\nAnswer: ${inferredTfKey}`;
+      }
+    } else if (unkeyedMcqCandidateLine) {
+      s3Quote = unkeyedMcqCandidateLine;
+      s3Replacement = `${unkeyedMcqCandidateLine} *`;
+    }
     qFindings.push({
       check: 'S3',
       status: 'unverified',
-      quote: fallbackQuote,
+      quote: s3Quote,
       principle: 'S3 · Answer key required [Ready Gate Blocker]',
       reason: isTfItem
         ? 'No True/False answer key is marked (* or Answer: True/False). Unkeyed items stay unverified (0 pts) and hold Ready.'
         : 'No correct option is marked (* or Answer: X). Unkeyed items stay unverified (0 pts) and hold Ready.',
+      ...(s3Replacement ? { replacement: s3Replacement } : {}),
     });
   } else {
     qMet.push('S3');
@@ -1604,7 +1964,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
     let dynamicFbReplacement =
       'Feedback:\n- Correct key: Explains why verifying rubric alignment, text accuracy, and task tone protects feedback validity.\n- Distractors: Explains which essential check is omitted when checking only one dimension in isolation.';
     if (!isSampleRubricFb && optionLines.length >= 2) {
-      const effectiveKey = keyLine || optionLines[0];
+      const effectiveKey = keyLine || unkeyedMcqCandidateLine || optionLines[0];
       const otherOpts = optionLines.filter((l) => l !== effectiveKey);
       dynamicFbReplacement = [
         'Feedback:',
@@ -1615,7 +1975,7 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
         ),
       ].join('\n');
     } else if (!isSampleRubricFb && isTfItem) {
-      const tfEffective = resolvedTfKey || 'True';
+      const tfEffective = resolvedTfKey || inferredTfKey;
       const tfOther = tfEffective === 'False' ? 'True' : 'False';
       dynamicFbReplacement = [
         'Feedback:',
@@ -1732,9 +2092,7 @@ function evaluateCataChunk(chunk, fallbackQuote, role, qMet, qFindings, inferred
   }
 
   if (role === 'formative') {
-    const mtfConverted = hasCataKey
-      ? convertMarkdownCataChunkToMtf(chunk, inferredLoTag)
-      : null;
+    const mtfConverted = convertMarkdownCataChunkToMtf(chunk, inferredLoTag);
     qFindings.push({
       check: 'CATA-01',
       status: 'revise',
@@ -2214,13 +2572,23 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
   const hasCircularAdjectives = /\b(?:excellent|good|fair)\s+(?:statistical\s+)?insight\b/i.test(chunk);
 
   if (!hasRubric) {
+    const s3OeAnchor = placeholderScoringLine || lastPromptLine;
+    const defaultOeRubricBlock = [
+      '**Analytic Scoring Rubric:**',
+      '- **Full Credit (2 pts):** States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies.',
+      '- **Partial Credit (1 pt):** Identifies a relevant concept OR cites prompt evidence, but leaves the causal/analytic link incomplete.',
+      '- **Needs Revision (0 pts):** Restates prompt surface wording without inspectable domain evidence or justification.',
+    ].join('\n');
     qFindings.push(
       {
         check: 'S3',
         status: 'unverified',
-        quote: placeholderScoringLine || lastPromptLine,
+        quote: s3OeAnchor,
         principle: 'S3 · Missing open-ended scoring rubric [Ready Gate Blocker]',
         reason: 'Open-ended prompt supplies no evaluation criteria or scoring anchor. Unrubriced open tasks stay unverified (0 pts) and block Ready.',
+        replacement: placeholderScoringLine
+          ? defaultOeRubricBlock
+          : `${s3OeAnchor}\n\n${defaultOeRubricBlock}`,
       },
       { check: 'OE-06', status: 'unverified', reason: 'Missing rubric.' },
       { check: 'OE-07', status: 'unverified', reason: 'Missing rubric.' },
@@ -2887,26 +3255,50 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
             reason: 'Open-ended Notebook prompt without closed option key.',
           });
         } else if (!String(actTokamak.correctRaw || '').trim()) {
-          const firstChoiceRow =
-            tblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
-            tblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
-            tblLines[0];
-          const corrRow = /^dropdown/i.test(actTokamak.customElementType)
-            ? `| dropdown1-Correct | ${actTokamak.choices[0]?.key || 'dropdown1-Choice1'} |`
-            : /^match/i.test(actTokamak.customElementType)
-              ? `| match1-correct | ${actTokamak.choices[0]?.key || 'match1-Choice1'} |`
-              : actTokamak.choices.length > 0
-                ? `| Correct | ${actTokamak.choices[0].key} |`
-                : '| Correct | 1 |';
-          pFindings.push({
-            check: 'P5',
-            status: 'revise',
-            quote: firstChoiceRow,
-            principle: 'P5 · Embedded formative prompt & option craft',
-            reason:
-              'Embedded OLI formative item omits a `| Correct |` answer-key row, preventing automated formative evaluation in Torus (AS-02, CP-06).',
-            replacement: `${firstChoiceRow}\n${corrRow}`,
-          });
+          if (Array.isArray(actTokamak.missingPartKeys) && actTokamak.missingPartKeys.length > 0) {
+            const mp0 = actTokamak.missingPartKeys[0];
+            const partChoiceRow =
+              tblLines.find((l) =>
+                new RegExp(`^\\|\\s*${mp0.partPrefix}-Choice1\\s*\\|`, 'i').test(l),
+              ) ||
+              tblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+              tblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
+              tblLines[0];
+            const missingCorrRows = actTokamak.missingPartKeys
+              .map((mp) => `| ${mp.correctKeyName} | ${mp.defaultChoiceKey} |`)
+              .join('\n');
+            pFindings.push({
+              check: 'P5',
+              status: 'revise',
+              quote: partChoiceRow,
+              principle: 'P5 · Embedded formative prompt & option craft',
+              reason: `Embedded OLI ${actTokamak.customElementType} formative check omits ${actTokamak.missingPartKeys.map((m) => m.correctKeyName).join(', ')}, preventing automated formative evaluation across all parts (AS-02, CP-06).`,
+              replacement: `${partChoiceRow}\n${missingCorrRows}`,
+            });
+          } else {
+            const firstChoiceRow =
+              tblLines.find((l) => /^\|\s*(?:(?:dropdown|match)\d+-)?Choice1\s*\|/i.test(l)) ||
+              tblLines.find((l) => /^\|\s*Stem\s*\|/i.test(l)) ||
+              tblLines[0];
+            const corrRow = /^dropdown/i.test(actTokamak.customElementType)
+              ? `| dropdown1-Correct | ${actTokamak.choices[0]?.key || 'dropdown1-Choice1'} |`
+              : /^match/i.test(actTokamak.customElementType)
+                ? `| match1-correct | ${actTokamak.choices[0]?.key || 'match1-Choice1'} |`
+                : actTokamak.choices.length > 0
+                  ? `| Correct | ${actTokamak.choices[0].key} |`
+                  : actTokamak.normalizedFormat === 'short_text'
+                    ? '| Correct | target_term |'
+                    : '| Correct | 1.0 |';
+            pFindings.push({
+              check: 'P5',
+              status: 'revise',
+              quote: firstChoiceRow,
+              principle: 'P5 · Embedded formative prompt & option craft',
+              reason:
+                'Embedded OLI formative item omits a `| Correct |` answer-key row, preventing automated formative evaluation in Torus (AS-02, CP-06).',
+              replacement: `${firstChoiceRow}\n${corrRow}`,
+            });
+          }
         } else {
           pMet.push('P5');
         }
@@ -2990,6 +3382,10 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
         !/^(?:TBD|None|Varies)$/i.test(inlineAnsValue) &&
         inlineAnsValue.split(/\s+/).length <= 6;
       const hasInlineBlankCue = /_{3,}|\bFill[- ]in[- ]the[- ]blank\b/i.test(body);
+      const inferredInlineTf =
+        /\bFalse\s*\(\s*(?:Correct|Right!?)\s*\)|\bFalse\s+is\s+correct\b/i.test(body)
+          ? 'False'
+          : 'True';
 
       const dynamicInlineFb =
         inlineOpts.length >= 2 && inlineKey
@@ -3003,14 +3399,14 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
               .join(' ')
           : isTfInline
             ? (() => {
-                const tfRight = inlineTfKey || 'True';
+                const tfRight = inlineTfKey || inferredInlineTf;
                 const tfWrong = tfRight === 'True' ? 'False' : 'True';
                 return `Feedback: **${tfRight} (Correct):** Evaluates the statement accurately against the governing condition taught in this section. **${tfWrong} (Incorrect):** Reverses or overlooks the governing condition taught in this section.`;
               })()
             : isNumericInlineKey
               ? `Feedback: **Worked Setup (${inlineAnsValue}):** Substitute the given quantities from the prompt step-by-step with explicit units to arrive at **${inlineAnsValue}**, and verify unit conversions before rounding.`
               : isShortTextInlineKey || hasInlineBlankCue
-                ? `Feedback: **Target Concept (${inlineAnsValue || 'target term'}):** Directly satisfies the governing condition taught in this section. **Near-miss contrast:** Distinguish *${inlineAnsValue || 'the target term'}* from confusable terms that omit or reverse a required condition.`
+                ? `Feedback: **Target Concept (${inlineAnsValue || 'target_term'}):** Directly satisfies the governing condition taught in this section. **Near-miss contrast:** Distinguish *${inlineAnsValue || 'target_term'}* from confusable terms that omit or reverse a required condition.`
                 : 'Feedback: Explain why the correct choice satisfies the governing mechanism and why each distractor fails.';
       const defaultSelfCheckCriteria =
         'Self-Check Criteria: Verify your response (1) names the governing concept or process from this section, (2) cites specific evidence from the scenario, and (3) explains how changing the key condition changes the outcome.';
@@ -3076,8 +3472,13 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
       }
 
       // P5: Embedded formative prompt & option craft
-      const hasMcqOptions =
-        inlineOpts.length >= 2 || isTfInline || /\|\s*\*\*Choice\s+A\*\*/i.test(body);
+      const hasClosedInlineKeyedFormat =
+        inlineOpts.length >= 2 ||
+        isTfInline ||
+        isNumericInlineKey ||
+        isShortTextInlineKey ||
+        hasInlineBlankCue ||
+        /\|\s*\*\*Choice\s+A\*\*/i.test(body);
       if (flawedAboveOpt) {
         const isNota = flawedAboveOpt === noneAboveOpt && !allAboveOpt;
         pFindings.push({
@@ -3100,7 +3501,64 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
             'Inline formative check lists multiple-choice options without marking a single defensible answer key (`*` or `Answer: X`), preventing automated formative verification (AS-02, CP-06).',
           replacement: `${inlineOpts[0].trim()} *`,
         });
-      } else if (hasMcqOptions) {
+      } else if (isTfInline && !inlineTfKey) {
+        const tfInlineOpts = extractTrueFalseChoiceLines(body);
+        const nonHeaderStemLines = body
+          .split('\n')
+          .slice(1)
+          .map((l) => l.trim())
+          .filter(
+            (l) =>
+              l &&
+              !/^#{1,6}\s+/.test(l) &&
+              !/^\*{0,2}(?:Feedback|Hint|Grading|Scoring|Self-Check)\b/i.test(l),
+          );
+        const tfInlineAnchor =
+          tfInlineOpts.length >= 2
+            ? tfInlineOpts.find((l) => new RegExp(`\\b${inferredInlineTf}\\b`, 'i').test(l)) ||
+              tfInlineOpts[0]
+            : nonHeaderStemLines[nonHeaderStemLines.length - 1] || body.split('\n')[0].trim();
+        const tfInlineRep =
+          tfInlineOpts.length >= 2
+            ? `${tfInlineAnchor.trim()} *`
+            : `${tfInlineAnchor.trim()}\n\nAnswer: ${inferredInlineTf}`;
+        pFindings.push({
+          check: 'P5',
+          status: 'revise',
+          quote: tfInlineAnchor.trim(),
+          principle: 'P5 · Embedded formative prompt & option craft',
+          reason:
+            'Inline True/False formative check omits an explicit answer key (`*` or `Answer: True/False`), preventing automated formative verification (AS-02, CP-06).',
+          replacement: tfInlineRep,
+        });
+      } else if (hasInlineBlankCue && !inlineAnsValue) {
+        const blankStemLine =
+          body
+            .split('\n')
+            .slice(1)
+            .map((l) => l.trim())
+            .find((l) => /_{3,}|\bFill[- ]in[- ]the[- ]blank\b/i.test(l)) ||
+          body
+            .split('\n')
+            .slice(1)
+            .map((l) => l.trim())
+            .find(
+              (l) =>
+                l &&
+                !/^#{1,6}\s+/.test(l) &&
+                !/^\*{0,2}(?:Feedback|Hint|Grading|Scoring|Self-Check)\b/i.test(l),
+            ) ||
+          body.split('\n')[0].trim();
+        pFindings.push({
+          check: 'P5',
+          status: 'revise',
+          quote: blankStemLine,
+          principle: 'P5 · Embedded formative prompt & option craft',
+          reason:
+            'Inline fill-in-the-blank formative check omits an explicit `Answer:` key, preventing automated formative evaluation (AS-02, CP-06).',
+          replacement: `${blankStemLine}\n\nAnswer: target_term`,
+        });
+      } else if (hasClosedInlineKeyedFormat) {
         pMet.push('P5');
       } else {
         pFindings.push({
@@ -3312,7 +3770,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.8.8 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.9.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -3327,7 +3785,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
 }
 
 /**
- * Track 4 (`full_module`) Deterministic Analyzer (Rubric v0.5.0 · ADR-0011):
+ * Track 4 (`full_module`) Deterministic Analyzer (Rubric v0.9.0 · ADR-0011):
  * Audits the complete Backward-Design / Constructive-Alignment package:
  *   - Module Objectives (`O1–O7`, 14 pts) + 4-way LO/KC segmentation + KLI KC candidates
  *   - Triadic Alignment (`A1–A5`, 16 pts — catching recall-practice vs. synthesis-quiz "bait-and-switch")
@@ -3341,9 +3799,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
   const combinedText = `${linkedLoMarkdown}\n${docMarkdown}`;
 
   // 1. Separate Optional Checkpoint / Summative Quiz slice from Lesson + Inline Practice slice (P0-2)
-  const quizSplitRe =
-    /\n(?=#{1,4}\s*[^\n]*\b(?:Checkpoint\s+(?:Quiz|Assessment|Questions)|Module\s+\d*\s*(?:Checkpoint|Quiz|Assessment|Exam|Post-Test)|End-of-Module\s+(?:Graded\s+)?(?:Quiz|Assessment|Exam)|Summative\s+(?:Quiz|Assessment|Exam|Check)|Graded\s+(?:Quiz|Assessment|Checkpoint|Exam)|(?:Final|Proctored|Licensing|Credentialing|Mastery)\s+(?:Exam|Quiz|Assessment|Check)|Post-(?:Assessment|Test|Quiz)|Exit\s+Ticket|Quiz\s+Questions)\b)/i;
-  const quizHeadingMatch = quizSplitRe.exec(docMarkdown);
+  const quizHeadingMatch = FULL_MODULE_QUIZ_SPLIT_RE.exec(docMarkdown);
 
   let lessonAndPracticeSlice = quizHeadingMatch
     ? docMarkdown.slice(0, quizHeadingMatch.index).trim()
@@ -3434,18 +3890,40 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
       const setMet = [...rawSet.met];
       const setFindings = [...rawSet.findings];
 
-      // Single-root-issue orphan-LO check on S2 when checkpoint quiz is present
+      // Structural orphan-LO check on S2: verify checkpoint quiz samples all stated non-foundational Module LOs
       const orphanLoLine = quizSlice.match(/^Scope\s+Note:[^\n]*omitted[^\n]*/im)?.[0];
-      if (orphanLoLine) {
+      const statedModuleLoTags = Array.from(
+        new Set(
+          (loSlice.match(/\bLO[-_\s]?(\d+)\b/gi) || [])
+            .map((t) => t.toUpperCase().replace(/[\s_-]+/g, ''))
+            .filter((t) => t !== 'LO0'),
+        ),
+      );
+      const allQuestionsExplicitlyTagged =
+        questions.length > 0 && questions.every((q) => Boolean(q.loTag));
+      const coveredQuizLoTags = new Set(
+        questions.map((q) => String(q.loTag || '').replace(/[A-Z]$/i, '')),
+      );
+      const uncoveredModuleLos =
+        statedModuleLoTags.length >= 2 && allQuestionsExplicitlyTagged
+          ? statedModuleLoTags.filter((lo) => !coveredQuizLoTags.has(lo))
+          : [];
+
+      if (orphanLoLine || uncoveredModuleLos.length > 0) {
         const s2Idx = setMet.indexOf('S2');
         if (s2Idx !== -1) setMet.splice(s2Idx, 1);
+        const s2Quote = orphanLoLine
+          ? orphanLoLine.trim()
+          : quizSlice.trim().split('\n')[0].trim();
         setFindings.push({
           check: 'S2',
           status: 'revise',
-          quote: orphanLoLine.trim(),
+          quote: s2Quote,
           principle: 'S2 · Sufficient domain sampling across Module LOs',
           reason:
-            'Checkpoint quiz omits a stated Module LO ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).',
+            uncoveredModuleLos.length > 0
+              ? `Checkpoint quiz items cover only ${Array.from(coveredQuizLoTags).join(', ')} and omit stated Module objective(s) ${uncoveredModuleLos.join(', ')} ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).`
+              : 'Checkpoint quiz omits a stated Module LO ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).',
         });
       }
 
@@ -3616,7 +4094,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.8.8 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v0.9.0 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -3828,6 +4306,7 @@ export function foldCoResolvedFindings(builtFindings = []) {
       if (cand.id === primary.id || absorbedIds.has(cand.id)) continue;
       if (predicate(cand)) {
         absorbedIds.add(cand.id);
+        if (cand.isBlocker) primary.isBlocker = true;
         primary.linkedChecks.push({
           id: cand.id,
           check: cand.check,
@@ -3904,7 +4383,7 @@ export function foldCoResolvedFindings(builtFindings = []) {
               !c.replacement &&
               (!c.quote || c.quote === f.quote || Boolean(f.quote && f.quote.includes(c.quote)))) ||
               (replacesWholeCataBlock &&
-                /^(?:CATA-0[234]|FB-C1)$/.test(c.check) &&
+                /^(?:CATA-0[234]|FB-C1|S3)$/.test(c.check) &&
                 (!c.quote || Boolean(f.quote && f.quote.includes(c.quote)))))) ||
           (suppliesLoTag &&
             c.check === 'C1' &&

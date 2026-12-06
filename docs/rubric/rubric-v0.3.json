@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "rubric_version": "0.8.8",
-  "updated_at": "2026-12-03",
+  "rubric_version": "0.9.0",
+  "updated_at": "2026-12-05",
   "credit_rule": {
     "document_checks": "proportional_unit_credit",
     "formula": "points_earned = points_available * (units_meeting / units_applicable)",

@@ -181,6 +181,10 @@ const FORMAT_ALIAS_MAP                                   = {
   symbolic_math: 'numeric_math',
   formula: 'numeric_math',
   short_text: 'short_text',
+  input: 'short_text',
+  oli_input: 'short_text',
+  short_input: 'short_text',
+  text_input: 'short_text',
   fill_in_the_blank: 'short_text',
   fill_in_the_blanks: 'short_text',
   fill_in_blank: 'short_text',
@@ -2276,6 +2280,11 @@ export function formatFixBriefMarkdown(params
                                                                    
                      
                            
+                       
+                           
+                             
+     
+                           
                              
                 
                            
@@ -2302,7 +2311,7 @@ export function parseOliTokamakQuestions(docMarkdown        )                   
       idx += 1;
     }
 
-    if (/^youtube$/i.test(elemType)) {
+    if (/^(?:youtube|video|audio|image|webpage|iframe)$/i.test(elemType)) {
       continue;
     }
 
@@ -2330,6 +2339,16 @@ export function parseOliTokamakQuestions(docMarkdown        )                   
     } catch {
       mappedFormat = 'mcq';
     }
+    if (/^(?:oli_)?input$/i.test(elemType)) {
+      const rawCorrForType = (kv['correct'] || '').trim();
+      const stemForType = kv['stem'] || '';
+      const isQuantitativeInput =
+        /^[-+]?\d+(?:\.\d+)?(?:\s*[A-Za-z%/°±+\-]+)?$/.test(rawCorrForType) ||
+        /\b(?:calculate|compute|how\s+many|round(?:\s+to)?|decimal\s+places?|significant\s+figures?|percentage|probability|mean|median|variance|residual|slope|value\s+of|dosage|mg|ml|kg|mmhg)\b|[=+\-*/^]\s*\d/i.test(
+          stemForType,
+        );
+      mappedFormat = isQuantitativeInput ? 'numeric_math' : 'short_text';
+    }
 
     const choices                                                          = [];
     for (const [k, v] of orderedPairs) {
@@ -2349,6 +2368,63 @@ export function parseOliTokamakQuestions(docMarkdown        )                   
       }
     }
 
+    const partPrefixSet = new Set        ();
+    const stemVal = kv['stem'] || '';
+    for (const sm of stemVal.matchAll(/\[((?:dropdown|match)\d+)\]/gi)) {
+      partPrefixSet.add(sm[1].toLowerCase());
+    }
+    for (const [k] of orderedPairs) {
+      const pm = /^((?:dropdown|match)\d+)-/i.exec(k);
+      if (pm) partPrefixSet.add(pm[1].toLowerCase());
+    }
+    if (partPrefixSet.size === 0 && /^(?:dropdown|matching)$/i.test(elemType)) {
+      partPrefixSet.add(/^dropdown$/i.test(elemType) ? 'dropdown1' : 'match1');
+    }
+
+    const sortedPartPrefixes = Array.from(partPrefixSet).sort((a, b) => {
+      const na = Number(/\d+/.exec(a)?.[0] || '1');
+      const nb = Number(/\d+/.exec(b)?.[0] || '1');
+      return na - nb || a.localeCompare(b);
+    });
+
+    const missingPartKeys         
+                         
+                             
+                               
+       = [];
+    let resolvedCorrectRaw = '';
+
+    if (sortedPartPrefixes.length > 0) {
+      const presentParts           = [];
+      for (const p of sortedPartPrefixes) {
+        const partCorr = (
+          kv[`${p}-correct`] ||
+          (sortedPartPrefixes.length === 1 ? kv['correct'] : '') ||
+          ''
+        ).trim();
+        if (!partCorr) {
+          const defaultChoice =
+            choices.find((c) => c.key.toLowerCase().startsWith(`${p}-choice`))?.key ||
+            `${p}-Choice1`;
+          missingPartKeys.push({
+            partPrefix: p,
+            correctKeyName: p.startsWith('dropdown') ? `${p}-Correct` : `${p}-correct`,
+            defaultChoiceKey: defaultChoice,
+          });
+        } else {
+          presentParts.push(sortedPartPrefixes.length === 1 ? partCorr : `${p}=${partCorr}`);
+        }
+      }
+      resolvedCorrectRaw = missingPartKeys.length > 0 ? '' : presentParts.join('; ');
+    } else {
+      resolvedCorrectRaw = (
+        kv['correct'] ||
+        kv['dropdown1-correct'] ||
+        kv['match1-correct'] ||
+        ''
+      ).trim();
+    }
+
     const rawPurpose = (kv['purpose'] || 'formative').toLowerCase();
     const purpose                            = rawPurpose.includes('summative')
       ? 'summative'
@@ -2361,9 +2437,10 @@ export function parseOliTokamakQuestions(docMarkdown        )                   
       normalizedFormat: mappedFormat,
       purpose,
       loText: kv['lo'] || '',
-      stem: kv['stem'] || '',
+      stem: stemVal,
       choices,
-      correctRaw: kv['correct'] || kv['dropdown1-correct'] || kv['match1-correct'] || '',
+      correctRaw: resolvedCorrectRaw,
+      ...(missingPartKeys.length > 0 ? { missingPartKeys } : {}),
       correctFeedback: kv['correct_feedback'] || undefined,
       incorrectFeedback: kv['incorrect_feedback'] || undefined,
       hint: kv['hint1'] || kv['dropdown1-hint1'] || kv['match1-hint1'] || undefined,

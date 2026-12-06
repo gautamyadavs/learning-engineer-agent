@@ -1,10 +1,10 @@
-# Learning Engineer (LE) Agent — Protected Pilot Studio & Rubric `v0.8.0`
+# Learning Engineer (LE) Agent — Protected Pilot Studio & Rubric `v0.9.0`
 
 **Live Protected Pilot Studio:** [https://gautamyadavs.github.io/learning-engineer-agent/](https://gautamyadavs.github.io/learning-engineer-agent/)
 
-Password-protected, WCAG 2.2 AA accessible learning-engineering annotation studio, canonical 100-point rubric specification (`v0.8.0` — all 4 tracks calibrated + unscored upstream Design Goals `DG-01..04` = 114 checks), Grammarly-inspired **Pedagogical Goals & Audience** calibration (`K–5`, `6–12`, `Undergrad`, `Grad/Clinical`, `Workforce L&D` + live readability & active-time strip), **Pedagogical Steer Chips** + **Inline Highlight Quick-Popover**, **All-4-Track KLI Knowledge Components (`KCs`)** + **PSLC DataShop `KC–LO Q-Matrix` CSV** exporter, native **CMU OLI Tokamak `| CustomElement | ... |`** authoring table parser + full `CATA → Dropdown` Yes/No MTF conversion + **Torus `3F + 3S`** coverage advisory, **20-fix shared pilot credit cap** with `\$0` personal RAM-only API key unlock, 1-click **Export Fix Brief**, and dual-source Prior Knowledge Audit (`PK-1`) with item **`Delete`** exclusion.
+Password-protected, WCAG 2.2 AA accessible learning-engineering annotation studio, canonical 100-point rubric specification (`v0.9.0` — all 4 tracks calibrated + unscored upstream Design Goals `DG-01..04` = 114 checks), Grammarly-inspired **Pedagogical Goals & Audience** calibration (`K–5`, `6–12`, `Undergrad`, `Grad/Clinical`, `Workforce L&D` + live readability & active-time strip), **Pedagogical Steer Chips** + **Inline Highlight Quick-Popover**, **All-4-Track KLI Knowledge Components (`KCs`)** + **PSLC DataShop `KC–LO Q-Matrix` CSV** exporter, native **CMU OLI Tokamak `| CustomElement | ... |`** authoring table parser (`MCQ`, `CATA`, `Dropdown`, `Matching`, `Input`, `Notebook`, `Ordering`) + full `CATA → Dropdown` Yes/No MTF conversion + **Torus `3F + 3S`** coverage advisory across Tracks 2–4, **20-fix shared pilot credit cap** with `\$0` personal RAM-only API key unlock, 1-click **Export Fix Brief**, and dual-source Prior Knowledge Audit (`PK-1`) with item **`Delete`** exclusion.
 
-## Supported Evaluation Tracks (`v0.8.0` — All 4 Tracks Live)
+## Supported Evaluation Tracks (`v0.9.0` — All 4 Tracks Live)
 
 | Track | ID | Budget (`/100`) | Status |
 | --- | --- | --- | --- |

@@ -25,7 +25,11 @@ import {
 } from './scorer.ts';
 import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
-import { docxXmlToCleanMarkdown, htmlToCleanMarkdown } from '../../../web/docx-loader.js';
+import {
+  docxXmlToCleanMarkdown,
+  htmlToCleanMarkdown,
+  shouldConvertPastedHtmlToMarkdown,
+} from '../../../web/docx-loader.js';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
 import {
   normalizeModelReviewPayload,
@@ -56,7 +60,20 @@ import {
   stripWorksheetMetadataLinesForQuiz,
   buildExportableDocumentMarkdown,
   resolveGeneratedFixReplacement,
+  locateMarkdownCataBlock,
+  countInspectableAssessmentItems,
+  collectTorusCoverageItems,
 } from '../../../web/heuristic-analyzer.js';
+import {
+  isActiveFinding,
+  getPostAnchorSeparatorLength,
+  isPurePostAnchorAppend,
+  areFindingsMutuallyCombinableOnSameRange,
+  buildMergedAcceptedSpliceGroups,
+  reanchorFindingsList,
+  stageAllAvailableFixes,
+  applyAcceptedFixesTransition,
+} from '../../../web/studio-state.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rubricPath = resolve(__dirname, '../../../docs/rubric/rubric-v0.3.json');
@@ -64,7 +81,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.8.8');
+    assert.equal(rubric.rubric_version, '0.9.0');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -3498,7 +3515,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.8\.8/);
+    assert.match(normTrack3.summary, /Rubric v0\.9\.0/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3869,17 +3886,21 @@ Feedback:
     const workerText = readFileSync(resolve(__dirname, '../../../proxy/cloudflare-worker.js'), 'utf8');
     const aiServiceText = readFileSync(resolve(__dirname, '../../../web/ai-service.js'), 'utf8');
     const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const studioStateText = readFileSync(
+      resolve(__dirname, '../../../web/studio-state.js'),
+      'utf8',
+    );
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.8.8'") &&
+      workerText.includes("rubricVersion: '0.9.0'") &&
         !workerText.includes('0.7.1') &&
         workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
         aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.8.8 single-line Tokamak & multi-format repair rules',
+      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.9.0 single-line Tokamak & multi-format repair rules',
     );
 
-    // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js & styles.css
+    // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js, web/studio-state.js & styles.css
     assert.ok(
       appJsText.includes('annotated-code-block') && stylesText.includes('.annotated-code-block'),
       'P1-1: renderMarkdownBlocksToHtml & styles.css must render fenced code blocks cleanly',
@@ -3894,8 +3915,8 @@ Feedback:
       'P1-3: ingestUploadedFile must route OLI Tokamak, Ordering & Fill-in-the-Blank files to Assessment / Quiz',
     );
     assert.ok(
-      appJsText.includes("if (!f.range && f.decision === 'accepted') f.decision = 'pending'") ||
-        appJsText.includes("else if (f.decision === 'accepted') {\n      f.decision = 'pending';"),
+      studioStateText.includes("else if (f.decision === 'accepted') {\n      f.decision = 'pending';") &&
+        appJsText.includes('reanchorFindingsList(state.findings, markdown)'),
       'P1-4: reanchorFindingsForMarkdown must clear zombie accepted state when quote is deleted',
     );
     assert.ok(
@@ -5361,12 +5382,17 @@ D. Wind`;
       assert.ok(!dgFix.replacement.includes('> **Revision Note'), `${dgId} must not emit generic Revision Note`);
     }
 
-    // 4. Static checks for P1-3, P1-4, P2-1, P2-2 in web/app.js & styles.css
+    // 4. Static checks for P1-3, P1-4, P2-1, P2-2 in web/app.js, web/studio-state.js & styles.css
     const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const studioStateText = readFileSync(
+      resolve(__dirname, '../../../web/studio-state.js'),
+      'utf8',
+    );
     const cssText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      appJsText.includes('function buildMergedAcceptedSpliceGroups') &&
+      studioStateText.includes('export function buildMergedAcceptedSpliceGroups') &&
+        appJsText.includes('buildMergedAcceptedSpliceGroups(v.markdown, accepted)') &&
         appJsText.includes('[Staged ${acceptedItems.length} Combined Fixes ✓]'),
       'P1-4: #modal-diff, Apply, and Annotated View must share merged splice groups',
     );
@@ -5843,12 +5869,14 @@ Feedback: **A (Correct):** 9 / (9 + 90) = 9.09%. **B (Incorrect):** Omits true p
     assert.match(convertedHtml, /^- \[x\] Option A/m);
     assert.match(convertedHtml, /^- \[ \] Option B/m);
 
-    // 4. Static guards for P1-1, P1-5, P2-1 & version consistency in web/app.js
+    // 4. Static guards for P1-1, P1-5, P2-1 & version consistency in web/app.js + web/studio-state.js
     const appJs = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const studioStateJs = readFileSync(resolve(__dirname, '../../../web/studio-state.js'), 'utf8');
     assert.ok(
-      appJs.includes('let stagedAiFixes = countUnchargedStagedAiFixes();') &&
-        appJs.includes('if (!f.userEdited && !f.quotaPreCharged) stagedAiFixes += 1;'),
-      'P1-5: btnStageAllFixes must exclude quotaPreCharged Write Fix cards from stagedAiFixes count!',
+      appJs.includes('stageAllAvailableFixes(state.findings') &&
+        studioStateJs.includes('!x.userEdited && !x.quotaPreCharged') &&
+        studioStateJs.includes('if (!f.userEdited && !f.quotaPreCharged) stagedAiFixes += 1;'),
+      'P1-5: stageAllAvailableFixes must exclude quotaPreCharged Write Fix cards from stagedAiFixes count!',
     );
     assert.ok(
       appJs.includes('hasExplicitLessonMarkers') && appJs.includes('hasInlineActivitySubheading'),
@@ -5865,5 +5893,770 @@ Feedback: **A (Correct):** 9 / (9 + 90) = 9.09%. **B (Incorrect):** Omits true p
     );
   });
 });
+
+describe('Suite 21 · v0.9.0 Round-10 Architectural Consolidation: Executable v1->v2->v3 State Machine, 7-Format Stage-All Ready Matrix, OLI Torus Input & Multi-Dropdown Parity, Google Docs Span Paste, Unified draft_los Stripping & Structural O7/S2/P5 Auditors', () => {
+  function flattenAuditToStudioFindings(docMarkdown: string, payload: any) {
+    const raw: any[] = [];
+    const occupiedByUnitCheck = new Map<string, Array<{ start: number; end: number }>>();
+    const allUnits = [
+      ...(payload.results || payload.documentResults || []),
+      ...(payload.questions || []).map((q: any) => ({
+        unit: q.id,
+        label: q.label || q.id,
+        findings: q.findings || [],
+      })),
+    ];
+    let idx = 0;
+    for (const u of allUnits) {
+      for (const f of u.findings || []) {
+        if (f.status === 'not_applicable') continue;
+        const quote = (f.quote || '').trim();
+        const key = `${u.unit}::${f.check}`;
+        const occupied = occupiedByUnitCheck.get(key) || [];
+        const range = resolveUnitScopedQuoteRange(
+          docMarkdown,
+          u.unit,
+          u.label || u.unit,
+          quote,
+          occupied,
+        );
+        if (range) {
+          occupied.push(range);
+          occupiedByUnitCheck.set(key, occupied);
+        }
+        idx += 1;
+        raw.push({
+          id: `f-${idx}`,
+          rank: idx,
+          unit: u.unit,
+          unitLabel: u.label || u.unit,
+          check: f.check,
+          status: f.status,
+          quote,
+          replacement: f.replacement,
+          range,
+          decision: 'pending',
+          userEdited: false,
+          quotaPreCharged: false,
+          isBlocker: f.check === 'S3' || f.check === 'I1',
+        });
+      }
+    }
+    return foldCoResolvedFindings(raw);
+  }
+
+  it('P0-1 · executes multi-step partial-accept transitions (v1 -> v2 -> v3) without text corruption, keeps applied fixes out of Dismissed, and re-anchors open findings after PK warm-up insertion', () => {
+    const v1Md = [
+      '# Module 4 Learning Objectives',
+      '',
+      '- **LO1:** Understand linear regression assumptions in observational studies.',
+      '- **LO2:** Design, implement, and evaluate a residual diagnostic pipeline for clinical cohorts.',
+      '- **LO3:** This course covers multicollinearity diagnostics using variance inflation factors.',
+    ].join('\n');
+
+    const auditV1 = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: v1Md,
+      rubric,
+    });
+    const findings = flattenAuditToStudioFindings(v1Md, auditV1);
+    assert.ok(findings.length >= 3, 'Expected findings on LO1, LO2, and LO3');
+
+    const versions: any[] = [
+      { id: 'v1', label: 'v1 · Original', title: 'Module 4 LOs', markdown: v1Md, linkedLoMarkdown: '' },
+    ];
+    const pkAudit = { status: 'not_started', items: [], triage: {} };
+
+    // Step 1: Stage ONLY LO1 finding -> Apply to create v2
+    const lo1Finding = findings.find((f) => f.unit === 'lo-1' && typeof f.replacement === 'string');
+    const lo2Finding = findings.find((f) => f.unit === 'lo-2' && typeof f.replacement === 'string');
+    const lo3Finding = findings.find((f) => f.unit === 'lo-3' && typeof f.replacement === 'string');
+    assert.ok(lo1Finding && lo2Finding && lo3Finding);
+
+    lo1Finding.decision = 'accepted';
+    const step1 = applyAcceptedFixesTransition({
+      versions,
+      currentVersionIdx: 0,
+      findings,
+      scoredVersionId: 'v1',
+      auditPayload: auditV1,
+      pkAudit,
+    });
+
+    assert.equal(step1.acceptedCount, 1);
+    assert.equal(step1.newVer.id, 'v2');
+    // Applied fix is marked 'applied' — NEVER 'dismissed' and NEVER active!
+    assert.equal(lo1Finding.decision, 'applied');
+    assert.equal(isActiveFinding(lo1Finding), false);
+    assert.equal(
+      findings.filter((f) => f.decision === 'dismissed').length,
+      0,
+      'Applied fixes must NEVER pollute the Dismissed tab!',
+    );
+
+    // Remaining open findings on LO2 & LO3 were immediately re-anchored onto v2.markdown!
+    assert.equal(
+      step1.newVer.markdown.slice(lo2Finding.range.start, lo2Finding.range.end),
+      lo2Finding.quote,
+    );
+    assert.equal(
+      step1.newVer.markdown.slice(lo3Finding.range.start, lo3Finding.range.end),
+      lo3Finding.quote,
+    );
+
+    // Step 2: Stage LO2 on v2 WITHOUT running an intermediate Recheck -> Apply to create v3!
+    lo2Finding.decision = 'accepted';
+    const step2 = applyAcceptedFixesTransition({
+      versions,
+      currentVersionIdx: step1.newVersionIdx,
+      findings,
+      scoredVersionId: 'v1',
+      auditPayload: auditV1,
+      pkAudit,
+    });
+
+    assert.equal(step2.newVer.id, 'v3');
+    assert.equal(lo2Finding.decision, 'applied');
+    assert.doesNotMatch(step2.newVer.markdown, /Understand linear regression/i);
+    assert.doesNotMatch(step2.newVer.markdown, /Design, implement, and evaluate/i);
+    assert.match(
+      step2.newVer.markdown,
+      /This course covers multicollinearity diagnostics/,
+      'Unstaged LO3 must remain 100% intact with zero mid-word splice corruption!',
+    );
+    assert.equal(
+      step2.newVer.markdown.slice(lo3Finding.range.start, lo3Finding.range.end),
+      lo3Finding.quote,
+      'Remaining LO3 finding must still slice cleanly on v3!',
+    );
+
+    // Step 3: Insert a PK Path A Prerequisite Refresher bridge at the top of v3 (+280 chars) and re-anchor!
+    const pkPlacement = buildRemediationPlacementPreview({
+      placement: 'inline_section',
+      currentDocTitle: 'Module 4 LOs',
+      currentDocMarkdown: step2.newVer.markdown,
+      remediationMarkdown:
+        '### Quick Refresher: Least-Squares Residuals\n\nRecall that residual $e_i = y_i - \\hat{y}_i$ measures vertical prediction error.\n\n**Self-Check:** If $y_i = 10$ and $\\hat{y}_i = 8$, then $e_i = +2$.',
+    });
+    reanchorFindingsList(findings, pkPlacement.updatedCurrentDocMarkdown);
+    assert.equal(
+      pkPlacement.updatedCurrentDocMarkdown.slice(lo3Finding.range.start, lo3Finding.range.end),
+      lo3Finding.quote,
+      'Open findings must re-anchor cleanly after PK warm-up bridge shifts top-of-doc character offsets!',
+    );
+  });
+
+  it('P0-2 · passes the Combinatorial 7-Format Stage-All -> v2 Ready (>= 80) Invariant Matrix with zero deleted items', () => {
+    const loRef = [
+      '## Target Learning Objectives',
+      '- **LO1:** Diagnose statistical, clinical, and algorithmic reasoning errors across authentic scenarios.',
+    ].join('\n');
+
+    const matrixCases = [
+      {
+        name: '1. Unkeyed + No-Feedback MCQ (mcq)',
+        md: [
+          '### Question 1 (LO1)',
+          'A 95% confidence interval for mean systolic blood pressure reduction is [4.2, 11.8] mmHg. Which interpretation is valid?',
+          '- A. Our interval procedure captures the true population mean reduction in 95% of repeated random samples of this size.',
+          '- B. Exactly 95% of individual patients in the hospital experienced a reduction between 4.2 and 11.8 mmHg.',
+          '- C. There is a 95% probability that the sample mean will change if we recalculate it on the same dataset.',
+          '- D. The null hypothesis of zero reduction has a 95% chance of being true in this clinical cohort.',
+        ].join('\n'),
+      },
+      {
+        name: '2a. Unkeyed + Feedback-Cued Lettered True/False (mcq TF)',
+        md: [
+          '### Question 1 (LO1)',
+          'True or False: Observing a strong positive correlation (r = 0.84) between ice-cream sales and drowning incidents proves that eating ice cream causes drowning.',
+          '- A. True',
+          '- B. False',
+          '',
+          'Feedback: False — observational correlation cannot rule out confounding variables like summer heat; only controlled design or causal identification isolates treatment effects.',
+        ].join('\n'),
+      },
+      {
+        name: '2b. Unkeyed + Feedback-Cued Choice-less True/False (mcq TF)',
+        md: [
+          '### Question 1 (LO1)',
+          'True or False: Observing a strong positive correlation (r = 0.84) between ice-cream sales and drowning incidents proves that eating ice cream causes drowning.',
+          '',
+          'Feedback: False — observational correlation cannot rule out confounding variables like summer heat; only controlled design or causal identification isolates treatment effects.',
+        ].join('\n'),
+      },
+      {
+        name: '3. Unkeyed + Unexplained Formative CATA -> MTF (cata -> multi_input)',
+        md: [
+          '### Question 1 (LO1)',
+          'Select all that apply — Which actions are required before deploying a clinical sepsis alert model on telemetry streams?',
+          '- [ ] Validate calibration across demographic subgroups on held-out hospital encounters.',
+          '- [ ] Document false-alarm fatigue thresholds and escalation workflows for charge nurses.',
+          '- [ ] Train and evaluate the model on the exact same test encounters to maximize AUC.',
+        ].join('\n'),
+      },
+      {
+        name: '4. Unkeyed + No-Feedback Numeric (numeric_math)',
+        md: [
+          '### Question 1 (LO1 · Numeric)',
+          'A cohort of 200 patients has 40 positive rapid tests, of which 30 are true infections. Calculate the positive predictive value (PPV) as a decimal rounded to two decimal places.',
+        ].join('\n'),
+      },
+      {
+        name: '5. Unkeyed + No-Feedback Short-Text (short_text)',
+        md: [
+          '### Question 1 (LO1 · Short-Text)',
+          'Fill in the blank: Selecting only surviving hospital patients into a retrospective cohort introduces ________ bias.',
+        ].join('\n'),
+      },
+      {
+        name: '6. Unkeyed + No-Feedback Ordering (ordering)',
+        md: [
+          '### Question 1 (LO1 · Ordering)',
+          'Arrange the cross-validation workflow steps in chronological order from first to last:',
+          '- Split dataset into training folds and untouched held-out test set',
+          '- Fit preprocessing scaler strictly on each training fold',
+          '- Transform validation fold using fitted training parameters',
+          '- Report final generalization metric once on the held-out test set',
+        ].join('\n'),
+      },
+      {
+        name: '7. Unkeyed + No-Feedback Multi-Input (multi_input)',
+        md: [
+          '### Question 1 (LO1 · Matching)',
+          'Match each error type to its clinical consequence:',
+          '| Error Type | Consequence |',
+          '| --- | --- |',
+          '| Type I Error (False Positive) | [blank 1] |',
+          '| Type II Error (False Negative) | [blank 2] |',
+        ].join('\n'),
+      },
+      {
+        name: '8. Unrubriced + No-Feedback Open-Ended (open_ended)',
+        md: [
+          '### Question 1 (LO1 · Open-Ended)',
+          'Scenario: Clinic A reports 92% overall accuracy on an imbalanced rare-disease screen (prevalence = 2%), while Sensitivity is 15%. In 3–4 sentences, evaluate whether Clinic A should deploy this screen and justify your recommendation using the supplied metrics.',
+        ].join('\n'),
+      },
+    ];
+
+    for (const tc of matrixCases) {
+      const v1Audit = runDeterministicAudit({
+        track: 'assessment_quiz',
+        docMarkdown: tc.md,
+        linkedLoMarkdown: loRef,
+        rubric,
+      });
+      const v1Score = computeTrackScore({
+        rubric,
+        track: 'assessment_quiz',
+        loContextSatisfied: true,
+        expectedUnitsByType: v1Audit.expectedUnitsByType,
+        unitResults: v1Audit.results,
+        questions: v1Audit.questions,
+      });
+      assert.equal(v1Score.ready, false, `${tc.name} must NOT start Ready on v1`);
+
+      const findings = flattenAuditToStudioFindings(tc.md, v1Audit);
+      const stagedCount = stageAllAvailableFixes(findings);
+      assert.ok(stagedCount >= 1, `${tc.name} must stage at least 1 auto-fix`);
+
+      const versions: any[] = [
+        { id: 'v1', label: 'v1', title: tc.name, markdown: tc.md, linkedLoMarkdown: loRef },
+      ];
+      const { newVer } = applyAcceptedFixesTransition({
+        versions,
+        currentVersionIdx: 0,
+        findings,
+        scoredVersionId: 'v1',
+        auditPayload: v1Audit,
+        pkAudit: { status: 'complete', items: [], triage: {} },
+      });
+
+      if (tc.name.includes('True/False')) {
+        assert.match(
+          newVer.markdown,
+          /Answer:\s*False|-\s*B\.\s*False\s*\*/,
+          'True/False S3 repair must honor existing False feedback rationale instead of blindly defaulting to True!',
+        );
+      }
+      if (tc.name.includes('CATA')) {
+        assert.doesNotMatch(
+          newVer.markdown,
+          /Select all that apply/i,
+          'CATA -> MTF conversion must strip stale "Select all that apply" prose from stem!',
+        );
+        assert.match(
+          newVer.markdown,
+          /\|\s*\*{0,2}Yes\*{0,2}\s*\|/,
+          'Unkeyed CATA -> MTF conversion must mark Statement 1 Yes so matrix is never 100% No!',
+        );
+      }
+
+      const v2Audit = runDeterministicAudit({
+        track: 'assessment_quiz',
+        docMarkdown: newVer.markdown,
+        linkedLoMarkdown: loRef,
+        rubric,
+      });
+      const v2Score = computeTrackScore({
+        rubric,
+        track: 'assessment_quiz',
+        loContextSatisfied: true,
+        expectedUnitsByType: v2Audit.expectedUnitsByType,
+        unitResults: v2Audit.results,
+        questions: v2Audit.questions,
+      });
+
+      assert.ok(
+        v2Audit.questions.length >= v1Audit.questions.length,
+        `${tc.name}: question count must never shrink after Stage All -> Apply`,
+      );
+      assert.equal(
+        v2Score.ready,
+        true,
+        `${tc.name} must reach Ready (>= 80, zero S3 blockers) on v2, got score=${v2Score.displayScore}, blockers=${JSON.stringify(v2Score.gateBlockers)}`,
+      );
+      assert.ok(v2Score.displayScore >= 80, `${tc.name} v2 displayScore must be >= 80`);
+    }
+
+    // Also verify locateMarkdownCataBlock + synthesizeContextAwareFallbackFix on bold-numbered **Q1.** CATA!
+    const boldNumberedCata = [
+      '**Q1.** (LO1) Select all that apply: Which steps prevent data leakage?',
+      '☐ Fit imputer on training split only',
+      '☐ Evaluate hyperparameters on held-out test split repeatedly',
+      '☐ Lock test set until final evaluation',
+    ].join('\n');
+    const cataLoc = locateMarkdownCataBlock(boldNumberedCata, loRef);
+    assert.ok(cataLoc && cataLoc.targetBlock.startsWith('**Q1.**'));
+    const cataFallback = synthesizeContextAwareFallbackFix(boldNumberedCata, loRef, {
+      checkId: 'CATA-01',
+    });
+    assert.ok(cataFallback);
+    assert.equal(cataFallback.quote, boldNumberedCata);
+    assert.match(cataFallback.replacement, /Multiple True–False/);
+  });
+
+  it('P0-3 & P1-3 · supports OLI Torus | CustomElement | Input | (quantitative + short-text), multi-dropdown missing dropdown2-Correct S3, contiguous pipe-row combining, and 4-track Torus 3F+3S coverage', () => {
+    const loRef = '## Learning Objectives\n- **LO1:** Compute standardized z-scores and classify sampling biases.';
+    const tokamakQuiz = [
+      '| CustomElement | Video |',
+      '| --- | --- |',
+      '| src | https://cdn.example.org/intro.mp4 |',
+      '',
+      '| CustomElement | Input |',
+      '| --- | --- |',
+      '| LO | LO1 |',
+      '| Purpose | Formative |',
+      '| Stem | Given sample mean 56, null mean 50, and standard error 3, calculate the z-statistic rounded to one decimal place. |',
+      '',
+      '| CustomElement | Input |',
+      '| --- | --- |',
+      '| LO | LO1 |',
+      '| Purpose | Formative |',
+      '| Stem | Name the sampling bias introduced when only voluntary online survey respondents are analyzed. |',
+      '',
+      '| CustomElement | Dropdown |',
+      '| --- | --- |',
+      '| LO | LO1 |',
+      '| Purpose | Summative |',
+      '| Stem | A z-score of +2.0 lies [dropdown1] standard deviations [dropdown2] the mean. |',
+      '| dropdown1-Choice1 | two |',
+      '| dropdown1-Choice2 | four |',
+      '| dropdown1-Correct | Choice1 |',
+      '| dropdown2-Choice1 | above |',
+      '| dropdown2-Choice2 | below |',
+    ].join('\n');
+
+    const parsed = parseOliTokamakQuestions(tokamakQuiz);
+    assert.equal(parsed.length, 3, 'Video CustomElement must be skipped; 2 Input + 1 Dropdown = 3 questions');
+    assert.equal(parsed[0].normalizedFormat, 'numeric_math');
+    assert.equal(parsed[0].correctRaw, '');
+    assert.equal(parsed[1].normalizedFormat, 'short_text');
+    assert.equal(parsed[1].correctRaw, '');
+    assert.equal(parsed[2].normalizedFormat, 'multi_input');
+    assert.equal(
+      parsed[2].correctRaw,
+      '',
+      'Dropdown missing dropdown2-Correct must clear correctRaw so S3 blocks Ready!',
+    );
+    assert.equal(parsed[2].missingPartKeys?.length, 1);
+    assert.equal(parsed[2].missingPartKeys?.[0].correctKeyName, 'dropdown2-Correct');
+
+    const v1Audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: tokamakQuiz,
+      linkedLoMarkdown: loRef,
+      rubric,
+    });
+    const v1Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v1Audit.expectedUnitsByType,
+      unitResults: v1Audit.results,
+      questions: v1Audit.questions,
+    });
+    assert.equal(v1Score.ready, false, 'Unkeyed Input + half-keyed Dropdown must fail S3 on v1');
+
+    const findings = flattenAuditToStudioFindings(tokamakQuiz, v1Audit);
+    const staged = stageAllAvailableFixes(findings);
+    assert.ok(staged >= 5, 'Should stage S3 + FB/tolerance fixes across all 3 Tokamak tables');
+
+    const versions: any[] = [
+      { id: 'v1', label: 'v1', title: 'Tokamak Input & Dropdown', markdown: tokamakQuiz, linkedLoMarkdown: loRef },
+    ];
+    const { newVer } = applyAcceptedFixesTransition({
+      versions,
+      currentVersionIdx: 0,
+      findings,
+      scoredVersionId: 'v1',
+      auditPayload: v1Audit,
+      pkAudit: { status: 'complete', items: [], triage: {} },
+    });
+
+    const parsedV2 = parseOliTokamakQuestions(newVer.markdown);
+    assert.equal(
+      parsedV2.length,
+      3,
+      'Appended Correct and Feedback pipe rows must stay contiguously attached to each CustomElement table (single \\n join)!',
+    );
+    assert.ok(
+      parsedV2.every((q) => q.correctRaw.length > 0 && (q.missingPartKeys?.length ?? 0) === 0),
+    );
+
+    const v2Audit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: newVer.markdown,
+      linkedLoMarkdown: loRef,
+      rubric,
+    });
+    const v2Score = computeTrackScore({
+      rubric,
+      track: 'assessment_quiz',
+      loContextSatisfied: true,
+      expectedUnitsByType: v2Audit.expectedUnitsByType,
+      unitResults: v2Audit.results,
+      questions: v2Audit.questions,
+    });
+    assert.equal(
+      v2Score.ready,
+      true,
+      `Tokamak v2 must reach Ready (>= 80), got score=${v2Score.displayScore}, blockers=${JSON.stringify(v2Score.gateBlockers)}`,
+    );
+
+    // P1-3: Track 4 (full_module) & Track 3 (lesson_activity) Torus 3F + 3S coverage
+    const fullModuleDoc = [
+      '# Module 1',
+      '## Learning Objectives',
+      '- **LO1:** Compute z-scores.',
+      '### Learn by Doing 1 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z1. |\n| Correct | 1.0 |',
+      '### Learn by Doing 2 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z2. |\n| Correct | 2.0 |',
+      '### Learn by Doing 3 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z3. |\n| Correct | 3.0 |',
+      '## Checkpoint Quiz',
+      '### Q1 (LO1)',
+      '- A. 1 *',
+      '- B. 2',
+      '### Q2 (LO1)',
+      '- A. 1 *',
+      '- B. 2',
+      '### Q3 (LO1)',
+      '- A. 1 *',
+      '- B. 2',
+    ].join('\n\n');
+    const fullModuleCoverageItems = collectTorusCoverageItems(fullModuleDoc, 'full_module', [
+      { id: 'q1', label: 'Q1 (LO1)', rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { id: 'q2', label: 'Q2 (LO1)', rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+      { id: 'q3', label: 'Q3 (LO1)', rawFormat: 'mcq', role: 'summative', loTag: 'LO1' },
+    ]);
+    const covT4 = summarizeTorusLoCoverage(fullModuleCoverageItems);
+    const lo1T4 = covT4.byLo.find((r) => r.loKey === 'LO1');
+    assert.ok(lo1T4);
+    assert.equal(lo1T4.formativeCount, 3);
+    assert.equal(lo1T4.summativeCount, 3);
+    assert.equal(lo1T4.meets3F3S, true);
+
+    const lessonOnlyDoc = [
+      '# Lesson 1',
+      '### Learn by Doing 1 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z1. |\n| Correct | 1.0 |',
+      '### Learn by Doing 2 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z2. |\n| Correct | 2.0 |',
+      '### Learn by Doing 3 (LO1)',
+      '| CustomElement | Input |\n| --- | --- |\n| LO | LO1 |\n| Purpose | Formative |\n| Stem | Compute z3. |\n| Correct | 3.0 |',
+    ].join('\n\n');
+    const lessonCoverageItems = collectTorusCoverageItems(lessonOnlyDoc, 'lesson_activity', []);
+    const covT3 = summarizeTorusLoCoverage(lessonCoverageItems);
+    const lo1T3 = covT3.byLo.find((r) => r.loKey === 'LO1');
+    assert.ok(lo1T3);
+    assert.equal(lo1T3.formativeCount, 3);
+    assert.equal(lo1T3.summativeCount, 0);
+  });
+
+  it('P0-4 & P1-1 · strips worksheet metadata & checkbox noise in draft_los and converts Google Docs <span style="font-weight:700"> & <b style="font-weight:normal"> clipboard HTML cleanly', async () => {
+    clearEphemeralCredentials();
+    configureConnection({ proxyUrl: '' });
+
+    const noisyWorksheet = [
+      '# Exit Ticket: Conditional Probability',
+      'Name: ____________________   Date: ____________   Section: ____',
+      'Directions: Read each clinical scenario carefully and select all that apply. Show your work (10 points).',
+      '',
+      '**Q1.** Select all that apply — Given P(Disease) = 0.05 and Sensitivity = 0.90, which quantities are needed to compute PPV?',
+      '☑ False positive rate P(+ | No Disease)',
+      '☐ Patient room number',
+      '☑ Base rate prevalence P(Disease)',
+      '',
+      '**Q2.** Calculate P(Disease and +) using natural frequencies out of 1,000 patients.',
+    ].join('\n');
+
+    const drafted = await executeAuditAction({
+      action: 'draft_los',
+      track: 'assessment_quiz',
+      docMarkdown: noisyWorksheet,
+      rubric,
+    });
+    assert.doesNotMatch(drafted.candidateLosMarkdown, /\bName:\s*_|\bDate:\s*_|\bDirections:/i);
+    assert.doesNotMatch(drafted.candidateLosMarkdown, /Select all that apply|\*\*Q1\.\*\*|[☐☑☒]/i);
+
+    const loAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: drafted.candidateLosMarkdown,
+      rubric,
+    });
+    const loScore = computeTrackScore({
+      rubric,
+      track: 'objectives_only',
+      loContextSatisfied: true,
+      expectedUnitsByType: loAudit.expectedUnitsByType,
+      unitResults: loAudit.results,
+    });
+    assert.equal(loScore.ready, true);
+    assert.ok(loScore.displayScore >= 90);
+
+    // P1-1: Google Docs clipboard wrapper (<b style="font-weight:normal" id="docs-internal-guid-..."> + <span style="font-weight:700;font-size:18pt">)
+    const googleDocsClipboardHtml =
+      '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-98765432-abcd"><p dir="ltr"><span style="font-size:18pt;font-weight:700;">Module 2 Diagnostic Quiz</span></p><p dir="ltr"><span style="font-weight:700;">LO1:</span> Classify confounding variables in cohort studies.</p></b>';
+    const googleDocsPlain =
+      'Module 2 Diagnostic Quiz\n\nLO1: Classify confounding variables in cohort studies.';
+
+    assert.equal(
+      shouldConvertPastedHtmlToMarkdown(googleDocsClipboardHtml, googleDocsPlain),
+      true,
+      'Paste detector must trigger on Google Docs font-weight:700 / font-size:18pt spans!',
+    );
+    const cleanMd = htmlToCleanMarkdown(googleDocsClipboardHtml);
+    assert.match(cleanMd, /^## Module 2 Diagnostic Quiz/m);
+    assert.match(cleanMd, /\*\*LO1:\*\* Classify confounding variables/);
+    assert.ok(
+      !cleanMd.startsWith('**##'),
+      'Google Docs root <b style="font-weight:normal"> wrapper must NEVER wrap the whole document in **bold**!',
+    );
+  });
+
+  it('P1-2, P1-4, P1-5, P2-1 & P2-2 · enforces structural O7 & Track 4 S2 auditors, inline TF/Blank P5 keys, shared item counting, and v0.9.0 version parity', () => {
+    // 1. Structural O7 on Track 1: duplicate LO, numbering gap, >8 top-level LO bloat, plus valid LO0 & LO1a..d exemptions
+    const dupLoAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: [
+        '## Learning Objectives',
+        '- **LO1:** Compute 95% confidence intervals for two independent sample means.',
+        '- **LO2:** Compute 95% confidence intervals for two independent sample means.',
+      ].join('\n'),
+      rubric,
+    });
+    const setDup = dupLoAudit.results.find((r: any) => r.unit === 'set-1');
+    assert.ok(setDup?.findings.some((f: any) => f.check === 'O7' && f.status === 'revise'));
+
+    const gapLoAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: [
+        '## Learning Objectives',
+        '- **LO1:** Formulate null and alternative hypotheses for paired clinical data.',
+        '- **LO4:** Interpret confidence interval bounds in domain units.',
+      ].join('\n'),
+      rubric,
+    });
+    const setGap = gapLoAudit.results.find((r: any) => r.unit === 'set-1');
+    assert.ok(setGap?.findings.some((f: any) => f.check === 'O7' && f.status === 'revise'));
+
+    const bloatedNineLoAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: [
+        '## Learning Objectives',
+        ...Array.from(
+          { length: 9 },
+          (_, i) => `- **LO${i + 1}:** Classify diagnostic metric category ${i + 1} in clinical cohorts.`,
+        ),
+      ].join('\n'),
+      rubric,
+    });
+    assert.ok(
+      bloatedNineLoAudit.results
+        .find((r: any) => r.unit === 'set-1')
+        ?.findings.some((f: any) => f.check === 'O7' && f.status === 'revise'),
+      '9 distinct top-level LOs must flag O7 scope bloat!',
+    );
+
+    const validLo0Audit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: [
+        '## Learning Objectives',
+        '- **LO0 (Foundational):** Compute sample means and standard deviations from raw observations.',
+        '- **LO1:** Construct 95% t-intervals for single-sample means.',
+        '- **LO2:** Compare paired vs. two-sample study designs.',
+      ].join('\n'),
+      rubric,
+    });
+    const setLo0 = validLo0Audit.results.find((r: any) => r.unit === 'set-1');
+    assert.ok(
+      setLo0?.met.includes('O7'),
+      'PK Path C promoted LO0 + LO1 + LO2 must pass O7 without false numbering-gap alerts!',
+    );
+
+    const validSubletterAudit = runDeterministicAudit({
+      track: 'objectives_only',
+      docMarkdown: [
+        '## Learning Objectives',
+        '- **LO1a:** Identify treatment and control arms in randomized trials.',
+        '- **LO1b:** Evaluate attrition bias across trial arms.',
+      ].join('\n'),
+      rubric,
+    });
+    assert.ok(
+      validSubletterAudit.results.find((r: any) => r.unit === 'set-1')?.met.includes('O7'),
+      'Hierarchical LO1a/LO1b numbering must pass O7 cleanly!',
+    );
+
+    // 2. Track 4 S2 checkpoint coverage gap when LO2 has 0 checkpoint questions
+    const moduleMissingLo2Quiz = [
+      '# Module 5: Regression & Residual Diagnostics',
+      '## Learning Objectives',
+      '- **LO1:** Interpret slope coefficients in multivariable linear regression.',
+      '- **LO2:** Diagnose heteroscedasticity using residual-versus-fitted plots.',
+      '',
+      '## Section 1: Worked Example (LO1 & LO2)',
+      'Suppose predicted systolic BP is $\\hat{y} = 110 + 1.5x$. Each 1-unit increase in $x$ adds 1.5 mmHg holding covariates constant, and fan-shaped residuals signal heteroscedasticity.',
+      '',
+      '### Learn by Doing 1 (LO1)',
+      'In $\\hat{y} = 110 + 1.5x$, what does 1.5 represent?',
+      '- A. Expected change in $y$ per 1-unit increase in $x$ *',
+      '- B. Baseline value when $x = 100$',
+      'Feedback: Option A correctly interprets the slope; Option B confuses slope with intercept.',
+      '',
+      '### Learn by Doing 2 (LO2)',
+      'Which residual plot pattern indicates heteroscedasticity?',
+      '- A. Fan-shaped spread widening with fitted values *',
+      '- B. Uniform horizontal band around zero',
+      'Feedback: Option A shows non-constant error variance; Option B satisfies homoscedasticity.',
+      '',
+      '## Checkpoint Quiz',
+      '### Question 1 (LO1)',
+      'Given $\\hat{y} = 20 + 4x$, how much does $\\hat{y}$ change when $x$ increases by 1?',
+      '- A. Increases by 4 units *',
+      '- B. Increases by 20 units',
+      'Feedback: Option A is the slope; Option B is the y-intercept.',
+    ].join('\n');
+
+    const modAudit = runDeterministicAudit({
+      track: 'full_module',
+      docMarkdown: moduleMissingLo2Quiz,
+      rubric,
+    });
+    const quizSet = modAudit.results.find((r: any) => r.unit === 'quiz-set-1');
+    assert.ok(
+      quizSet?.findings.some((f: any) => f.check === 'S2' && f.status === 'revise'),
+      'Track 4 S2 must flag uncovered LO2 when Checkpoint Quiz only assesses LO1!',
+    );
+
+    // 3. Track 3 P5 inline True/False & Fill-in-the-blank answer-key repair
+    const lessonUnkeyedInline = [
+      '# Lesson: Sampling Variability',
+      '## Learning Objectives',
+      '- **LO1:** Distinguish standard error from sample standard deviation.',
+      '',
+      '## Section 1: Concept & Worked Example',
+      'With $s = 12$ and $n = 16$, the standard error of the mean is $SE = 12 / \\sqrt{16} = 3$.',
+      '',
+      '### Learn by Doing 1 (LO1)',
+      'True or False: Increasing sample size $n$ causes the standard error of the mean to decrease.',
+      '- A. True',
+      '- B. False',
+      'Feedback: True — dividing by $\\sqrt{n}$ shrinks sampling variability as $n$ grows.',
+      '',
+      '### Learn by Doing 2 (LO1)',
+      'Fill in the blank: With $s = 20$ and $n = 25$, the standard error equals ________.',
+      'Feedback: Divide $s = 20$ by $\\sqrt{25} = 5$ to obtain $SE = 4$.',
+    ].join('\n');
+
+    const lessonAuditV1 = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: lessonUnkeyedInline,
+      rubric,
+    });
+    const act1 = lessonAuditV1.results.find((r: any) => r.unit === 'act-1');
+    const act2 = lessonAuditV1.results.find((r: any) => r.unit === 'act-2');
+    assert.ok(act1?.findings.some((f: any) => f.check === 'P5' && typeof f.replacement === 'string'));
+    assert.ok(act2?.findings.some((f: any) => f.check === 'P5' && typeof f.replacement === 'string'));
+
+    const lessonFindings = flattenAuditToStudioFindings(lessonUnkeyedInline, lessonAuditV1);
+    stageAllAvailableFixes(lessonFindings);
+    const lessonStep = applyAcceptedFixesTransition({
+      versions: [{ id: 'v1', label: 'v1', title: 'Lesson', markdown: lessonUnkeyedInline, linkedLoMarkdown: '' }],
+      currentVersionIdx: 0,
+      findings: lessonFindings,
+      scoredVersionId: 'v1',
+      auditPayload: lessonAuditV1,
+      pkAudit: { status: 'complete', items: [], triage: {} },
+    });
+    const lessonAuditV2 = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: lessonStep.newVer.markdown,
+      rubric,
+    });
+    assert.ok(
+      lessonAuditV2.results.find((r: any) => r.unit === 'act-1')?.met.includes('P5') &&
+        lessonAuditV2.results.find((r: any) => r.unit === 'act-2')?.met.includes('P5'),
+      'Track 3 inline True/False & Fill-in-the-blank P5 repairs must pass P5 on v2!',
+    );
+
+    // 4. P1-5: Shared countInspectableAssessmentItems across **Q1.**, CustomElement Input/YouTube, and Track 4
+    assert.equal(
+      countInspectableAssessmentItems(
+        '**Q1.** First question?\n- A. Yes *\n- B. No\n\n**Q2.** Second question?\n- A. Yes *\n- B. No',
+        'assessment_quiz',
+      ),
+      2,
+    );
+    assert.equal(countInspectableAssessmentItems(moduleMissingLo2Quiz, 'full_module'), 3);
+    assert.equal(
+      countInspectableAssessmentItems(
+        '| CustomElement | YouTube |\n| --- | --- |\n| src | https://youtu.be/abc |\n\n| CustomElement | Input |\n| --- | --- |\n| Stem | Compute x. |',
+        'assessment_quiz',
+      ),
+      1,
+    );
+
+    // 5. P2-1 & P2-2: Offline scope note + zero stale 0.8.8 strings across Studio files
+    const appJs = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const configJs = readFileSync(resolve(__dirname, '../../../web/config.js'), 'utf8');
+    const indexHtml = readFileSync(resolve(__dirname, '../../../index.html'), 'utf8');
+    const pkgJson = readFileSync(resolve(__dirname, '../../../package.json'), 'utf8');
+    assert.ok(
+      appJs.includes('Offline Baseline Mode: verifies structural rubric checks'),
+      'P2-1: Score card must disclose Offline Deterministic vs. Live AI scope',
+    );
+    assert.ok(
+      !appJs.includes('0.8.8') &&
+        !configJs.includes('0.8.8') &&
+        !indexHtml.includes('0.8.8') &&
+        !pkgJson.includes('0.8.8'),
+      'P2-2: Zero stale 0.8.8 version strings allowed in app.js, config.js, index.html, or package.json',
+    );
+  });
+});
+
 
 

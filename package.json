@@ -1,9 +1,9 @@
 {
   "name": "learning-engineer-agent",
-  "version": "0.8.8",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
-  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.8.8 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), 7-Format S3 Ready-Gate Parity, OLI Torus Embedded Formative & Summative CustomElement Support, Verbatim-Anchor Append Safety, Parenthetical-Safe O3 Granularity, Co-Resolved Sibling Card Consolidation, Roundtrip Recheck Verification, and WCAG 2.2 AA compliance",
+  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.9.0 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), Architectural Consolidation (Shared Canonical Parsers + Executable v1->v2->v3 Multi-Version State Machine), 7-Format Stage-All Ready Parity, OLI Torus Input & Multi-Dropdown Support, Structural O7/S2 Auditors, and WCAG 2.2 AA compliance",
   "scripts": {
     "sync:web": "node scripts/sync-browser-scorer.mjs",
     "set-passcode": "node scripts/set-passcode.mjs",
