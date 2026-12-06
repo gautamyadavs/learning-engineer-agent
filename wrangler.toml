@@ -1,0 +1,3 @@
+name = "le-agent-llm-proxy"
+main = "proxy/cloudflare-worker.js"
+compatibility_date = "2025-01-01"

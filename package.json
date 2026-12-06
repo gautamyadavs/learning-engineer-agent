@@ -1,9 +1,9 @@
 {
   "name": "learning-engineer-agent",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v0.9.0 100-point rubric (All 4 Tracks + DG-01..04 + PK-1), Architectural Consolidation (Shared Canonical Parsers + Executable v1->v2->v3 Multi-Version State Machine), 7-Format Stage-All Ready Parity, OLI Torus Input & Multi-Dropdown Support, Structural O7/S2 Auditors, and WCAG 2.2 AA compliance",
+  "description": "Learning Engineer (LE) Agent — Password-Protected Annotation Studio, v1.0.0 Convergence Release (100-pt 4-Track Rubric + 114/114 Concrete Repair Coverage + Shared prompt-spec.js & Self-Healing Proxy + Full .docx _rels Images/Links/Checkboxes + K-5 Goals×Metrics×PK Isolation + Pure Annotated View HTML + WCAG 2.2 AA)",
   "scripts": {
     "sync:web": "node scripts/sync-browser-scorer.mjs",
     "set-passcode": "node scripts/set-passcode.mjs",

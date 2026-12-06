@@ -1,5 +1,5 @@
 /**
- * Pure Multi-Version Staging, Splice-Combiner & Offset Re-Anchoring State Machine (`web/studio-state.js` · v0.9.0)
+ * Pure Multi-Version Staging, Splice-Combiner, Offset Re-Anchoring & Annotated HTML Renderer (`web/studio-state.js` · v1.0.0)
  *
  * Extracted as a zero-DOM ES module shared between `web/app.js` and `src/lib/le-scoring/scorer.test.ts`
  * so multi-step UI transitions (`v1 -> v2 -> v3` partial accepts, `'applied'` vs `'dismissed'` card
@@ -323,4 +323,423 @@ export function applyAcceptedFixesTransition({
     sharedAiFixesApplied,
     acceptedCount: accepted.length,
   };
+}
+
+function escapeAnnotatedHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function formatInlineMarkdown(escaped, { allowInteractiveLinks = true } = {}) {
+  const codeTokens = [];
+  const mediaAndLinkTokens = [];
+  let text = String(escaped ?? '').replace(/`([^`]+)`/g, (_m, codeBody) => {
+    const idx = codeTokens.push(`<code>${codeBody}</code>`) - 1;
+    return `\x00CODE_${idx}\x00`;
+  });
+
+  text = text.replace(
+    /!\[\s*([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
+    (_m, rawAlt) => {
+      const cleanAlt = String(rawAlt || '').trim();
+      const chipHtml = cleanAlt
+        ? `<span class="annotated-media-chip" role="img" aria-label="Image: ${cleanAlt}">🖼 <strong>Image:</strong> ${cleanAlt}</span>`
+        : `<span class="annotated-media-chip annotated-media-chip--warn" role="img" aria-label="Image missing alt text">🖼 <strong>Image</strong> (missing alt text)</span>`;
+      const idx = mediaAndLinkTokens.push(chipHtml) - 1;
+      return `\x00MEDIA_${idx}\x00`;
+    },
+  );
+
+  text = text.replace(
+    /\[([^\]]+)\]\(((?:https?:\/\/|mailto:|\/|#)[^)\s]+)\)/g,
+    (_m, rawLabel, rawHref) => {
+      const styledLabel = String(rawLabel || '')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em>$1</em>');
+      const linkHtml = allowInteractiveLinks
+        ? `<a href="${rawHref}" class="annotated-ext-link" target="_blank" rel="noopener noreferrer">${styledLabel} ↗</a>`
+        : `<span class="annotated-ext-link">${styledLabel} ↗</span>`;
+      const idx = mediaAndLinkTokens.push(linkHtml) - 1;
+      return `\x00MEDIA_${idx}\x00`;
+    },
+  );
+
+  text = text
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g, '<em>$1</em>');
+
+  text = text.replace(/\x00MEDIA_(\d+)\x00/g, (_m, idx) => mediaAndLinkTokens[Number(idx)] || '');
+  text = text.replace(/\x00CODE_(\d+)\x00/g, (_m, idx) => codeTokens[Number(idx)] || '');
+  return text;
+}
+
+export function renderMarkdownBlocksToHtml(md) {
+  const lines = String(md || '').split('\n');
+  const out = [];
+  let listTag = null;
+  let tableRows = [];
+  let inCodeFence = false;
+  let codeFenceLang = '';
+  let codeLines = [];
+
+  const flushCodeFence = () => {
+    if (!inCodeFence && codeLines.length === 0) return;
+    const langAttr = codeFenceLang ? ` data-lang="${escapeAnnotatedHtml(codeFenceLang)}"` : '';
+    out.push(
+      `<pre class="annotated-code-block"><code${langAttr}>${codeLines.join('\n')}</code></pre>`,
+    );
+    inCodeFence = false;
+    codeFenceLang = '';
+    codeLines = [];
+  };
+
+  const flushList = () => {
+    if (listTag) {
+      out.push(listTag === 'ol-alpha' ? '</ol>' : `</${listTag}>`);
+      listTag = null;
+    }
+  };
+
+  const flushTable = () => {
+    if (tableRows.length === 0) return;
+    const parsed = tableRows
+      .filter((r) => !/^\|\s*[-:]+/.test(r))
+      .map((r) =>
+        r
+          .replace(/^\||\|$/g, '')
+          .split('|')
+          .map((c) => formatInlineMarkdown(escapeAnnotatedHtml(c.trim()))),
+      );
+    if (parsed.length > 0) {
+      const isKeyValueCustomElement =
+        parsed[0].length === 2 && /CustomElement/i.test(parsed[0][0]);
+      const head = `<thead><tr>${parsed[0]
+        .map((c) => `<th scope="col">${c}</th>`)
+        .join('')}</tr></thead>`;
+      const body =
+        parsed.length > 1
+          ? `<tbody>${parsed
+              .slice(1)
+              .map((row) =>
+                isKeyValueCustomElement && row.length === 2
+                  ? `<tr><th scope="row">${row[0]}</th><td>${row[1]}</td></tr>`
+                  : `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`,
+              )
+              .join('')}</tbody>`
+          : '';
+      out.push(`<table>${head}${body}</table>`);
+    }
+    tableRows = [];
+  };
+
+  for (const rawLine of lines) {
+    const fenceMatch = /^\s*(?:`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/.exec(rawLine);
+    if (fenceMatch) {
+      if (!inCodeFence) {
+        flushList();
+        flushTable();
+        inCodeFence = true;
+        codeFenceLang = fenceMatch[1] || '';
+        codeLines = [];
+      } else {
+        flushCodeFence();
+      }
+      continue;
+    }
+
+    if (inCodeFence) {
+      codeLines.push(escapeAnnotatedHtml(rawLine));
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+    if (/^\|.+\|$/.test(trimmed)) {
+      flushList();
+      tableRows.push(trimmed);
+      continue;
+    } else {
+      flushTable();
+    }
+
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      flushList();
+      out.push('<hr class="annotated-hr" />');
+    } else if (/^####\s+/.test(trimmed)) {
+      flushList();
+      out.push(
+        `<h4>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^####\s+/, '')))}</h4>`,
+      );
+    } else if (/^###\s+/.test(trimmed)) {
+      flushList();
+      out.push(
+        `<h3>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^###\s+/, '')))}</h3>`,
+      );
+    } else if (/^##\s+/.test(trimmed)) {
+      flushList();
+      out.push(
+        `<h2>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^##\s+/, '')))}</h2>`,
+      );
+    } else if (/^#\s+/.test(trimmed)) {
+      flushList();
+      out.push(
+        `<h1>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^#\s+/, '')))}</h1>`,
+      );
+    } else if (/^>\s?/.test(trimmed)) {
+      flushList();
+      out.push(
+        `<blockquote>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^>\s?/, '')))}</blockquote>`,
+      );
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      if (listTag !== 'ul') {
+        flushList();
+        out.push('<ul>');
+        listTag = 'ul';
+      }
+      out.push(
+        `<li>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^[-*•]\s+/, '')))}</li>`,
+      );
+    } else if (/^\d+[.)]\s+/.test(trimmed)) {
+      if (listTag !== 'ol') {
+        flushList();
+        out.push('<ol>');
+        listTag = 'ol';
+      }
+      out.push(
+        `<li>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed.replace(/^\d+[.)]\s+/, '')))}</li>`,
+      );
+    } else if (
+      /^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/.test(trimmed) &&
+      !/^[A-Ea-e]:\s*(?:Correct|Incorrect)\b/i.test(trimmed)
+    ) {
+      if (listTag !== 'ol-alpha') {
+        flushList();
+        out.push('<ol type="A" class="annotated-alpha-list">');
+        listTag = 'ol-alpha';
+      }
+      out.push(
+        `<li>${formatInlineMarkdown(
+          escapeAnnotatedHtml(trimmed.replace(/^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/, '')),
+        )}</li>`,
+      );
+    } else {
+      flushList();
+      out.push(`<p>${formatInlineMarkdown(escapeAnnotatedHtml(trimmed))}</p>`);
+    }
+  }
+
+  flushCodeFence();
+  flushList();
+  flushTable();
+  return out.join('\n');
+}
+
+function parseTwoColumnPipeRow(str = '') {
+  const m = /^\s*\|\s*([^|\n]*?)\s*\|\s*([^|\n]*?)\s*\|\s*$/.exec(String(str || ''));
+  if (!m) return null;
+  return { key: m[1].trim(), val: m[2].trim() };
+}
+
+export function renderAnnotatedDocumentHtml(markdown = '', findings = [], activeFindingId = null) {
+  if (Array.isArray(findings) && findings.length > 0) {
+    reanchorFindingsList(findings, markdown);
+  }
+
+  const anchored = (findings || [])
+    .filter((f) => f.range && isActiveFinding(f))
+    .sort(
+      (a, b) =>
+        a.range.start - b.range.start ||
+        (a.decision === 'accepted' ? -1 : 1) - (b.decision === 'accepted' ? -1 : 1) ||
+        b.range.end - a.range.end,
+    );
+
+  const groups = [];
+  for (const f of anchored) {
+    const prev = groups[groups.length - 1];
+    let gStart = f.range.start;
+    let gEnd = f.range.end;
+    const rawSlice = markdown.slice(gStart, gEnd);
+    const isAcceptedMultiLineBlock =
+      f.decision === 'accepted' && f.replacement !== undefined && rawSlice.includes('\n');
+
+    if (rawSlice.includes('\n')) {
+      if (isAcceptedMultiLineBlock) {
+        if ((gStart === 0 || markdown[gStart - 1] === '\n') && !/^\s*\|/.test(rawSlice)) {
+          const firstLinePrefix =
+            /^(\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+))/.exec(
+              rawSlice,
+            );
+          if (firstLinePrefix && firstLinePrefix[1].length < rawSlice.length) {
+            gStart += firstLinePrefix[1].length;
+          }
+        }
+      } else {
+        const firstNl = rawSlice.indexOf('\n');
+        if (firstNl > 0) {
+          gEnd = gStart + firstNl;
+        } else {
+          continue;
+        }
+      }
+    }
+
+    const lineSlice = markdown.slice(gStart, gEnd);
+    let isTableCellSpan = false;
+    if (!lineSlice.includes('\n') && /^\s*\|.*\|\s*$/.test(lineSlice)) {
+      const innerMatch = /^\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$/.exec(lineSlice);
+      if (innerMatch) {
+        const targetText = innerMatch[2].trim() ? innerMatch[2] : innerMatch[1].trim();
+        const relIdx = lineSlice.lastIndexOf(targetText);
+        if (relIdx > 0) {
+          gStart += relIdx;
+          gEnd = gStart + targetText.length;
+          isTableCellSpan = true;
+        }
+      }
+    } else if (!lineSlice.includes('\n') && (gStart === 0 || markdown[gStart - 1] === '\n')) {
+      const blockPrefixMatch =
+        /^(\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+))/.exec(
+          lineSlice,
+        );
+      if (blockPrefixMatch && blockPrefixMatch[1].length < lineSlice.length) {
+        gStart += blockPrefixMatch[1].length;
+      }
+    }
+
+    if (prev && gStart < prev.end) {
+      prev.items.push(f);
+      if (isAcceptedMultiLineBlock && gEnd > prev.end) {
+        prev.end = gEnd;
+      }
+    } else {
+      groups.push({ start: gStart, end: gEnd, isTableCellSpan, items: [f] });
+    }
+  }
+
+  let cursor = 0;
+  const tokens = [];
+  const tokenMap = new Map();
+
+  groups.forEach((grp, idx) => {
+    if (grp.start < cursor) return;
+    tokens.push(markdown.slice(cursor, grp.start));
+    const placeholder = `@@LE_HL_${idx}@@`;
+    tokenMap.set(placeholder, grp);
+    tokens.push(placeholder);
+    cursor = grp.end;
+  });
+  tokens.push(markdown.slice(cursor));
+
+  const markedMd = tokens.join('');
+  let html = renderMarkdownBlocksToHtml(markedMd);
+
+  for (const [placeholder, grp] of tokenMap.entries()) {
+    const acceptedItems = grp.items.filter(
+      (x) => x.decision === 'accepted' && x.replacement !== undefined,
+    );
+    const acceptedItem = acceptedItems[0];
+    const primary =
+      acceptedItem ||
+      grp.items.find((x) => x.id === activeFindingId) ||
+      grp.items.find((x) => x.isBlocker) ||
+      grp.items[0];
+
+    const modClass = acceptedItem
+      ? 'le-hl--accepted'
+      : primary.decision === 'resolved_unverified'
+        ? 'le-hl--resolved_unverified'
+        : primary.isBlocker
+          ? 'le-hl--blocker'
+          : primary.status === 'unverified'
+            ? 'le-hl--unverified'
+            : primary.status === 'minor_risk' || primary.impact === 'low'
+              ? 'le-hl--craft'
+              : '';
+    const activeClass = grp.items.some((x) => x.id === activeFindingId) ? 'is-active' : '';
+    const spanText = markdown.slice(grp.start, grp.end);
+    const cleanFirstLine = spanText
+      .split('\n')[0]
+      .replace(/^\s*\|+\s*|\s*\|+\s*$/g, '')
+      .replace(/\s*\|\s*/g, ': ')
+      .trim();
+
+    const isMultiLineReplacement = Boolean(
+      acceptedItem &&
+        (String(acceptedItem.quote || '').includes('\n') ||
+          String(acceptedItem.replacement || '').includes('\n')),
+    );
+    const stripLeadingMarker = (s) =>
+      String(s || '').replace(
+        /^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+)/,
+        '',
+      );
+
+    let displaySpan = '';
+    if (acceptedItems.length > 1) {
+      const labelBase = grp.isTableCellSpan || spanText.includes('\n') ? cleanFirstLine : spanText;
+      displaySpan = `${formatInlineMarkdown(escapeAnnotatedHtml(labelBase), { allowInteractiveLinks: false })} <strong>[Staged ${acceptedItems.length} Combined Fixes ✓]</strong>`;
+    } else if (acceptedItem) {
+      if (isMultiLineReplacement) {
+        displaySpan = `${formatInlineMarkdown(escapeAnnotatedHtml(cleanFirstLine || spanText), { allowInteractiveLinks: false })} <strong>[Staged Block Rewrite ✓]</strong>`;
+      } else {
+        const qRow = parseTwoColumnPipeRow(acceptedItem.quote);
+        const rRow = parseTwoColumnPipeRow(acceptedItem.replacement);
+        if (qRow && rRow) {
+          if (!qRow.val && rRow.val) {
+            displaySpan = `${formatInlineMarkdown(escapeAnnotatedHtml(qRow.key), { allowInteractiveLinks: false })} → <strong>${formatInlineMarkdown(
+              escapeAnnotatedHtml(`${rRow.key}: ${rRow.val}`),
+              { allowInteractiveLinks: false },
+            )}</strong>`;
+          } else {
+            displaySpan = `<del style="opacity:0.7">${formatInlineMarkdown(
+              escapeAnnotatedHtml(qRow.val || qRow.key),
+              { allowInteractiveLinks: false },
+            )}</del> → <strong>${formatInlineMarkdown(
+              escapeAnnotatedHtml(rRow.val || rRow.key || '[Removed]'),
+              { allowInteractiveLinks: false },
+            )}</strong>`;
+          }
+        } else {
+          displaySpan = `<del style="opacity:0.7">${formatInlineMarkdown(
+            escapeAnnotatedHtml(stripLeadingMarker(acceptedItem.quote)),
+            { allowInteractiveLinks: false },
+          )}</del> → <strong>${formatInlineMarkdown(
+            escapeAnnotatedHtml(stripLeadingMarker(acceptedItem.replacement) || '[Removed]'),
+            { allowInteractiveLinks: false },
+          )}</strong>`;
+        }
+      }
+    } else {
+      displaySpan = formatInlineMarkdown(escapeAnnotatedHtml(spanText), {
+        allowInteractiveLinks: false,
+      });
+    }
+
+    const badgeLabel = grp.items
+      .map((x) => (x.decision === 'accepted' ? `${x.check} ✓` : x.check))
+      .join(' · ');
+    const allIds = grp.items.map((x) => x.id).join(' ');
+
+    const replacementHtml = `<mark class="le-hl ${modClass} ${activeClass}" data-finding-id="${escapeAnnotatedHtml(
+      primary.id,
+    )}" data-finding-ids="${escapeAnnotatedHtml(
+      allIds,
+    )}" tabindex="0" role="button" aria-label="Inspect finding ${escapeAnnotatedHtml(
+      badgeLabel,
+    )}: ${escapeAnnotatedHtml(primary.title || '')}">${displaySpan}<span class="le-hl__badge">${escapeAnnotatedHtml(
+      badgeLabel,
+    )}</span></mark>`;
+
+    html = html.replace(placeholder, () => replacementHtml);
+  }
+
+  return html;
 }

@@ -1,6 +1,6 @@
 /**
  * Learning Engineer (LE) Agent — Grammarly-Style Annotation Studio Controller (`web/app.js`)
- * Rubric v0.9.0 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
+ * Rubric v1.0.0 · Full WCAG 2.2 AA Keyboard/ARIA/Modal Accessibility & 5-Persona UX Optimizations
  *
  * Shares 100% of deterministic scoring, segmentation, KLI KC reconciliation, and Prior Knowledge
  * state transitions with `src/lib/le-scoring/scorer.ts` (`web/scorer.js`).
@@ -36,6 +36,7 @@ import {
   clearEphemeralCredentials,
   executeAuditAction,
   detectLearnerAudienceFromMarkdown,
+  probeProxyHealthVersion,
 } from './ai-service.js';
 import { getCheckGuidance } from './check-guidance.js';
 import {
@@ -56,6 +57,7 @@ import {
   reanchorFindingsList,
   stageAllAvailableFixes,
   applyAcceptedFixesTransition,
+  renderAnnotatedDocumentHtml,
 } from './studio-state.js';
 import {
   isGateEnabled,
@@ -813,7 +815,7 @@ function hydrateFindingPointGains() {
 
   const unitCheckCounts = new Map();
   for (const f of state.findings) {
-    if (f.decision === 'dismissed') continue;
+    if (!isActiveFinding(f)) continue;
     const key = `${f.unit}::${f.check}`;
     unitCheckCounts.set(key, (unitCheckCounts.get(key) || 0) + 1);
   }
@@ -873,9 +875,10 @@ function renderGoalsPillAndDocMetrics(markdown) {
   const wordCount = metrics.wordCount;
   const grade = metrics.gradeLevel;
   const explicitMins = detectPracticeMinutesInMarkdown(markdown);
-  const qCount =
-    state.auditPayload?.questions?.length ||
-    countInspectableAssessmentItems(markdown, state.track);
+  const qCount = Math.max(
+    countInspectableAssessmentItems(markdown, state.track),
+    state.auditPayload?.questions?.length || 0,
+  );
   const estActiveMins =
     explicitMins ||
     Math.max(1, Math.round(wordCount / 180 + qCount * 1.5));
@@ -1217,138 +1220,11 @@ function openInlineHighlightPopover(markEl, findingId, { focusInside = true } = 
 }
 
 function renderAnnotatedDocument(markdown) {
-  if (state.findings.length > 0) {
-    reanchorFindingsForMarkdown(markdown);
-  }
-
-  const anchored = state.findings
-    .filter((f) => f.range && isActiveFinding(f))
-    .sort((a, b) => a.range.start - b.range.start || b.range.end - a.range.end);
-
-  // Group overlapping spans within the same line so multi-check sentences show combined badges [O2 · O4]
-  const groups = [];
-  for (const f of anchored) {
-    const prev = groups[groups.length - 1];
-    let gStart = f.range.start;
-    let gEnd = f.range.end;
-    const rawSlice = markdown.slice(gStart, gEnd);
-    if (rawSlice.includes('\n')) {
-      // For multi-line block quotes (such as full Tokamak CATA tables), highlight the header line cleanly!
-      const firstNl = rawSlice.indexOf('\n');
-      if (firstNl > 0) {
-        gEnd = gStart + firstNl;
-      } else {
-        continue;
-      }
-    }
-
-    const lineSlice = markdown.slice(gStart, gEnd);
-    // If a quote spans a full Markdown table row (e.g., '| LO | |' or '| Stem | ... |'), narrow to inner cell text so <table> stays intact!
-    if (/^\s*\|.*\|\s*$/.test(lineSlice)) {
-      const innerMatch = /^\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$/.exec(lineSlice);
-      if (innerMatch) {
-        const targetText = innerMatch[2].trim() ? innerMatch[2] : innerMatch[1].trim();
-        const relIdx = lineSlice.lastIndexOf(targetText);
-        if (relIdx > 0) {
-          gStart += relIdx;
-          gEnd = gStart + targetText.length;
-        }
-      }
-    } else if (gStart === 0 || markdown[gStart - 1] === '\n') {
-      // Preserve heading ('### '), blockquote ('> '), and list markers ('- ', '1. ', 'A. ', '(A) ') outside <mark> so <h1>-<h4>, <blockquote>, and <ul>/<ol> stay unbroken!
-      const blockPrefixMatch =
-        /^(\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+))/.exec(
-          lineSlice,
-        );
-      if (blockPrefixMatch && blockPrefixMatch[1].length < lineSlice.length) {
-        gStart += blockPrefixMatch[1].length;
-      }
-    }
-
-    if (prev && gStart < prev.end) {
-      prev.items.push(f);
-    } else {
-      groups.push({ start: gStart, end: gEnd, items: [f] });
-    }
-  }
-
-  let cursor = 0;
-  const tokens = [];
-  const tokenMap = new Map();
-
-  groups.forEach((grp, idx) => {
-    if (grp.start < cursor) return;
-    tokens.push(markdown.slice(cursor, grp.start));
-    const placeholder = `@@LE_HL_${idx}@@`;
-    tokenMap.set(placeholder, grp);
-    tokens.push(placeholder);
-    cursor = grp.end;
-  });
-  tokens.push(markdown.slice(cursor));
-
-  const markedMd = tokens.join('');
-  let html = renderMarkdownBlocksToHtml(markedMd);
-
-  for (const [placeholder, grp] of tokenMap.entries()) {
-    const acceptedItems = grp.items.filter(
-      (x) => x.decision === 'accepted' && x.replacement !== undefined,
-    );
-    const acceptedItem = acceptedItems[0];
-    const primary =
-      acceptedItem ||
-      grp.items.find((x) => x.id === state.activeFindingId) ||
-      grp.items.find((x) => x.isBlocker) ||
-      grp.items[0];
-
-    const modClass = acceptedItem
-      ? 'le-hl--accepted'
-      : primary.decision === 'resolved_unverified'
-        ? 'le-hl--resolved_unverified'
-        : primary.isBlocker
-          ? 'le-hl--blocker'
-          : primary.status === 'unverified'
-            ? 'le-hl--unverified'
-            : primary.status === 'minor_risk' || primary.impact === 'low'
-              ? 'le-hl--craft'
-              : '';
-    const activeClass = grp.items.some((x) => x.id === state.activeFindingId) ? 'is-active' : '';
-    const spanText = markdown.slice(grp.start, grp.end);
-
-    const isMultiLineReplacement = Boolean(
-      acceptedItem && (acceptedItem.quote.includes('\n') || String(acceptedItem.replacement).includes('\n')),
-    );
-    const stripLeadingMarker = (s) =>
-      String(s || '').replace(
-        /^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+[.)]\s+|(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+)/,
-        '',
-      );
-    const displaySpan =
-      acceptedItems.length > 1
-        ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged ${acceptedItems.length} Combined Fixes ✓]</strong>`
-        : acceptedItem
-          ? isMultiLineReplacement
-            ? `${formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false })} <strong>[Staged Block Rewrite ✓]</strong>`
-            : `<del style="opacity:0.7">${formatInlineMarkdown(escapeHtml(stripLeadingMarker(acceptedItem.quote)), { allowInteractiveLinks: false })}</del> → <strong>${formatInlineMarkdown(
-                escapeHtml(stripLeadingMarker(acceptedItem.replacement) || '[Removed]'),
-                { allowInteractiveLinks: false },
-              )}</strong>`
-          : formatInlineMarkdown(escapeHtml(spanText), { allowInteractiveLinks: false });
-
-    const badgeLabel = grp.items
-      .map((x) => (x.decision === 'accepted' ? `${x.check} ✓` : x.check))
-      .join(' · ');
-    const allIds = grp.items.map((x) => x.id).join(' ');
-
-    const replacementHtml = `<mark class="le-hl ${modClass} ${activeClass}" data-finding-id="${
-      primary.id
-    }" data-finding-ids="${allIds}" tabindex="0" role="button" aria-label="Inspect finding ${escapeHtml(
-      badgeLabel,
-    )}: ${escapeHtml(primary.title)}">${displaySpan}<span class="le-hl__badge">${escapeHtml(badgeLabel)}</span></mark>`;
-
-    html = html.replace(placeholder, () => replacementHtml);
-  }
-
-  els.annotatedCanvas.innerHTML = html;
+  els.annotatedCanvas.innerHTML = renderAnnotatedDocumentHtml(
+    markdown,
+    state.findings,
+    state.activeFindingId,
+  );
 
   els.annotatedCanvas.querySelectorAll('mark.le-hl').forEach((markEl) => {
     const activate = (e) => {
@@ -1370,206 +1246,6 @@ function renderAnnotatedDocument(markdown) {
       }
     });
   });
-}
-
-function renderMarkdownBlocksToHtml(md) {
-  const lines = md.split('\n');
-  const out = [];
-  let listTag = null; // 'ul' | 'ol' | 'ol-alpha' | null
-  let tableRows = [];
-  let inCodeFence = false;
-  let codeFenceLang = '';
-  let codeLines = [];
-
-  const flushCodeFence = () => {
-    if (!inCodeFence && codeLines.length === 0) return;
-    const langAttr = codeFenceLang ? ` data-lang="${escapeHtml(codeFenceLang)}"` : '';
-    out.push(
-      `<pre class="annotated-code-block"><code${langAttr}>${codeLines.join('\n')}</code></pre>`,
-    );
-    inCodeFence = false;
-    codeFenceLang = '';
-    codeLines = [];
-  };
-
-  const flushList = () => {
-    if (listTag) {
-      out.push(listTag === 'ol-alpha' ? '</ol>' : `</${listTag}>`);
-      listTag = null;
-    }
-  };
-
-  const flushTable = () => {
-    if (tableRows.length === 0) return;
-    const parsed = tableRows
-      .filter((r) => !/^\|\s*[-:]+/.test(r))
-      .map((r) =>
-        r
-          .replace(/^\||\|$/g, '')
-          .split('|')
-          .map((c) => formatInlineMarkdown(escapeHtml(c.trim()))),
-      );
-    if (parsed.length > 0) {
-      const isKeyValueCustomElement =
-        parsed[0].length === 2 && /CustomElement/i.test(parsed[0][0]);
-      const head = `<thead><tr>${parsed[0]
-        .map((c) => `<th scope="col">${c}</th>`)
-        .join('')}</tr></thead>`;
-      const body =
-        parsed.length > 1
-          ? `<tbody>${parsed
-              .slice(1)
-              .map((row) =>
-                isKeyValueCustomElement && row.length === 2
-                  ? `<tr><th scope="row">${row[0]}</th><td>${row[1]}</td></tr>`
-                  : `<tr>${row.map((c) => `<td>${c}</td>`).join('')}</tr>`,
-              )
-              .join('')}</tbody>`
-          : '';
-      out.push(`<table>${head}${body}</table>`);
-    }
-    tableRows = [];
-  };
-
-  for (const rawLine of lines) {
-    const fenceMatch = /^\s*(?:`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/.exec(rawLine);
-    if (fenceMatch) {
-      if (!inCodeFence) {
-        flushList();
-        flushTable();
-        inCodeFence = true;
-        codeFenceLang = fenceMatch[1] || '';
-        codeLines = [];
-      } else {
-        flushCodeFence();
-      }
-      continue;
-    }
-
-    if (inCodeFence) {
-      codeLines.push(escapeHtml(rawLine));
-      continue;
-    }
-
-    const trimmed = rawLine.trim();
-    if (/^\|.+\|$/.test(trimmed)) {
-      flushList();
-      tableRows.push(trimmed);
-      continue;
-    } else {
-      flushTable();
-    }
-
-    if (!trimmed) {
-      flushList();
-      continue;
-    }
-
-    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
-      flushList();
-      out.push('<hr class="annotated-hr" />');
-    } else if (/^####\s+/.test(trimmed)) {
-      flushList();
-      out.push(`<h4>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^####\s+/, '')))}</h4>`);
-    } else if (/^###\s+/.test(trimmed)) {
-      flushList();
-      out.push(`<h3>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^###\s+/, '')))}</h3>`);
-    } else if (/^##\s+/.test(trimmed)) {
-      flushList();
-      out.push(`<h2>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^##\s+/, '')))}</h2>`);
-    } else if (/^#\s+/.test(trimmed)) {
-      flushList();
-      out.push(`<h1>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^#\s+/, '')))}</h1>`);
-    } else if (/^>\s?/.test(trimmed)) {
-      flushList();
-      out.push(
-        `<blockquote>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^>\s?/, '')))}</blockquote>`,
-      );
-    } else if (/^[-*•]\s+/.test(trimmed)) {
-      if (listTag !== 'ul') {
-        flushList();
-        out.push('<ul>');
-        listTag = 'ul';
-      }
-      out.push(`<li>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^[-*•]\s+/, '')))}</li>`);
-    } else if (/^\d+[.)]\s+/.test(trimmed)) {
-      if (listTag !== 'ol') {
-        flushList();
-        out.push('<ol>');
-        listTag = 'ol';
-      }
-      out.push(`<li>${formatInlineMarkdown(escapeHtml(trimmed.replace(/^\d+[.)]\s+/, '')))}</li>`);
-    } else if (
-      /^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/.test(trimmed) &&
-      !/^[A-Ea-e]:\s*(?:Correct|Incorrect)\b/i.test(trimmed)
-    ) {
-      if (listTag !== 'ol-alpha') {
-        flushList();
-        out.push('<ol type="A" class="annotated-alpha-list">');
-        listTag = 'ol-alpha';
-      }
-      out.push(
-        `<li>${formatInlineMarkdown(
-          escapeHtml(trimmed.replace(/^(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s+/, '')),
-        )}</li>`,
-      );
-    } else {
-      flushList();
-      out.push(`<p>${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
-    }
-  }
-
-  flushCodeFence();
-  flushList();
-  flushTable();
-  return out.join('\n');
-}
-
-function formatInlineMarkdown(escaped, { allowInteractiveLinks = true } = {}) {
-  const codeTokens = [];
-  const mediaAndLinkTokens = [];
-  let text = String(escaped ?? '').replace(/`([^`]+)`/g, (_m, codeBody) => {
-    const idx = codeTokens.push(`<code>${codeBody}</code>`) - 1;
-    return `\x00CODE_${idx}\x00`;
-  });
-
-  // 1. Markdown images: ![alt](src) -> accessible media preview chip
-  text = text.replace(
-    /!\[\s*([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
-    (_m, rawAlt) => {
-      const cleanAlt = String(rawAlt || '').trim();
-      const chipHtml = cleanAlt
-        ? `<span class="annotated-media-chip" role="img" aria-label="Image: ${cleanAlt}">🖼 <strong>Image:</strong> ${cleanAlt}</span>`
-        : `<span class="annotated-media-chip annotated-media-chip--warn" role="img" aria-label="Image missing alt text">🖼 <strong>Image</strong> (missing alt text)</span>`;
-      const idx = mediaAndLinkTokens.push(chipHtml) - 1;
-      return `\x00MEDIA_${idx}\x00`;
-    },
-  );
-
-  // 2. Safe Markdown links: [label](https://... | mailto:... | /... | #...)
-  text = text.replace(
-    /\[([^\]]+)\]\(((?:https?:\/\/|mailto:|\/|#)[^)\s]+)\)/g,
-    (_m, rawLabel, rawHref) => {
-      const styledLabel = String(rawLabel || '')
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>');
-      const linkHtml = allowInteractiveLinks
-        ? `<a href="${rawHref}" class="annotated-ext-link" target="_blank" rel="noopener noreferrer">${styledLabel} ↗</a>`
-        : `<span class="annotated-ext-link">${styledLabel} ↗</span>`;
-      const idx = mediaAndLinkTokens.push(linkHtml) - 1;
-      return `\x00MEDIA_${idx}\x00`;
-    },
-  );
-
-  // 3. Emphasis outside URLs/code
-  text = text
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>');
-
-  // 4. Restore media/link and code tokens
-  text = text.replace(/\x00MEDIA_(\d+)\x00/g, (_m, idx) => mediaAndLinkTokens[Number(idx)] || '');
-  text = text.replace(/\x00CODE_(\d+)\x00/g, (_m, idx) => codeTokens[Number(idx)] || '');
-  return text;
 }
 
 function renderScoreCard(isStaleVersion = false) {
@@ -2755,10 +2431,7 @@ function renderKliKcPanel() {
       v?.markdown || '',
       state.track,
       state.auditPayload?.questions || [],
-    ).map((it) => ({
-      ...it,
-      loTag: it.loTag === 'Unassigned_LO' ? 'LO1' : it.loTag,
-    }));
+    );
     const torusCoverage =
       torusItems.length > 0 ? summarizeTorusLoCoverage(torusItems) : undefined;
     const csv = formatKcLoInstrumentationCsv({
@@ -4231,6 +3904,25 @@ function bindEvents() {
     if (els.selectRamProvider) {
       els.selectRamProvider.value = st.provider || 'gemini';
       els.groupRamBaseUrl.hidden = els.selectRamProvider.value !== 'openai_compatible';
+    }
+    const healthBanner = document.getElementById('proxy-health-status');
+    if (healthBanner) {
+      if (st.proxyUrl) {
+        healthBanner.hidden = false;
+        healthBanner.textContent = 'Checking live Cloudflare Worker version...';
+        probeProxyHealthVersion(st.proxyUrl).then((h) => {
+          if (!h.rubricVersion || h.rubricVersion === 'unreachable') {
+            healthBanner.textContent =
+              'Proxy health: offline or unreachable — Offline Rubric remains available.';
+          } else if (h.isLagging) {
+            healthBanner.textContent = `Proxy Worker at v${h.rubricVersion} (Studio v${h.expectedVersion}) — Self-Healing Rubric v${h.expectedVersion} Prompt Override active automatically!`;
+          } else {
+            healthBanner.textContent = `Proxy Worker synced at Rubric v${h.rubricVersion} ✓`;
+          }
+        });
+      } else {
+        healthBanner.hidden = true;
+      }
     }
     openModal(els.modalConn, e.currentTarget);
   });

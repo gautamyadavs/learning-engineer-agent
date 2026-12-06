@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { deflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
@@ -27,10 +28,15 @@ import type { RubricSpec, PriorKnowledgeItem } from './scorer.ts';
 import { SAMPLE_DOCUMENTS } from '../../../web/samples.js';
 import {
   docxXmlToCleanMarkdown,
+  extractDocxToMarkdown,
   htmlToCleanMarkdown,
   shouldConvertPastedHtmlToMarkdown,
 } from '../../../web/docx-loader.js';
 import { getCheckGuidance } from '../../../web/check-guidance.js';
+import {
+  CANONICAL_RUBRIC_VERSION,
+  buildCanonicalSystemInstruction,
+} from '../../../web/prompt-spec.js';
 import {
   normalizeModelReviewPayload,
   safeNormalizeLlmQuestionFormat,
@@ -45,6 +51,9 @@ import {
   clearEphemeralCredentials,
   getPilotFixQuotaState,
   recordSharedPilotFixUsage,
+  probeProxyHealthVersion,
+  getProxyHealthStatus,
+  setCachedProxyVersionForTest,
 } from '../../../web/ai-service.js';
 import {
   runDeterministicAudit,
@@ -73,6 +82,7 @@ import {
   reanchorFindingsList,
   stageAllAvailableFixes,
   applyAcceptedFixesTransition,
+  renderAnnotatedDocumentHtml,
 } from '../../../web/studio-state.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -81,7 +91,7 @@ const rubric: RubricSpec = JSON.parse(readFileSync(rubricPath, 'utf8'));
 
 describe('rubric-v0.3.json structural invariants', () => {
   it('allocates exactly 100 points (94 visible + 6 PK-1) on all 4 tracks and validates all 7 question formats + DG-01..04', () => {
-    assert.equal(rubric.rubric_version, '0.9.0');
+    assert.equal(rubric.rubric_version, '1.0.0');
     assert.equal(rubric.checks.length, 114);
     assert.equal(rubric.credit_rule?.document_checks, 'proportional_unit_credit');
     assert.equal(
@@ -2439,8 +2449,13 @@ Feedback: The answer is 21.0.`;
       appJsText.includes('els.railTabKc.hidden = false'),
       'web/app.js must unhide KLI KCs tab across all 4 tracks',
     );
+    const studioStateForSuite12 = readFileSync(
+      resolve(__dirname, '../../../web/studio-state.js'),
+      'utf8',
+    );
     assert.ok(
-      appJsText.includes('<th scope="col">') && appJsText.includes('<th scope="row">'),
+      studioStateForSuite12.includes('<th scope="col">') &&
+        studioStateForSuite12.includes('<th scope="row">'),
       'WCAG 1.3.1 table header scope attributes must be rendered in Annotated View',
     );
     assert.ok(
@@ -3029,8 +3044,13 @@ Scoring: Graded by teacher for good effort.`;
         appJsText.includes('linkedLoTrimsApplied'),
       'P1-3: btn-stage-kc-trims must trim Reference LOs in v.linkedLoMarkdown when LOs are external',
     );
+    const studioStateForSuite14 = readFileSync(
+      resolve(__dirname, '../../../web/studio-state.js'),
+      'utf8',
+    );
     assert.ok(
-      appJsText.includes('annotated-media-chip') && appJsText.includes('annotated-ext-link'),
+      studioStateForSuite14.includes('annotated-media-chip') &&
+        studioStateForSuite14.includes('annotated-ext-link'),
       'P1-4: formatInlineMarkdown must render accessible media preview chips and external links in Annotated View',
     );
     assert.ok(
@@ -3515,7 +3535,7 @@ Feedback:
       rubric,
       'Live LLM',
     );
-    assert.match(normTrack3.summary, /Rubric v0\.9\.0/);
+    assert.match(normTrack3.summary, /Rubric v1\.0\.0/);
     assert.ok(!normTrack3.summary.includes('v0.7.0'));
 
     // P1-3..P1-6 static verification in web/app.js & styles.css
@@ -3884,6 +3904,7 @@ Feedback:
 
     // P1-6: Cloudflare Worker & ai-service.js v0.8.4 parity
     const workerText = readFileSync(resolve(__dirname, '../../../proxy/cloudflare-worker.js'), 'utf8');
+    const promptSpecText = readFileSync(resolve(__dirname, '../../../web/prompt-spec.js'), 'utf8');
     const aiServiceText = readFileSync(resolve(__dirname, '../../../web/ai-service.js'), 'utf8');
     const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
     const studioStateText = readFileSync(
@@ -3893,16 +3914,19 @@ Feedback:
     const stylesText = readFileSync(resolve(__dirname, '../../../styles.css'), 'utf8');
 
     assert.ok(
-      workerText.includes("rubricVersion: '0.9.0'") &&
+      workerText.includes("rubricVersion: '1.0.0'") &&
         !workerText.includes('0.7.1') &&
-        workerText.includes('OLI TOKAMAK TABLE SAFETY') &&
-        aiServiceText.includes('OLI TOKAMAK TABLE SAFETY'),
-      'P1-6: Cloudflare Worker and ai-service.js must enforce v0.9.0 single-line Tokamak & multi-format repair rules',
+        promptSpecText.includes('OLI TOKAMAK TABLE SAFETY') &&
+        workerText.includes('buildCanonicalSystemInstruction') &&
+        aiServiceText.includes('buildCanonicalSystemInstruction'),
+      'P1-6: Cloudflare Worker and ai-service.js must share v1.0.0 prompt-spec.js single-line Tokamak & multi-format repair rules',
     );
 
     // P1-1, P1-2, P1-3, P1-4, P1-5, P2-2 static checks in web/app.js, web/studio-state.js & styles.css
     assert.ok(
-      appJsText.includes('annotated-code-block') && stylesText.includes('.annotated-code-block'),
+      studioStateText.includes('annotated-code-block') &&
+        appJsText.includes('renderAnnotatedDocumentHtml') &&
+        stylesText.includes('.annotated-code-block'),
       'P1-1: renderMarkdownBlocksToHtml & styles.css must render fenced code blocks cleanly',
     );
     assert.ok(
@@ -5393,7 +5417,7 @@ D. Wind`;
     assert.ok(
       studioStateText.includes('export function buildMergedAcceptedSpliceGroups') &&
         appJsText.includes('buildMergedAcceptedSpliceGroups(v.markdown, accepted)') &&
-        appJsText.includes('[Staged ${acceptedItems.length} Combined Fixes ✓]'),
+        studioStateText.includes('[Staged ${acceptedItems.length} Combined Fixes ✓]'),
       'P1-4: #modal-diff, Apply, and Annotated View must share merged splice groups',
     );
     assert.ok(
@@ -5402,8 +5426,8 @@ D. Wind`;
       'P1-3: PK re-audit must preserve existing triage/exclusions and live-sync Assumed Prerequisite -> PK toggles',
     );
     assert.ok(
-      appJsText.includes('<hr class="annotated-hr" />') &&
-        appJsText.includes('<ol type="A" class="annotated-alpha-list">') &&
+      studioStateText.includes('<hr class="annotated-hr" />') &&
+        studioStateText.includes('<ol type="A" class="annotated-alpha-list">') &&
         /\.diff-add\s*\{[\s\S]*?white-space:\s*pre-wrap;/.test(cssText),
       'P2-1: Annotated View must render <hr>, <ol type="A">, and multi-line .diff-add wrapping',
     );
@@ -5883,9 +5907,9 @@ Feedback: **A (Correct):** 9 / (9 + 90) = 9.09%. **B (Incorrect):** Omits true p
       'P1-1: ingestUploadedFile must distinguish standalone Knowledge Check / Practice Activity quizzes from Lesson Pages!',
     );
     assert.ok(
-      appJs.includes('html = html.replace(placeholder, () => replacementHtml);') &&
+      studioStateJs.includes('html = html.replace(placeholder, () => replacementHtml);') &&
         appJs.includes('resolveGeneratedFixReplacement('),
-      'P0-4 & P2-1: web/app.js must use callback replacement and resolveGeneratedFixReplacement!',
+      'P0-4 & P2-1: studio-state.js & web/app.js must use callback replacement and resolveGeneratedFixReplacement!',
     );
     assert.ok(
       !appJs.includes('v0.8.7'),
@@ -6657,6 +6681,639 @@ describe('Suite 21 · v0.9.0 Round-10 Architectural Consolidation: Executable v1
     );
   });
 });
+
+describe('Suite 22 · v1.0.0 Convergence Gate: 114/114 Zero-Revision-Note Sweep, Shared prompt-spec.js & Self-Healing Proxy, Binary ZIP .docx _rels Images/Links/Checkboxes, K–5 Goals×Metrics×PK Isolation & Pure Annotated View HTML', () => {
+  it('Gate 1 (P0-2) · Exhaustive 114/114 rubric-check sweep emits ZERO Revision Note blockquotes and actively applies Steer Chip transformations on existing replacements', () => {
+    assert.equal(rubric.checks.length, 114);
+    const sampleDoc = '### Sample Section\nSample instructional or assessment line.';
+    const sampleLo = '- **LO1:** Analyze governing conditions across authentic scenarios.';
+
+    for (const chk of rubric.checks) {
+      const fix = synthesizeContextAwareFallbackFix(sampleDoc, sampleLo, {
+        checkId: chk.id,
+        targetQuote: 'Sample instructional or assessment line.',
+        doneWhen: chk.done_when || '',
+      });
+      assert.ok(
+        fix && typeof fix.replacement === 'string' && fix.replacement.trim().length > 8,
+        `Check ${chk.id} must synthesize a non-empty Markdown replacement`,
+      );
+      assert.ok(
+        !/Revision\s+Note/i.test(fix.replacement),
+        `Check ${chk.id} must NEVER emit a '> **Revision Note (...):**' meta-blockquote (got: ${fix.replacement})`,
+      );
+      assert.ok(
+        !/\[insert\s+here\]|\bTBD\b/i.test(fix.replacement),
+        `Check ${chk.id} must NEVER emit placeholder tokens`,
+      );
+      assert.notEqual(
+        fix.replacement.trim(),
+        'Sample instructional or assessment line.',
+        `Check ${chk.id} must produce a genuine edit rather than an unchanged no-op`,
+      );
+    }
+
+    // Active Steer transformations on pre-existing currentReplacement (Simpler for Learners & More Concise)
+    const denseCandidate =
+      'Determine whether heteroscedasticity violates governing preconditions in order to justify linear model fit.';
+    const plainSteered = synthesizeContextAwareFallbackFix('Line 1.', sampleLo, {
+      checkId: 'O7',
+      targetQuote: 'Line 1.',
+      currentReplacement: denseCandidate,
+      steerInstruction: 'Simpler for Learners: Rewrite using simpler, plain-language vocabulary.',
+    });
+    assert.notEqual(plainSteered.replacement, denseCandidate);
+    assert.match(plainSteered.replacement, /uneven error spread|key starting clues/i);
+
+    const conciseSteered = synthesizeContextAwareFallbackFix('Line 1.', sampleLo, {
+      checkId: 'O7',
+      targetQuote: 'Line 1.',
+      currentReplacement: denseCandidate,
+      steerInstruction: 'More Concise: Tighten into a shorter, punchier rewrite.',
+    });
+    assert.notEqual(conciseSteered.replacement, denseCandidate);
+    assert.ok(conciseSteered.replacement.length < denseCandidate.length);
+  });
+
+  it('Gate 2 (P0-1) · Shared web/prompt-spec.js single source of truth + Self-Healing Proxy Client injects CLIENT_RUBRIC_SPEC_OVERRIDE when live Worker lags at v0.7.1', async () => {
+    assert.equal(CANONICAL_RUBRIC_VERSION, '1.0.0');
+    for (const track of [
+      'objectives_only',
+      'assessment_quiz',
+      'lesson_activity',
+      'full_module',
+    ] as const) {
+      const revPrompt = buildCanonicalSystemInstruction('review', track, '1.0.0');
+      assert.match(revPrompt, /Rubric v1\.0\.0/);
+    }
+    const fixPrompt = buildCanonicalSystemInstruction('generate_fix', 'assessment_quiz', '1.0.0');
+    assert.match(fixPrompt, /OLI TOKAMAK TABLE SAFETY/);
+    assert.match(fixPrompt, /Scoring Checklist \(2 pts\)/);
+    assert.match(fixPrompt, /matchK-Feedback1/);
+
+    const aiServiceText = readFileSync(resolve(__dirname, '../../../web/ai-service.js'), 'utf8');
+    assert.ok(
+      !aiServiceText.includes('function buildDirectSystemPrompt'),
+      'ai-service.js must not maintain a duplicate buildDirectSystemPrompt function',
+    );
+
+    const testProxyUrl = 'https://mock-lagging-worker.example.workers.dev';
+    const origFetch = globalThis.fetch;
+    const capturedPosts: any[] = [];
+
+    try {
+      setCachedProxyVersionForTest(testProxyUrl, null);
+      configureConnection({ proxyUrl: testProxyUrl });
+      clearEphemeralCredentials();
+      configureConnection({ proxyUrl: testProxyUrl });
+
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const method = String(init?.method || 'GET').toUpperCase();
+        if (method === 'GET') {
+          return new Response(JSON.stringify({ ok: true, rubricVersion: '0.7.1' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const parsedBody = JSON.parse(String(init?.body || '{}'));
+        capturedPosts.push(parsedBody);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            provider: 'gemini',
+            model: 'gemini-2.5-flash',
+            data: {
+              quote: 'Explain why puddles dry up.',
+              replacement:
+                'Explain why puddles dry up.\n\n**Scoring Checklist (2 pts):**\n- **2 pts (Got It!):** Connects sun warmth to liquid water turning into water vapor.',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const health = await probeProxyHealthVersion(testProxyUrl);
+      assert.equal(health.rubricVersion, '0.7.1');
+      assert.equal(health.isLagging, true);
+      assert.equal(getProxyHealthStatus(testProxyUrl).selfHealingActive, true);
+
+      const fixResult = await executeAuditAction({
+        action: 'generate_fix',
+        track: 'assessment_quiz',
+        docMarkdown: '### Question 1 (LO1)\nExplain why puddles dry up.',
+        linkedLoMarkdown: '- **LO1:** Explain evaporation in everyday outdoor examples.',
+        rubric,
+        educatorGoals: { learnerLevel: 'k5_elementary', domain: 'Science', stakes: 'formative' },
+        extraContext: { checkId: 'OE-01', targetQuote: 'Explain why puddles dry up.' },
+      });
+
+      assert.equal(capturedPosts.length, 1);
+      assert.match(
+        String(capturedPosts[0].extraContext?.CLIENT_RUBRIC_SPEC_OVERRIDE || ''),
+        /Precision Fix Writer \(v1\.0\.0\)/,
+        'Lagging v0.7.1 Worker must automatically receive v1.0.0 CLIENT_RUBRIC_SPEC_OVERRIDE!',
+      );
+      assert.match(fixResult.replacement, /Scoring Checklist \(2 pts\)/);
+
+      // Once Worker is redeployed to 1.0.0, zero override payload overhead is sent!
+      setCachedProxyVersionForTest(testProxyUrl, '1.0.0');
+      assert.equal(getProxyHealthStatus(testProxyUrl).isLagging, false);
+      await executeAuditAction({
+        action: 'generate_fix',
+        track: 'assessment_quiz',
+        docMarkdown: '### Question 1 (LO1)\nExplain why puddles dry up.',
+        linkedLoMarkdown: '- **LO1:** Explain evaporation.',
+        rubric,
+        extraContext: { checkId: 'OE-01', targetQuote: 'Explain why puddles dry up.' },
+      });
+      assert.equal(capturedPosts[1].extraContext?.CLIENT_RUBRIC_SPEC_OVERRIDE, undefined);
+    } finally {
+      globalThis.fetch = origFetch;
+      setCachedProxyVersionForTest(testProxyUrl, null);
+      configureConnection({ proxyUrl: '' });
+    }
+  });
+
+  it('Gate 3 (P0-4) · Real binary ZIP .docx archive (document.xml + numbering.xml + document.xml.rels with deflate-raw) preserves images, hyperlinks & Word <w14:checkbox> controls so M2 catches accessibility flaws', async () => {
+    const buildZipBuffer = (
+      entries: Array<{ name: string; content: string; deflate?: boolean }>,
+    ): ArrayBuffer => {
+      const enc = new TextEncoder();
+      const localParts: Uint8Array[] = [];
+      const cdParts: Uint8Array[] = [];
+      let offset = 0;
+
+      for (const entry of entries) {
+        const nameBytes = enc.encode(entry.name);
+        const rawBytes = enc.encode(entry.content);
+        const method = entry.deflate !== false ? 8 : 0;
+        const dataBytes = method === 8 ? new Uint8Array(deflateRawSync(rawBytes)) : rawBytes;
+
+        const localHdr = new Uint8Array(30 + nameBytes.length + dataBytes.length);
+        const lv = new DataView(localHdr.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(18, dataBytes.length, true);
+        lv.setUint32(22, rawBytes.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);
+        localHdr.set(nameBytes, 30);
+        localHdr.set(dataBytes, 30 + nameBytes.length);
+        localParts.push(localHdr);
+
+        const cdHdr = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(cdHdr.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(20, dataBytes.length, true);
+        cv.setUint32(24, rawBytes.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        cdHdr.set(nameBytes, 46);
+        cdParts.push(cdHdr);
+
+        offset += localHdr.length;
+      }
+
+      const cdSize = cdParts.reduce((s, p) => s + p.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+
+      const totalLen = offset + cdSize + 22;
+      const out = new Uint8Array(totalLen);
+      let cursor = 0;
+      for (const p of [...localParts, ...cdParts, eocd]) {
+        out.set(p, cursor);
+        cursor += p.length;
+      }
+      return out.buffer;
+    };
+
+    const docXml = `<w:document><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Causal Diagrams Lesson</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Learning Objectives</w:t></w:r></w:p>
+      <w:p><w:r><w:t>- LO1: Identify confounding backdoor paths in causal DAGs.</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Section 1: Confounding</w:t></w:r></w:p>
+      <w:p>
+        <w:r><w:drawing><wp:inline><wp:docPr id="1" name="Picture 1" descr=""/><a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="IMG_4092.PNG"/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId7"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+      </w:p>
+      <w:p>
+        <w:r><w:t xml:space="preserve">To read the study appendix, </w:t></w:r>
+        <w:hyperlink r:id="rId4"><w:r><w:t>click here</w:t></w:r></w:hyperlink>
+        <w:r><w:t>.</w:t></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>Learn by Doing 1 (LO1)</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Select all backdoor confounders:</w:t></w:r></w:p>
+      <w:p><w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>Baseline severity influencing treatment and outcome</w:t></w:r></w:p>
+      <w:p><w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>Post-treatment mediator on the causal pathway</w:t></w:r></w:p>
+    </w:body></w:document>`;
+
+    const relsXml = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://cmu.edu/oli-confounding-guide" TargetMode="External"/>
+      <Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/dag_plot.png"/>
+    </Relationships>`;
+
+    const zipBuf = buildZipBuffer([
+      { name: 'word/document.xml', content: docXml, deflate: true },
+      { name: 'word/_rels/document.xml.rels', content: relsXml, deflate: true },
+    ]);
+
+    const extractedMd = await extractDocxToMarkdown(zipBuf, 'Causal_Module.docx');
+    assert.match(extractedMd, /!\[IMG_4092\.PNG\]\(media\/dag_plot\.png\)/);
+    assert.match(extractedMd, /\[click here\]\(https:\/\/cmu\.edu\/oli-confounding-guide\)/);
+    assert.match(extractedMd, /- \[x\] Baseline severity influencing treatment and outcome/);
+    assert.match(extractedMd, /- \[ \] Post-treatment mediator on the causal pathway/);
+
+    // Verify M2 immediately flags BOTH the raw filename alt-text image AND the 'click here' hyperlink!
+    const lessonAudit = runDeterministicAudit({
+      track: 'lesson_activity',
+      docMarkdown: extractedMd,
+      rubric,
+    });
+    const sec1 = lessonAudit.results.find((r: any) => r.unit === 'sec-1')!;
+    const m2Findings = sec1.findings.filter((f: any) => f.check === 'M2' && f.status === 'revise');
+    assert.ok(
+      m2Findings.length >= 2,
+      `Expected M2 to catch both .docx image filename alt text and 'click here' link (got ${m2Findings.length})`,
+    );
+  });
+
+  it('Gate 4 (P0-3) · Full K–5 Goals -> Audit -> Stage All -> Apply -> Readability Metrics -> PK-1 pipeline preserves <= 6.5 prose grade and zero false pk-rubric-lit prerequisite', async () => {
+    configureConnection({ proxyUrl: '' });
+    clearEphemeralCredentials();
+
+    const k5WaterExitTicket = [
+      '# 5th-Grade Science Exit Ticket: Puddles in the Sun',
+      'Purpose: Quick formative check after our outdoor water lab.',
+      '',
+      '## Learning Objectives',
+      '- **LO1:** Explain how warm sunlight turns liquid puddle water into water vapor.',
+      '',
+      '### Question 1 (LO1 · Short Answer)',
+      'After morning rain, a puddle on the warm playground disappears by lunch. Explain in 1–2 sentences where the water went and what caused the change.',
+    ].join('\n');
+
+    const v1Metrics = extractAuthorableProseForMetrics(k5WaterExitTicket);
+    assert.ok(
+      v1Metrics.gradeLevel !== null && v1Metrics.gradeLevel <= 6.5,
+      `Expected K–5 v1 prose grade <= 6.5, got ${v1Metrics.gradeLevel}`,
+    );
+
+    const k5Goals = {
+      learnerLevel: 'k5_elementary',
+      domain: '5th-Grade Science',
+      stakes: 'formative',
+    };
+    const v1Audit = await executeAuditAction({
+      action: 'review',
+      track: 'assessment_quiz',
+      docMarkdown: k5WaterExitTicket,
+      rubric,
+      educatorGoals: k5Goals,
+    });
+
+    // Flatten findings, reanchor, Stage All -> Apply to v2
+    const findings: any[] = [];
+    let rank = 1;
+    for (const r of v1Audit.results || []) {
+      for (const f of r.findings || []) {
+        if (f.status === 'revise' || f.status === 'unverified') {
+          findings.push({
+            ...f,
+            id: `${r.unit}:${f.check}:${rank++}`,
+            unit: r.unit,
+            unitLabel: r.label || r.unit,
+            decision: 'pending',
+          });
+        }
+      }
+    }
+    for (const q of v1Audit.questions || []) {
+      for (const f of q.findings || []) {
+        if (f.status === 'revise' || f.status === 'unverified') {
+          findings.push({
+            ...f,
+            id: `${q.id}:${f.check}:${rank++}`,
+            unit: q.id,
+            unitLabel: q.label || q.id,
+            decision: 'pending',
+          });
+        }
+      }
+    }
+    const folded = foldCoResolvedFindings(findings);
+    reanchorFindingsList(folded, k5WaterExitTicket);
+    const stagedCount = stageAllAvailableFixes(folded);
+    assert.ok(stagedCount >= 1);
+
+    const versions: any[] = [
+      { id: 'v1', label: 'v1', title: 'Puddles', markdown: k5WaterExitTicket, linkedLoMarkdown: '' },
+    ];
+    const transition = applyAcceptedFixesTransition({
+      versions,
+      currentVersionIdx: 0,
+      findings: folded,
+      scoredVersionId: 'v1',
+      auditPayload: v1Audit,
+      pkAudit: null,
+    });
+    const v2Md = transition.newVer.markdown;
+
+    assert.match(
+      v2Md,
+      /\*\*Scoring Checklist \(2 pts\):\*\*/,
+      'K–5 Educator Goals must emit child-friendly Scoring Checklist (2 pts) instead of Analytic Scoring Rubric!',
+    );
+    assert.ok(!/Analytic Scoring Rubric/i.test(v2Md));
+
+    const v2Metrics = extractAuthorableProseForMetrics(v2Md);
+    assert.ok(
+      v2Metrics.gradeLevel !== null && v2Metrics.gradeLevel <= 6.5,
+      `Expected K–5 v2 student prose grade to remain <= 6.5 after applying rubric & feedback (got ${v2Metrics.gradeLevel})`,
+    );
+
+    const pkItems = generateDeterministicPriorKnowledge({
+      track: 'assessment_quiz',
+      docMarkdown: v2Md,
+      linkedLoMarkdown: '',
+    });
+    assert.ok(
+      !pkItems.some((p: any) => /analytic rubric criteria|rubric/i.test(p.statement)),
+      'PK-1 must NEVER flag instructor rubric metadata as a student prerequisite for Water Cycle!',
+    );
+  });
+
+  it('Gate 5 (P1-1, P1-2, P1-3, P1-4) · Pure renderAnnotatedDocumentHtml invariants, OLI Tokamak Matching v2 Ready, co-staged IWF-09+FB-M1, sequential Track 4 S2, and KC–LO CSV Unassigned_LO parity', () => {
+    // 1. P1-3a: Staged multi-line CATA-01 in Annotated View consumes old checkbox lines (zero ghost [ ] items)
+    const cataMd = [
+      'Purpose: Formative check.',
+      '## Learning Objectives',
+      '- **LO1:** Identify valid regression assumptions.',
+      '',
+      '### Question 1 (LO1 · CATA)',
+      'Select all valid OLS assumptions:',
+      '- [x] Linearity in parameters',
+      '- [ ] Zero variance of predictors',
+      '- [x] Independent errors',
+    ].join('\n');
+    const cataAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: cataMd, rubric });
+    const cataFinding = {
+      ...cataAudit.questions[0].findings.find((f: any) => f.check === 'CATA-01'),
+      id: 'q1:CATA-01',
+      unit: 'q1',
+      unitLabel: cataAudit.questions[0].label,
+      title: 'Convert CATA to Yes/No MTF',
+      decision: 'accepted',
+    };
+    reanchorFindingsList([cataFinding], cataMd);
+    const renderedCataHtml = renderAnnotatedDocumentHtml(cataMd, [cataFinding], 'q1:CATA-01');
+    assert.match(renderedCataHtml, /\[Staged Block Rewrite ✓\]/);
+    assert.ok(
+      !renderedCataHtml.includes('Zero variance of predictors'),
+      'Staged multi-line CATA-01 must consume replaced checkbox lines so zero ghost lines remain underneath!',
+    );
+
+    // 2. P1-3b: Staged single-row Tokamak '| LO | |' -> '| LO | LO1 |' renders zero raw pipe delimiters inside <th>
+    const tokamakBlankLoMd = [
+      '## Learning Objectives',
+      '- **LO1:** Compute sample mean.',
+      '',
+      '| CustomElement | MCQ |',
+      '| --- | --- |',
+      '| Purpose | Formative |',
+      '| LO | |',
+      '| Stem | Mean of 2, 4, 6? |',
+      '| Choice1 | 4 |',
+      '| Choice2 | 6 |',
+      '| Correct | Choice1 |',
+      '| Feedback1 | Correct: (2+4+6)/3 = 4. |',
+      '| Feedback2 | Incorrect: 6 is the maximum. |',
+    ].join('\n');
+    const tkLoAudit = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: tokamakBlankLoMd,
+      rubric,
+    });
+    const tkC1 = {
+      ...tkLoAudit.results.find((r: any) => r.unit === 'sec-1')!.findings.find((f: any) => f.check === 'C1'),
+      id: 'sec-1:C1',
+      unit: 'sec-1',
+      unitLabel: 'Clarity',
+      title: 'Tag LO',
+      decision: 'accepted',
+    };
+    reanchorFindingsList([tkC1], tokamakBlankLoMd);
+    const renderedTkHtml = renderAnnotatedDocumentHtml(tokamakBlankLoMd, [tkC1], 'sec-1:C1');
+    assert.match(renderedTkHtml, /<table>/);
+    assert.match(renderedTkHtml, /<strong>LO: LO1<\/strong>/);
+    assert.ok(
+      !renderedTkHtml.includes('| LO |'),
+      'Staged Tokamak row inside <th> must strip raw Markdown pipe delimiters!',
+    );
+
+    // 3. P1-1: OLI Tokamak '| CustomElement | Matching |' synthesizes distinct match2-Choice2 key + match1/2-Feedback1 -> Ready on v2!
+    const tokamakMatchingV1 = [
+      '## Learning Objectives',
+      '- **LO1:** Match descriptive statistics to their roles.',
+      '',
+      '| CustomElement | Matching |',
+      '| --- | --- |',
+      '| Purpose | Formative |',
+      '| LO | LO1 |',
+      '| Stem | Match each statistic to its property: |',
+      '| match1-Stem | Sample Mean |',
+      '| match1-Choice1 | Balance point sensitive to extreme outliers |',
+      '| match1-Choice2 | Spread around the mean |',
+      '| match1-correct | match1-Choice1 |',
+      '| match2-Stem | Standard Deviation |',
+      '| match2-Choice1 | Balance point sensitive to extreme outliers |',
+      '| match2-Choice2 | Typical distance from the mean |',
+    ].join('\n');
+    const matchAuditV1 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: tokamakMatchingV1,
+      rubric,
+    });
+    const matchFindings = foldCoResolvedFindings(
+      matchAuditV1.questions[0].findings
+        .filter((f: any) => f.status === 'revise')
+        .map((f: any, idx: number) => ({
+          ...f,
+          id: `q1:${f.check}:${idx}`,
+          unit: 'q1',
+          unitLabel: matchAuditV1.questions[0].label,
+          decision: 'pending',
+          rank: idx + 1,
+        })),
+    );
+    reanchorFindingsList(matchFindings, tokamakMatchingV1);
+    stageAllAvailableFixes(matchFindings);
+    const matchVersions: any[] = [
+      { id: 'v1', label: 'v1', title: 'Match', markdown: tokamakMatchingV1, linkedLoMarkdown: '' },
+    ];
+    const matchStep = applyAcceptedFixesTransition({
+      versions: matchVersions,
+      currentVersionIdx: 0,
+      findings: matchFindings,
+      scoredVersionId: 'v1',
+      auditPayload: matchAuditV1,
+      pkAudit: null,
+    });
+    const matchingV2 = matchStep.newVer.markdown;
+    assert.match(matchingV2, /\|\s*match2-correct\s*\|\s*match2-Choice2\s*\|/);
+    assert.match(matchingV2, /\|\s*match1-Feedback1\s*\|/);
+    assert.match(matchingV2, /\|\s*match2-Feedback1\s*\|/);
+    assert.ok(!matchingV2.includes('dropdown1-Feedback1'));
+
+    const matchAuditV2 = runDeterministicAudit({
+      track: 'assessment_quiz',
+      docMarkdown: matchingV2,
+      rubric,
+    });
+    const matchScoreV2 = computeTrackScore({
+      track: 'assessment_quiz',
+      rubric,
+      loContextSatisfied: true,
+      expectedUnitsByType: matchAuditV2.expectedUnitsByType,
+      unitResults: matchAuditV2.results,
+      questions: matchAuditV2.questions,
+    });
+    assert.equal(matchScoreV2.ready, true);
+    assert.equal(matchScoreV2.displayScore, 94);
+
+    // 4. P1-2a: Co-staged IWF-09 + FB-M1 never quotes deleted 'All of the above' on v2
+    const aotaQuizV1 = [
+      'Purpose: Formative clinical check.',
+      '## Learning Objectives',
+      '- **LO1:** Select initial vasopressor therapy in septic shock.',
+      '',
+      '### Question 1 (LO1)',
+      'Which vasopressor is recommended first-line to restore MAP >= 65 mmHg in septic shock?',
+      '- A. Norepinephrine *',
+      '- B. Phenylephrine',
+      '- C. Low-dose dopamine',
+      '- D. All of the above',
+    ].join('\n');
+    const aotaAudit = runDeterministicAudit({ track: 'assessment_quiz', docMarkdown: aotaQuizV1, rubric });
+    const aotaFindings = foldCoResolvedFindings(
+      aotaAudit.questions[0].findings
+        .filter((f: any) => f.status === 'revise')
+        .map((f: any, idx: number) => ({
+          ...f,
+          id: `q1:${f.check}:${idx}`,
+          unit: 'q1',
+          unitLabel: aotaAudit.questions[0].label,
+          decision: 'pending',
+          rank: idx + 1,
+        })),
+    );
+    reanchorFindingsList(aotaFindings, aotaQuizV1);
+    stageAllAvailableFixes(aotaFindings);
+    const aotaVers: any[] = [
+      { id: 'v1', label: 'v1', title: 'Sepsis', markdown: aotaQuizV1, linkedLoMarkdown: '' },
+    ];
+    const aotaV2 = applyAcceptedFixesTransition({
+      versions: aotaVers,
+      currentVersionIdx: 0,
+      findings: aotaFindings,
+      scoredVersionId: 'v1',
+      auditPayload: aotaAudit,
+      pkAudit: null,
+    }).newVer.markdown;
+    assert.ok(
+      !/All of the above/i.test(aotaV2),
+      'Co-staged IWF-09 + FB-M1 must remove All of the above from both options AND appended Feedback!',
+    );
+
+    // 5. P1-2b: Track 4 quiz-set-1:S2 stages and appends Question 2 (LO2) AFTER Question 1 (LO1)
+    const modMissingLo2 = [
+      '# Module: Regression Diagnostics',
+      '## Learning Objectives',
+      '- **LO1:** Interpret slope coefficients in linear regression.',
+      '- **LO2:** Diagnose heteroscedasticity from residual plots.',
+      '',
+      '## Section 1: Concepts & Worked Example',
+      'With $\\hat{y} = 10 + 3x$, each 1-unit increase in $x$ adds 3 units to $\\hat{y}$, while fan-shaped residuals signal heteroscedasticity.',
+      '',
+      '### Learn by Doing 1 (LO1)',
+      'In $\\hat{y} = 5 + 2x$, what is the slope?',
+      '- A. 2 *',
+      '- B. 5',
+      'Feedback: Option A is the slope; Option B is the intercept.',
+      '',
+      '## Checkpoint Quiz',
+      '### Question 1 (LO1)',
+      'In $\\hat{y} = 20 + 4x$, how much does $\\hat{y}$ change per +1 unit of $x$?',
+      '- A. Increases by 4 units *',
+      '- B. Increases by 20 units',
+      'Feedback: Option A is the slope; Option B is the y-intercept.',
+    ].join('\n');
+    const modV1 = runDeterministicAudit({ track: 'full_module', docMarkdown: modMissingLo2, rubric });
+    const s2Card = {
+      ...modV1.results.find((r: any) => r.unit === 'quiz-set-1')!.findings.find((f: any) => f.check === 'S2'),
+      id: 'quiz-set-1:S2',
+      unit: 'quiz-set-1',
+      unitLabel: 'Checkpoint Quiz Set',
+      decision: 'pending',
+      rank: 1,
+    };
+    assert.ok(typeof s2Card.replacement === 'string' && s2Card.replacement.includes('### Question 2 (LO2)'));
+    reanchorFindingsList([s2Card], modMissingLo2);
+    assert.equal(stageAllAvailableFixes([s2Card]), 1);
+    const modVers: any[] = [
+      { id: 'v1', label: 'v1', title: 'Mod', markdown: modMissingLo2, linkedLoMarkdown: '' },
+    ];
+    const modV2Md = applyAcceptedFixesTransition({
+      versions: modVers,
+      currentVersionIdx: 0,
+      findings: [s2Card],
+      scoredVersionId: 'v1',
+      auditPayload: modV1,
+      pkAudit: null,
+    }).newVer.markdown;
+    const idxQ1 = modV2Md.indexOf('### Question 1 (LO1)');
+    const idxQ2 = modV2Md.indexOf('### Question 2 (LO2)');
+    assert.ok(idxQ1 > 0 && idxQ2 > idxQ1, 'Question 2 (LO2) must appear sequentially AFTER Question 1 (LO1)!');
+    const modV2Audit = runDeterministicAudit({ track: 'full_module', docMarkdown: modV2Md, rubric });
+    assert.ok(modV2Audit.results.find((r: any) => r.unit === 'quiz-set-1')!.met.includes('S2'));
+
+    // 6. P1-4 & v1.0.0 Parity: Unassigned_LO honesty in KC-LO CSV + !isActiveFinding in hydrateFindingPointGains + zero stale 0.9.0 strings
+    const torusUnassigned = collectTorusCoverageItems(tokamakBlankLoMd, 'assessment_quiz', tkLoAudit.questions);
+    const torusSummary = summarizeTorusLoCoverage(torusUnassigned);
+    const csvOut = formatKcLoInstrumentationCsv({
+      kcs: [{ kcId: 'kc-1', loUnit: 'LO1', statement: 'Compute mean', kliType: 'skill', origin: 'ai_proposed' }],
+      kcDecisions: {},
+      torusCoverage: torusSummary,
+    });
+    assert.match(csvOut, /Unassigned_LO/);
+
+    const appJsText = readFileSync(resolve(__dirname, '../../../web/app.js'), 'utf8');
+    const configJsText = readFileSync(resolve(__dirname, '../../../web/config.js'), 'utf8');
+    const indexHtmlText = readFileSync(resolve(__dirname, '../../../index.html'), 'utf8');
+    const pkgJsonText = readFileSync(resolve(__dirname, '../../../package.json'), 'utf8');
+    assert.ok(
+      appJsText.includes('if (!isActiveFinding(f)) continue;') &&
+        !appJsText.includes("it.loTag === 'Unassigned_LO' ? 'LO1'"),
+      'app.js must exclude applied cards from shareDivisor and preserve Unassigned_LO in KC-LO CSV',
+    );
+    assert.ok(
+      !appJsText.includes('0.9.0') &&
+        !configJsText.includes('0.9.0') &&
+        !indexHtmlText.includes('0.9.0') &&
+        !pkgJsonText.includes('0.9.0'),
+      'Zero stale 0.9.0 version strings allowed across Studio files',
+    );
+  });
+});
+
 
 
 

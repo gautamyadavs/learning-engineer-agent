@@ -2276,6 +2276,7 @@ export interface ParsedTokamakQuestion {
   stem: string;
   choices: Array<{ key: string; text: string; feedback?: string }>;
   correctRaw: string;
+  partPrefixes?: string[];
   missingPartKeys?: Array<{
     partPrefix: string;
     correctKeyName: string;
@@ -2393,6 +2394,19 @@ export function parseOliTokamakQuestions(docMarkdown: string): ParsedTokamakQues
 
     if (sortedPartPrefixes.length > 0) {
       const presentParts: string[] = [];
+      const usedMatchChoiceSuffixes = new Set<string>();
+      for (const p of sortedPartPrefixes) {
+        const existingCorr = (
+          kv[`${p}-correct`] ||
+          (sortedPartPrefixes.length === 1 ? kv['correct'] : '') ||
+          ''
+        ).trim();
+        if (existingCorr && p.startsWith('match')) {
+          const sfx = /(choice\d+)$/i.exec(existingCorr)?.[1]?.toLowerCase();
+          if (sfx) usedMatchChoiceSuffixes.add(sfx);
+        }
+      }
+
       for (const p of sortedPartPrefixes) {
         const partCorr = (
           kv[`${p}-correct`] ||
@@ -2400,13 +2414,26 @@ export function parseOliTokamakQuestions(docMarkdown: string): ParsedTokamakQues
           ''
         ).trim();
         if (!partCorr) {
-          const defaultChoice =
-            choices.find((c) => c.key.toLowerCase().startsWith(`${p}-choice`))?.key ||
-            `${p}-Choice1`;
+          const partChoices = choices.filter((c) => c.key.toLowerCase().startsWith(`${p}-choice`));
+          let chosenKey = '';
+          if (p.startsWith('match') && partChoices.length > 1) {
+            const unused = partChoices.find((c) => {
+              const sfx = /(choice\d+)$/i.exec(c.key)?.[1]?.toLowerCase() || '';
+              return sfx && !usedMatchChoiceSuffixes.has(sfx);
+            });
+            if (unused) {
+              chosenKey = unused.key;
+              const sfx = /(choice\d+)$/i.exec(unused.key)?.[1]?.toLowerCase();
+              if (sfx) usedMatchChoiceSuffixes.add(sfx);
+            }
+          }
+          if (!chosenKey) {
+            chosenKey = partChoices[0]?.key || `${p}-Choice1`;
+          }
           missingPartKeys.push({
             partPrefix: p,
             correctKeyName: p.startsWith('dropdown') ? `${p}-Correct` : `${p}-correct`,
-            defaultChoiceKey: defaultChoice,
+            defaultChoiceKey: chosenKey,
           });
         } else {
           presentParts.push(sortedPartPrefixes.length === 1 ? partCorr : `${p}=${partCorr}`);
@@ -2437,6 +2464,7 @@ export function parseOliTokamakQuestions(docMarkdown: string): ParsedTokamakQues
       stem: stemVal,
       choices,
       correctRaw: resolvedCorrectRaw,
+      ...(sortedPartPrefixes.length > 0 ? { partPrefixes: sortedPartPrefixes } : {}),
       ...(missingPartKeys.length > 0 ? { missingPartKeys } : {}),
       correctFeedback: kv['correct_feedback'] || undefined,
       incorrectFeedback: kv['incorrect_feedback'] || undefined,
@@ -2574,6 +2602,26 @@ export function formatKcLoInstrumentationCsv(params: {
         esc(fCount),
         esc(sCount),
         esc(torusStatus),
+      ].join(','),
+    );
+  }
+
+  const unassignedEntry = covByLo.get('unassignedlo');
+  if (
+    unassignedEntry &&
+    (unassignedEntry.formativeCount > 0 || unassignedEntry.summativeCount > 0)
+  ) {
+    rows.push(
+      [
+        esc('unassigned_items'),
+        esc('Unassigned_LO'),
+        esc('untagged'),
+        esc('needs_lo_tag'),
+        esc('assessment_bank'),
+        esc('Untagged assessment item(s) missing explicit LO/KC instrumentation tag'),
+        esc(unassignedEntry.formativeCount),
+        esc(unassignedEntry.summativeCount),
+        esc('untagged_gap'),
       ].join(','),
     );
   }

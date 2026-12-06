@@ -368,12 +368,126 @@ function parseDocxNumberingFormats(numberingXml = '') {
   return numIdFmtMap;
 }
 
-function extractRunsTextFromParagraphXml(pXml, preserveInlineBold = true) {
-  const runRegex = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
+export function parseDocxRelationships(relsXmlText = '') {
+  const relsMap = new Map();
+  const raw = String(relsXmlText || '');
+  if (!raw.trim()) return relsMap;
+
+  const relRegex = /<Relationship\b([^>]*?)\/?>/gi;
+  let match;
+  while ((match = relRegex.exec(raw)) !== null) {
+    const attrs = match[1];
+    const id = /\bId="([^"]+)"/i.exec(attrs)?.[1];
+    const target = /\bTarget="([^"]+)"/i.exec(attrs)?.[1];
+    if (id && target) {
+      relsMap.set(id, decodeXmlEntities(target));
+    }
+  }
+  return relsMap;
+}
+
+function extractDrawingMarkdown(drawingXml = '', relsMap = new Map()) {
+  const descr =
+    /<wp:docPr\b[^>]*\bdescr="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    /<pic:cNvPr\b[^>]*\bdescr="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    '';
+  const title =
+    /<wp:docPr\b[^>]*\btitle="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    /<v:imagedata\b[^>]*\bo:title="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    '';
+  const picName =
+    /<pic:cNvPr\b[^>]*\bname="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    /<wp:docPr\b[^>]*\bname="([^"]*)"/i.exec(drawingXml)?.[1] ??
+    '';
+
+  const cleanDescr = decodeXmlEntities(descr).trim();
+  const cleanTitle = decodeXmlEntities(title).trim();
+  const cleanPicName = decodeXmlEntities(picName).trim();
+
+  const altText =
+    cleanDescr ||
+    cleanTitle ||
+    (/\.(?:png|jpe?g|gif|svg|webp|bmp)$/i.test(cleanPicName) ? cleanPicName : '');
+
+  const embedId =
+    /<a:blip\b[^>]*\br:(?:embed|link)="([^"]+)"/i.exec(drawingXml)?.[1] ||
+    /<v:imagedata\b[^>]*\br:id="([^"]+)"/i.exec(drawingXml)?.[1] ||
+    '';
+  const target = (embedId && relsMap.get(embedId)) || 'word/media/image.png';
+  return `![${altText}](${target})`;
+}
+
+function extractRunsTextFromParagraphXml(
+  pXml,
+  preserveInlineBold = true,
+  relsMap = new Map(),
+) {
+  const tokenRegex =
+    /<w:hyperlink\b([^>]*)>([\s\S]*?)<\/w:hyperlink>|<w:sdt\b[^>]*>([\s\S]*?)<\/w:sdt>|<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
   const segments = [];
-  let rMatch;
-  while ((rMatch = runRegex.exec(pXml)) !== null) {
-    const rBody = rMatch[1];
+  let tokMatch;
+
+  while ((tokMatch = tokenRegex.exec(pXml)) !== null) {
+    if (tokMatch[1] !== undefined) {
+      const linkAttrs = tokMatch[1];
+      const linkInner = tokMatch[2];
+      const rId = /\br:id="([^"]+)"/i.exec(linkAttrs)?.[1] || '';
+      const anchor = /\bw:anchor="([^"]+)"/i.exec(linkAttrs)?.[1] || '';
+      const linkText = extractRunsTextFromParagraphXml(linkInner, false, relsMap);
+      const href = (rId && relsMap.get(rId)) || (anchor ? `#${anchor}` : '');
+      if (linkText || href) {
+        segments.push({
+          text: href ? `[${linkText || href}](${href})` : linkText,
+          bold: false,
+        });
+      }
+      continue;
+    }
+
+    if (tokMatch[3] !== undefined) {
+      const sdtInner = tokMatch[3];
+      const isCheckboxSdt = /<w14:checkbox\b|<w:checkBox\b/i.test(sdtInner);
+      const contentXml =
+        /<w:sdtContent\b[^>]*>([\s\S]*?)<\/w:sdtContent>/i.exec(sdtInner)?.[1] || sdtInner;
+      const innerText = extractRunsTextFromParagraphXml(
+        contentXml,
+        preserveInlineBold,
+        relsMap,
+      );
+      if (isCheckboxSdt) {
+        const isChecked =
+          /<w14:checked\b[^>]*val="(?:1|true|on)"/i.test(sdtInner) ||
+          /<w:checked(?:\s+w:val="(?:1|true|on)")?\s*\/>/i.test(sdtInner) ||
+          /^[☑☒]/.test(innerText.trim());
+        const restLabel = innerText.replace(/^\s*[☐☑☒]\s*/, '').trim();
+        segments.push({
+          text: restLabel ? `${isChecked ? '☑' : '☐'} ${restLabel}` : `${isChecked ? '☑' : '☐'} `,
+          bold: false,
+        });
+      } else if (innerText) {
+        segments.push({ text: innerText, bold: false });
+      }
+      continue;
+    }
+
+    const rBody = tokMatch[4] || '';
+    const drawingMatch = /<w:drawing\b[\s\S]*?<\/w:drawing>|<w:pict\b[\s\S]*?<\/w:pict>/i.exec(
+      rBody,
+    );
+    if (drawingMatch) {
+      segments.push({
+        text: extractDrawingMarkdown(drawingMatch[0], relsMap),
+        bold: false,
+      });
+    }
+    if (/<w:checkBox\b/i.test(rBody)) {
+      const checked =
+        /<w:checked(?:\s+w:val="(?:1|true|on)")?\s*\/>|<w:default\s+w:val="(?:1|true)"/i.test(
+          rBody,
+        );
+      segments.push({ text: `${checked ? '☑' : '☐'} `, bold: false });
+    }
+
     const tRegex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
     const runTexts = [];
     let tm;
@@ -425,16 +539,19 @@ function extractRunsTextFromParagraphXml(pXml, preserveInlineBold = true) {
 /**
  * Converts `word/document.xml` from a `.docx` archive into clean GitHub-Flavored Markdown,
  * preserving headings/lists (`<w:p>`), Word numbering formats (`word/numbering.xml` -> `A.` / `1.` / `-`),
- * inline bold (`<w:b/>`), AND Word tables (`<w:tbl>`).
+ * inline bold (`<w:b/>`), Word hyperlinks + embedded images (`word/_rels/document.xml.rels`),
+ * Word checkbox controls (`<w14:checkbox>`/`<w:checkBox>`), AND Word tables (`<w:tbl>`).
  */
 export function docxXmlToCleanMarkdown(
   xmlText,
   fallbackTitle = 'Uploaded Document',
   numberingXmlText = '',
+  relsXmlText = '',
 ) {
   const bodyMatch = /<w:body(?:\s[^>]*)?>([\s\S]*?)<\/w:body>/.exec(String(xmlText || ''));
   const bodyXml = bodyMatch ? bodyMatch[1] : String(xmlText || '');
   const numFmtMap = parseDocxNumberingFormats(numberingXmlText);
+  const relsMap = parseDocxRelationships(relsXmlText);
 
   // Tokenize top-level <w:tbl>...</w:tbl> and <w:p>...</w:p> blocks in document order
   const blockRegex = /<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
@@ -470,7 +587,7 @@ export function docxXmlToCleanMarkdown(
           let pMatch;
           while ((pMatch = pRegex.exec(cellXml)) !== null) {
             // Keep Tokamak table keys plain (unbolded) so CustomElement / LO / Stem keys match cleanly
-            const pText = extractRunsTextFromParagraphXml(pMatch[0], false);
+            const pText = extractRunsTextFromParagraphXml(pMatch[0], false, relsMap);
             if (pText) cellParas.push(pText);
           }
           cells.push(cellParas.join(' — ').replace(/\|/g, '\\|'));
@@ -495,7 +612,7 @@ export function docxXmlToCleanMarkdown(
       const styleMatch = /<w:pStyle[^>]*w:val="([^"]+)"/i.exec(block);
       const pStyle = styleMatch ? styleMatch[1] : '';
       const isHeading = /Heading[1234]|Title/i.test(pStyle);
-      const trimmed = extractRunsTextFromParagraphXml(block, !isHeading);
+      const trimmed = extractRunsTextFromParagraphXml(block, !isHeading, relsMap);
       if (!trimmed) continue;
       const isList = /<w:numPr[\s>]/.test(block);
       const unicodeCheckboxMatch = /^([☐☑☒])\s+([\s\S]+)$/.exec(trimmed);
@@ -591,7 +708,7 @@ async function extractZipEntryText(bytes, view, ptr, decoder) {
   return null;
 }
 
-async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
+export async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
 
@@ -615,6 +732,7 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
   let ptr = cdOffset;
   let docXmlText = null;
   let numberingXmlText = '';
+  let relsXmlText = '';
   const decoder = new TextDecoder('utf-8');
 
   for (let e = 0; e < cdEntries; e++) {
@@ -628,6 +746,8 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
       docXmlText = await extractZipEntryText(bytes, view, ptr, decoder);
     } else if (entryName === 'word/numbering.xml') {
       numberingXmlText = (await extractZipEntryText(bytes, view, ptr, decoder)) || '';
+    } else if (entryName === 'word/_rels/document.xml.rels') {
+      relsXmlText = (await extractZipEntryText(bytes, view, ptr, decoder)) || '';
     }
     ptr += 46 + fileNameLen + extraLen + commentLen;
   }
@@ -636,5 +756,5 @@ async function extractDocxToMarkdown(arrayBuffer, fallbackTitle) {
     throw new Error('Could not extract word/document.xml from .docx file.');
   }
 
-  return docxXmlToCleanMarkdown(docXmlText, fallbackTitle, numberingXmlText);
+  return docxXmlToCleanMarkdown(docXmlText, fallbackTitle, numberingXmlText, relsXmlText);
 }

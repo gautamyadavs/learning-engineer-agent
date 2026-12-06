@@ -468,7 +468,21 @@ export function convertTokamakCataTableToDropdown(tq) {
   return rows.join('\n');
 }
 
-export function runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown = '' }) {
+export function runDeterministicAudit({
+  track,
+  docMarkdown,
+  linkedLoMarkdown = '',
+  educatorGoals = null,
+}) {
+  const combinedForAudience = `${linkedLoMarkdown || ''}\n${docMarkdown || ''}`;
+  const isElementaryK5 =
+    educatorGoals?.learnerLevel === 'k5_elementary' ||
+    ((!educatorGoals?.learnerLevel || educatorGoals.learnerLevel === 'auto') &&
+      /\b(?:[1-5](?:st|nd|rd|th)[- ]grade|grades?\s*[k1-5]\b|elementary\s+school|kindergarten)\b/i.test(
+        combinedForAudience,
+      ));
+  const auditOptions = { educatorGoals, isElementaryK5 };
+
   if (track === 'objectives_only') {
     return analyzeObjectivesTrack(docMarkdown);
   }
@@ -476,9 +490,9 @@ export function runDeterministicAudit({ track, docMarkdown, linkedLoMarkdown = '
     return analyzeLessonTrack(docMarkdown, linkedLoMarkdown);
   }
   if (track === 'full_module') {
-    return analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown);
+    return analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown, auditOptions);
   }
-  return analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown);
+  return analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown, auditOptions);
 }
 
 function analyzeObjectivesTrack(docMarkdown) {
@@ -1027,7 +1041,7 @@ function analyzeObjectivesTrack(docMarkdown) {
   };
 }
 
-function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
+function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown, auditOptions = {}) {
   const cleanQuizMarkdown = stripPrerequisiteRefresherSections(docMarkdown);
   const combinedLoText = `${linkedLoMarkdown}\n${cleanQuizMarkdown}`;
   // Split questions by ### Q..., **Q..., ### Question/Item/Problem/Prompt/Exercise..., or numbered items
@@ -1251,6 +1265,7 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
         qFindings,
         alignMet,
         alignFindings,
+        Boolean(auditOptions?.isElementaryK5),
       );
     }
 
@@ -1261,11 +1276,20 @@ function analyzeAssessmentTrack(docMarkdown, linkedLoMarkdown) {
           qf.quote = tkAnchor.fbRow;
           if (!tkAnchor.hasExplicitFbRow) {
             const tq = tkAnchor.tq;
+            const partFbPrefixes =
+              Array.isArray(tq.partPrefixes) && tq.partPrefixes.length > 0
+                ? tq.partPrefixes
+                : [/^matching$/i.test(tq.customElementType) ? 'match1' : 'dropdown1'];
             const appendedRows =
               tq.normalizedFormat === 'open_ended'
                 ? `| Correct_Feedback | **Model Response & Self-Check:** State an explicit claim, cite specific evidence from the prompt, and explain how the governing criterion applies. |`
                 : tq.normalizedFormat === 'multi_input'
-                  ? `| dropdown1-Feedback1 | Diagnostic check: Verify how each part satisfies the governing rule in the stem and contrast any mismatched selection. |`
+                  ? partFbPrefixes
+                      .map(
+                        (pfx) =>
+                          `| ${pfx}-Feedback1 | Diagnostic check: Verify how ${pfx} satisfies the governing rule in the stem and contrast any mismatched selection. |`,
+                      )
+                      .join('\n')
                   : tq.normalizedFormat === 'numeric_math'
                     ? [
                         `| Correct_Feedback | Worked steps: Substitute the given values from the prompt step-by-step with explicit units to arrive at ${tq.correctRaw || '1.0'}. |`,
@@ -1954,12 +1978,16 @@ function evaluateMcqChunk(chunk, fallbackQuote, qMet, qFindings) {
     const cleanOptBody = (l) => cleanMcqOptionBody(l);
     const optLetterOf = (l) => getMcqOptionLetter(l) || 'Option';
     const safeFbBody = (l) => {
+      const iwfRep = qFindings.find(
+        (f) =>
+          (f.check === 'IWF-09' || f.check === 'IWF-03' || f.check === 'IWF-04') &&
+          f.quote === l &&
+          f.replacement,
+      )?.replacement;
+      if (iwfRep) return `"${cleanOptBody(iwfRep)}"`;
       const raw = cleanOptBody(l);
       if (!/\b(?:all|none)\s+of\s+the\s+above\b/i.test(raw)) return `"${raw}"`;
-      const iwfRep = qFindings.find(
-        (f) => (f.check === 'IWF-09' || f.check === 'IWF-03') && f.quote === l && f.replacement,
-      )?.replacement;
-      return iwfRep ? `"${cleanOptBody(iwfRep)}"` : `Option ${optLetterOf(l)}`;
+      return `Option ${optLetterOf(l)}`;
     };
     let dynamicFbReplacement =
       'Feedback:\n- Correct key: Explains why verifying rubric alignment, text accuracy, and task tone protects feedback validity.\n- Distractors: Explains which essential check is omitted when checking only one dimension in isolation.';
@@ -2508,7 +2536,15 @@ function evaluateShortTextChunk(chunk, fallbackQuote, qMet, qFindings) {
   qFindings.push({ check: 'FB-T3', status: 'not_applicable', reason: 'No hints.' });
 }
 
-function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet, alignFindings) {
+function evaluateOpenEndedChunk(
+  chunk,
+  fallbackQuote,
+  qMet,
+  qFindings,
+  alignMet,
+  alignFindings,
+  isElementaryK5 = false,
+) {
   qMet.push('OE-01', 'OE-02', 'OE-04', 'OE-05', 'OE-11');
 
   const promptOnly =
@@ -2566,19 +2602,26 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
 
   const hasRubric =
     !placeholderScoringLine &&
-    /\b(?:rubric|scoring\s+(?:guide|checklist|criteria)|criteria|analytic\s+scoring|full\s+credit\s*\(\d+\s*pts?\)|\d+\s*pts?\s*\(got\s+it)/i.test(
+    /\b(?:rubric|scoring\s+(?:guide|checklist|criteria)|criteria|analytic\s+scoring|full\s+credit\s*\(\d+\s*pts?\)|\d+\s*(?:pts?|points?)\s*\(got\s+it)/i.test(
       chunk,
     );
   const hasCircularAdjectives = /\b(?:excellent|good|fair)\s+(?:statistical\s+)?insight\b/i.test(chunk);
 
   if (!hasRubric) {
     const s3OeAnchor = placeholderScoringLine || lastPromptLine;
-    const defaultOeRubricBlock = [
-      '**Analytic Scoring Rubric:**',
-      '- **Full Credit (2 pts):** States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies.',
-      '- **Partial Credit (1 pt):** Identifies a relevant concept OR cites prompt evidence, but leaves the causal/analytic link incomplete.',
-      '- **Needs Revision (0 pts):** Restates prompt surface wording without inspectable domain evidence or justification.',
-    ].join('\n');
+    const defaultOeRubricBlock = isElementaryK5
+      ? [
+          '**Scoring Checklist (2 pts):**',
+          '- **2 pts (Got It):** Names what happened using clues from the story and explains why.',
+          '- **1 pt (Almost):** Names the right science or math idea OR one clue, without connecting them.',
+          '- **0 pts (Try Again):** Guesses without using clues from the story.',
+        ].join('\n')
+      : [
+          '**Analytic Scoring Rubric:**',
+          '- **Full Credit (2 pts):** States an accurate domain claim, cites specific evidence from the prompt stimulus, and justifies why the governing principle applies.',
+          '- **Partial Credit (1 pt):** Identifies a relevant concept OR cites prompt evidence, but leaves the causal/analytic link incomplete.',
+          '- **Needs Revision (0 pts):** Restates prompt surface wording without inspectable domain evidence or justification.',
+        ].join('\n');
     qFindings.push(
       {
         check: 'S3',
@@ -2656,7 +2699,9 @@ function evaluateOpenEndedChunk(chunk, fallbackQuote, qMet, qFindings, alignMet,
     const isSampleResidualOeFb = /\bresidual|housing\s+dataset|heteroscedastic\b/i.test(chunk);
     const fbO1Block = isSampleResidualOeFb
       ? 'Feedback (Model Response & Self-Check):\n- **Exemplar Anchor:** Funnel-shaped vertical spread as fitted values rise indicates heteroscedasticity (violating constant error variance), which can be addressed via a log-outcome transformation or Huber-White robust standard errors.\n- **Where to Next:** Verify your diagnosis (1) names the observable plot pattern, (2) states the violated OLS assumption, and (3) justifies why your chosen remedy restores valid inference.'
-      : 'Feedback (Model Response & Self-Check):\n- **Exemplar Anchor:** State an explicit domain claim, cite specific evidence or values from the prompt stimulus, and explain why the governing principle supports your conclusion.\n- **Where to Next:** Check whether your draft connects evidence directly to the target mechanism rather than restating prompt wording.';
+      : isElementaryK5
+        ? 'Feedback (Sample Answer & Self-Check):\n- **Sample Answer:** Name what changed, point to a clue in the story, and tell why it happened.\n- **Self-Check:** Did you connect your clue from the story to the main idea?'
+        : 'Feedback (Model Response & Self-Check):\n- **Exemplar Anchor:** State an explicit domain claim, cite specific evidence or values from the prompt stimulus, and explain why the governing principle supports your conclusion.\n- **Where to Next:** Check whether your draft connects evidence directly to the target mechanism rather than restating prompt wording.';
     qFindings.push(
       {
         check: 'FB-O1',
@@ -3770,7 +3815,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
     summary:
       flagCount === 0
         ? `Strong Lesson / Activity Page across ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} active-learning check(s)—domain accuracy, commit-before-reveal practice, and media accessibility all pass.`
-        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v0.9.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
+        : `Audited ${instUnitIds.length} instructional section(s) and ${actUnitIds.length} inline activity block(s) under Rubric v1.0.0 (20 Align / 24 Instruction / 32 Practice & FB / 18 Media & A11y) and surfaced ${flagCount} evidence-grounded improvements.`,
     referenceOnlyResource: isReferenceOnly,
     expectedUnitsByType: {
       alignment_pair: ['pair-1'],
@@ -3785,7 +3830,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
 }
 
 /**
- * Track 4 (`full_module`) Deterministic Analyzer (Rubric v0.9.0 · ADR-0011):
+ * Track 4 (`full_module`) Deterministic Analyzer (Rubric v1.0.0 · ADR-0011):
  * Audits the complete Backward-Design / Constructive-Alignment package:
  *   - Module Objectives (`O1–O7`, 14 pts) + 4-way LO/KC segmentation + KLI KC candidates
  *   - Triadic Alignment (`A1–A5`, 16 pts — catching recall-practice vs. synthesis-quiz "bait-and-switch")
@@ -3795,7 +3840,7 @@ function analyzeLessonTrack(docMarkdown, linkedLoMarkdown) {
  *     automatically marks `not_applicable` and renormalizes `70 -> 94` visible pts when omitted!)
  *   - Module Information Architecture, Sequence (`C4`), Media & Accessibility (`C1–C5, M1–M2`, 10 pts)
  */
-function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
+function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown, auditOptions = {}) {
   const combinedText = `${linkedLoMarkdown}\n${docMarkdown}`;
 
   // 1. Separate Optional Checkpoint / Summative Quiz slice from Lesson + Inline Practice slice (P0-2)
@@ -3870,7 +3915,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
   let hasSecureExamFlag = false;
 
   if (quizSlice) {
-    const quizAudit = analyzeAssessmentTrack(quizSlice, loSlice);
+    const quizAudit = analyzeAssessmentTrack(quizSlice, loSlice, auditOptions);
     questions = quizAudit.questions || [];
     hasSecureExamFlag = /\bsecure\s+(?:credentialing|placement|proctored)\s+exam\b/i.test(quizSlice);
     const quizSecResult = quizAudit.results.find((r) => r.unit === 'sec-1');
@@ -3912,9 +3957,39 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
       if (orphanLoLine || uncoveredModuleLos.length > 0) {
         const s2Idx = setMet.indexOf('S2');
         if (s2Idx !== -1) setMet.splice(s2Idx, 1);
-        const s2Quote = orphanLoLine
-          ? orphanLoLine.trim()
-          : quizSlice.trim().split('\n')[0].trim();
+        const quizFirstLine = quizSlice.trim().split('\n')[0].trim();
+        const quizLastLine = getLastNonEmptyChunkLine(quizSlice, quizFirstLine);
+        const s2Quote = orphanLoLine ? orphanLoLine.trim() : quizLastLine;
+        const targetMissingLos =
+          uncoveredModuleLos.length > 0
+            ? uncoveredModuleLos
+            : [orphanLoLine?.match(/\b(LO\d+)\b/i)?.[1]?.toUpperCase() || statedModuleLoTags[1] || 'LO2'];
+        const appendedQuizBlocks = targetMissingLos.map((loTag, idx) => {
+          const qNum = questions.length + idx + 1;
+          const loLineMatch = loSlice.match(
+            new RegExp(`\\b${loTag}\\b\\*{0,2}\\s*[:.\\u2014\\-]?\\s*([^\\n]+)`, 'i'),
+          );
+          const rawLoPhrase = (loLineMatch?.[1] || `apply ${loTag} concepts accurately`)
+            .replace(/\*\*/g, '')
+            .replace(/[.]+$/, '')
+            .trim();
+          const loSummary = rawLoPhrase.charAt(0).toLowerCase() + rawLoPhrase.slice(1);
+          return [
+            `### Question ${qNum} (${loTag})`,
+            `Which scenario response best demonstrates how to ${loSummary}?`,
+            `- A. Applying the target criterion directly to the evidence shown in the case *`,
+            `- B. Relying on surface wording cues without verifying the underlying condition`,
+            `- C. Reversing the target relationship before checking the observed data`,
+            `Feedback:`,
+            `- A (Correct): Verifies the core condition required to ${loSummary}.`,
+            `- B (Incorrect): Surface wording cues do not establish the target criterion.`,
+            `- C (Incorrect): Reversing the relationship contradicts the observed evidence.`,
+          ].join('\n');
+        });
+        const s2Replacement = orphanLoLine
+          ? `Scope Note: Checkpoint quiz samples all stated Module LOs.\n\n${appendedQuizBlocks.join('\n\n')}`
+          : `${s2Quote}\n\n${appendedQuizBlocks.join('\n\n')}`;
+
         setFindings.push({
           check: 'S2',
           status: 'revise',
@@ -3924,6 +3999,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             uncoveredModuleLos.length > 0
               ? `Checkpoint quiz items cover only ${Array.from(coveredQuizLoTags).join(', ')} and omit stated Module objective(s) ${uncoveredModuleLos.join(', ')} ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).`
               : 'Checkpoint quiz omits a stated Module LO ("orphan LO"), leaving module mastery claims undersampled (AS-03, Mislevy et al., 2003).',
+          replacement: s2Replacement,
         });
       }
 
@@ -4094,7 +4170,7 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
             hasCheckpointQuestions
               ? `, ${questions.length} checkpoint quiz item(s)`
               : ' · checkpoint quiz omitted & auto-renormalized 70→94'
-          }) under Rubric v0.9.0 and surfaced ${flagCount} evidence-grounded improvements.`,
+          }) under Rubric v1.0.0 and surfaced ${flagCount} evidence-grounded improvements.`,
     feedbackWithheldForSecureExam: hasSecureExamFlag,
     referenceOnlyResource: lessonAudit.referenceOnlyResource,
     omittedClaimedAssessment,
@@ -4103,6 +4179,42 @@ function analyzeFullModuleTrack(docMarkdown, linkedLoMarkdown) {
     questions,
     kc_candidates: objAudit.kc_candidates || [],
   };
+}
+
+function stripInstructorRubricAndFeedbackMetadata(text = '') {
+  const lines = stripPrerequisiteRefresherSections(text).split('\n');
+  const kept = [];
+  let inInstructorBlock = false;
+
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) {
+      inInstructorBlock = false;
+      continue;
+    }
+    if (/^#{1,6}\s+/.test(t) && !/\b(?:Analytic\s+Scoring|Scoring\s+(?:Rubric|Checklist))\b/i.test(t)) {
+      inInstructorBlock = false;
+    }
+    if (
+      /^\*{0,2}(?:Analytic\s+Scoring\s+Rubric|Scoring\s+(?:Rubric|Checklist|Criteria|Guide)|Rubric|Grading|Feedback(?:\s*\([^)]*\))?|Correct\s+Answer|Answer\s+Key|Answer)\*{0,2}\s*:/i.test(
+        t,
+      )
+    ) {
+      inInstructorBlock = true;
+      continue;
+    }
+    if (
+      inInstructorBlock &&
+      /^(?:[-*•]\s+|\|\s*(?:\d+\s*-\s*(?:Excellent|Complete|Good|Proficient|Fair|Developing|Poor|Beginning)|Level|Criterion)\b)/i.test(
+        t,
+      )
+    ) {
+      continue;
+    }
+    inInstructorBlock = false;
+    kept.push(line);
+  }
+  return kept.join('\n');
 }
 
 export function generateDeterministicPriorKnowledge({
@@ -4117,7 +4229,8 @@ export function generateDeterministicPriorKnowledge({
     ...item,
     sourceType: item.sourceType || 'objective',
   }));
-  const combinedText = [linkedLoMarkdown, docMarkdown].filter(Boolean).join('\n\n');
+  const learnerFacingDoc = stripInstructorRubricAndFeedbackMetadata(docMarkdown);
+  const combinedText = [linkedLoMarkdown, learnerFacingDoc].filter(Boolean).join('\n\n');
 
   const rules = [
     {
@@ -4484,12 +4597,20 @@ export function extractAuthorableProseForMetrics(markdown = '') {
     .replace(/[#*_>`~]/g, ' ');
 
   const wordTokens = proseText.match(/[A-Za-z0-9]+/g) || [];
-  const alphaWords = proseText.match(/[A-Za-z]{2,}/g) || [];
+  const learnerOnlyText = stripInstructorRubricAndFeedbackMetadata(raw)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\|\s*CustomElement\s*\|.*$/gim, ' ')
+    .replace(/^\|[\s\-:|]+\|$/gm, ' ')
+    .replace(/[#*_>`~|]/g, ' ');
+  const learnerAlphaWords = learnerOnlyText.match(/[A-Za-z]{2,}/g) || [];
+  const alphaWords = learnerAlphaWords.length >= 10 ? learnerAlphaWords : proseText.match(/[A-Za-z]{2,}/g) || [];
+  const fkSourceText = learnerAlphaWords.length >= 10 ? learnerOnlyText : proseText;
   let gradeLevel = null;
   if (alphaWords.length >= 10) {
     const sentences = Math.max(
       1,
-      (proseText.match(/[.!?]+(?:\s|$)|\n+/g) || []).filter(Boolean).length,
+      (fkSourceText.match(/[.!?]+(?:\s|$)|\n+/g) || []).filter(Boolean).length,
     );
     const syllables = alphaWords.reduce((acc, w) => acc + countEnglishSyllables(w), 0);
     const fk = 0.39 * (alphaWords.length / sentences) + 11.8 * (syllables / alphaWords.length) - 15.59;
